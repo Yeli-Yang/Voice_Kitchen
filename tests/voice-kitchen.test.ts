@@ -35,13 +35,15 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     ]);
   });
 
-  it('enforces <= 10 character shortDesc and explicit isFree flag on every STT and AI provider', () => {
+  it('provides complete natural phrase descriptions and explicit isFree flags on every STT and AI provider', () => {
     for (const p of STT_PROVIDERS) {
-      expect([...p.shortDesc].length).toBeLessThanOrEqual(10);
+      expect([...p.shortDesc].length).toBeGreaterThanOrEqual(6);
+      expect([...p.shortDesc].length).toBeLessThanOrEqual(24);
       expect(typeof p.isFree).toBe('boolean');
     }
     for (const p of AI_PROVIDERS) {
-      expect([...p.shortDesc].length).toBeLessThanOrEqual(10);
+      expect([...p.shortDesc].length).toBeGreaterThanOrEqual(6);
+      expect([...p.shortDesc].length).toBeLessThanOrEqual(24);
       expect(typeof p.isFree).toBe('boolean');
     }
   });

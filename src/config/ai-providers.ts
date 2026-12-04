@@ -15,7 +15,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'openai',
     name: 'OpenAI',
-    shortDesc: '原生音频，综合均衡',
+    shortDesc: '综合能力均衡，audio系列支持原生音频',
     isFree: false,
     supportsAudioMultimodal: true,
     format: 'openai',
@@ -27,7 +27,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'gemini',
     name: 'Google Gemini',
-    shortDesc: '免费层可用，原生音频',
+    shortDesc: '提供免费调用层，原生支持音频多模态',
     isFree: true,
     supportsAudioMultimodal: true,
     format: 'gemini',
@@ -39,7 +39,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'claude',
     name: 'Anthropic Claude',
-    shortDesc: '长文总结强，按量付费',
+    shortDesc: '长文总结能力强，按量付费纯文本',
     isFree: false,
     supportsAudioMultimodal: false,
     format: 'claude',
@@ -51,7 +51,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'deepseek',
     name: 'DeepSeek',
-    shortDesc: '高性价比，中文出色',
+    shortDesc: '高性价比推理，中文总结与翻译出色',
     isFree: false,
     supportsAudioMultimodal: false,
     format: 'openai',
@@ -63,7 +63,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'qwen-omni',
     name: '通义 Qwen-Omni',
-    shortDesc: '新人免费，原生音频',
+    shortDesc: '百炼新人免费额度，原生多模态流式',
     isFree: true,
     supportsAudioMultimodal: true,
     format: 'openai',
@@ -75,7 +75,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'groq',
     name: 'Groq LLM',
-    shortDesc: '免费额度，极速翻译',
+    shortDesc: '提供免费额度，超低延迟文本翻译',
     isFree: true,
     supportsAudioMultimodal: false,
     format: 'openai',
@@ -87,7 +87,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'xai',
     name: 'xAI Grok',
-    shortDesc: '实时响应，按量付费',
+    shortDesc: '按量付费，实时响应速度极快',
     isFree: false,
     supportsAudioMultimodal: false,
     format: 'openai',
@@ -99,7 +99,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'mistral',
     name: 'Mistral',
-    shortDesc: '免费试用，欧语出色',
+    shortDesc: '提供免费试用层，Voxtral支持音频',
     isFree: true,
     supportsAudioMultimodal: true,
     format: 'openai',
@@ -111,7 +111,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'ollama',
     name: 'Ollama 本地',
-    shortDesc: '完全离线，隐私零费',
+    shortDesc: '本地完全离线运行，隐私零费用',
     isFree: true,
     supportsAudioMultimodal: false,
     format: 'openai',
@@ -124,7 +124,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'custom-openai',
     name: '自定义 OpenAI',
-    shortDesc: '通用接口，灵活接入',
+    shortDesc: '兼容 OpenAI 标准格式，灵活接入',
     isFree: false,
     supportsAudioMultimodal: false,
     format: 'openai',
@@ -136,7 +136,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'custom-claude',
     name: '自定义 Claude',
-    shortDesc: 'Claude接口',
+    shortDesc: '兼容 Claude Messages 协议接入',
     isFree: false,
     supportsAudioMultimodal: false,
     format: 'claude',
@@ -148,7 +148,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'claude-code-mcp',
     name: 'Claude Code / MCP',
-    shortDesc: '本地MCP，跨端通用',
+    shortDesc: '本地标准 MCP 协同，跨 Agent 通用',
     isFree: true,
     supportsAudioMultimodal: false,
     format: 'mcp',

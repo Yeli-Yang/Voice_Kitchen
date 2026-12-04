@@ -4,13 +4,13 @@ export const DEFAULT_STT_PROVIDER: SttProviderId = 'azure-china';
 
 /**
  * 借鉴 Hermes / OpenClaw 的声明式 Provider Registry：
- * 所有内置服务提供严格 <= 10 字的额度+特点短描述，并对免费服务单独标记 isFree。
+ * 所有内置服务提供完整清晰的额度与特点短语说明，并对免费服务单独标记 isFree。
  */
 export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'azure-china',
     name: 'Azure 中国语音',
-    shortDesc: '月5时免费，国内低延',
+    shortDesc: '每月5小时免费，国内低延迟稳定',
     isFree: true,
     category: 'cloud',
     requiresKey: true,
@@ -25,7 +25,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'azure-global',
     name: 'Azure 全球语音',
-    shortDesc: '月5时免费，多语精准',
+    shortDesc: '每月5小时免费，多语种精准',
     isFree: true,
     category: 'cloud',
     requiresKey: true,
@@ -40,7 +40,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'local-whisper',
     name: '内置本地 Whisper',
-    shortDesc: '离线零费，开箱即用',
+    shortDesc: '完全离线免费，内置模型开箱即用',
     isFree: true,
     category: 'local',
     defaultModel: 'ggml-base-q5_1',
@@ -54,7 +54,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'faster-whisper',
     name: 'faster-whisper',
-    shortDesc: '本地极速，GPU友好',
+    shortDesc: '本地极速推理，支持GPU加速',
     isFree: true,
     category: 'local',
     defaultModel: 'large-v3-turbo',
@@ -70,7 +70,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'groq',
     name: 'Groq Whisper',
-    shortDesc: '日8时免费，超快响应',
+    shortDesc: '每天8小时免费，超快云端响应',
     isFree: true,
     category: 'cloud',
     defaultEndpoint: 'https://api.groq.com/openai/v1/audio/transcriptions',
@@ -86,7 +86,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'openai',
     name: 'OpenAI STT',
-    shortDesc: '按量付费，精准通用',
+    shortDesc: '按量付费，通用识别精准稳定',
     isFree: false,
     category: 'cloud',
     defaultEndpoint: 'https://api.openai.com/v1/audio/transcriptions',
@@ -103,7 +103,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'xai',
     name: 'xAI Grok Voice',
-    shortDesc: '无免费额，流式低延',
+    shortDesc: '按量付费，流式识别低延迟',
     isFree: false,
     category: 'cloud',
     defaultEndpoint: 'https://api.x.ai/v1/stt',
@@ -120,7 +120,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'elevenlabs',
     name: 'ElevenLabs Scribe',
-    shortDesc: '月约10分免费，高精',
+    shortDesc: '每月约10分钟免费，高精度多语种',
     isFree: true,
     category: 'cloud',
     defaultEndpoint: 'https://api.elevenlabs.io/v1/speech-to-text',
@@ -136,7 +136,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'mistral',
     name: 'Mistral Voxtral',
-    shortDesc: '限速免费层，原生音',
+    shortDesc: '提供限速免费层，原生音频理解',
     isFree: true,
     category: 'cloud',
     defaultEndpoint: 'https://api.mistral.ai/v1/audio/transcriptions',
@@ -152,7 +152,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'deepinfra',
     name: 'DeepInfra',
-    shortDesc: '无免费额，极低单价',
+    shortDesc: '按量付费，开源模型极低单价',
     isFree: false,
     category: 'cloud',
     defaultEndpoint: 'https://api.deepinfra.com/v1/openai/audio/transcriptions',
@@ -168,7 +168,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'iflytek',
     name: '科大讯飞',
-    shortDesc: '赠5时体验，中文强',
+    shortDesc: '新用户赠5小时体验，中文方言强',
     isFree: true,
     category: 'cloud',
     defaultEndpoint: 'wss://iat-api.xfyun.cn/v2/iat',
@@ -184,7 +184,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'doubao',
     name: '豆包语音',
-    shortDesc: '赠20时，中文口语强',
+    shortDesc: '开通赠20小时额度，中文口语出色',
     isFree: true,
     category: 'cloud',
     defaultEndpoint: 'https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash',
@@ -200,7 +200,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'tencent',
     name: '腾讯云 ASR',
-    shortDesc: '月15时免费，稳实用',
+    shortDesc: '每月15小时免费额度，稳定实用',
     isFree: true,
     category: 'cloud',
     defaultEndpoint: 'https://asr.tencentcloudapi.com',
@@ -216,7 +216,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'qwen-audio',
     name: 'Qwen-Audio',
-    shortDesc: '新人额度，理解全面',
+    shortDesc: '百炼新人免费额度，音频理解全面',
     isFree: true,
     category: 'cloud',
     defaultEndpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
@@ -232,7 +232,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'qwen3-asr',
     name: 'Qwen3-ASR',
-    shortDesc: '新人额度，方言精准',
+    shortDesc: '百炼新人免费额度，多方言精准',
     isFree: true,
     category: 'cloud',
     defaultEndpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
@@ -248,7 +248,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'custom-api',
     name: '自定义 API',
-    shortDesc: '兼容OpenAI',
+    shortDesc: '兼容 OpenAI 协议，自由接入端点',
     isFree: false,
     category: 'custom',
     defaultEndpoint: 'https://your-stt-endpoint/v1/audio/transcriptions',
@@ -265,7 +265,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'local-command',
     name: '本地命令',
-    shortDesc: '自定脚本，无限制',
+    shortDesc: '自定义本地脚本调用，完全无限制',
     isFree: true,
     category: 'custom',
     requiresKey: false,
