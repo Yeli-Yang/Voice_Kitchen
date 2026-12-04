@@ -10,7 +10,7 @@ import { pipeline } from 'node:stream/promises';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const MODEL_DIR = join(ROOT, 'src-tauri', 'resources', 'models');
-const BIN_DIR = join(ROOT, 'src-tauri', 'binaries');
+const BIN_DIR = join(ROOT, 'src-tauri', 'resources', 'binaries');
 const MODEL_FILE = join(MODEL_DIR, 'ggml-base-q5_1.bin');
 const MODEL_URL =
   'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin';
@@ -38,6 +38,17 @@ async function main() {
   console.log(`Model size: ${sizeMb.toFixed(2)} MB`);
   if (sizeMb > 120) {
     throw new Error(`Model exceeded budget (${sizeMb.toFixed(2)} MB > 120 MB)`);
+  }
+
+  const cliName = process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli';
+  const cliPath = join(BIN_DIR, cliName);
+  if (!existsSync(cliPath)) {
+    console.warn(
+      `[Hint] ${cliName} not found at ${cliPath}. Place prebuilt whisper-cli into src-tauri/resources/binaries/ or install it in system PATH for bundled whisper.cpp support.`,
+    );
+  } else {
+    const binMb = statSync(cliPath).size / (1024 * 1024);
+    console.log(`whisper-cli found (${binMb.toFixed(2)} MB). Total whisper assets: ${(sizeMb + binMb).toFixed(2)} MB.`);
   }
   console.log('Whisper asset check passed (leaves plenty of headroom under 200MB total installer).');
 }

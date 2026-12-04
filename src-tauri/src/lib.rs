@@ -71,8 +71,6 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppRuntimeState {
             minimize_to_tray: AtomicBool::new(true),
@@ -138,14 +136,20 @@ pub fn run() {
 
             // 注册默认全局快捷键 CommandOrControl+Shift+R
             let app_handle = app.handle().clone();
-            let _ = app.global_shortcut().on_shortcut(
+            if let Err(err) = app.global_shortcut().on_shortcut(
                 "CommandOrControl+Shift+R",
                 move |_app, _shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
                         let _ = app_handle.emit("vk-toggle-recording-shortcut", ());
                     }
                 },
-            );
+            ) {
+                eprintln!("注册默认全局快捷键 CommandOrControl+Shift+R 失败: {err}");
+                let _ = app.emit(
+                    "vk-shortcut-error",
+                    format!("默认快捷键 CommandOrControl+Shift+R 被占用或注册失败: {err}"),
+                );
+            }
 
             Ok(())
         })
@@ -171,6 +175,12 @@ pub fn run() {
             storage::get_data_directory,
             storage::save_session_data,
             storage::read_session_live_queue,
+            storage::read_session_summary,
+            storage::export_session_wav,
+            storage::read_session_wav_16k_base64,
+            storage::delete_session_data,
+            storage::save_templates_to_disk,
+            storage::save_local_stt_command,
             stt_local::run_local_stt,
             proxy_http::proxy_http_request,
         ])

@@ -1,11 +1,10 @@
-import { invoke } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import { disable as disableAutostart, enable as enableAutostart } from '@tauri-apps/plugin-autostart';
 import { base64ToUint8Array, uint8ArrayToBase64 } from '../audio/wav-encoder';
 import {
-  createPlaceholderWav,
   type PlatformBridge,
   type PlatformHttpResponse,
 } from './platform-bridge';
@@ -80,11 +79,10 @@ export function createTauriBridge(): PlatformBridge {
       unlistenChunk = null;
       unlistenLevel = null;
 
-      const res = await invoke<{ wavPath: string; wavBase64?: string; durationMs: number }>('stop_audio_capture');
-      const wavBytes = res.wavBase64 ? base64ToUint8Array(res.wavBase64) : createPlaceholderWav();
+      const res = await invoke<{ wavPath: string; wavSizeBytes: number; durationMs: number }>('stop_audio_capture');
       return {
-        wavBytes,
         wavPath: res.wavPath,
+        wavSizeBytes: res.wavSizeBytes,
         durationMs: res.durationMs,
       };
     },
@@ -103,6 +101,12 @@ export function createTauriBridge(): PlatformBridge {
       });
     },
 
+    async readSessionSummary(sessionId) {
+      return await invoke<{ summaryMarkdown: string; summaryTemplateId?: string } | null>('read_session_summary', {
+        sessionId,
+      });
+    },
+
     async exportWavFile(filename, wavBytes) {
       const target = await save({
         defaultPath: filename.endsWith('.wav') ? filename : `${filename}.wav`,
@@ -111,6 +115,42 @@ export function createTauriBridge(): PlatformBridge {
       if (!target) return false;
       await writeFile(target, wavBytes);
       return true;
+    },
+
+    async exportSessionWav(sessionId, filename) {
+      const target = await save({
+        defaultPath: filename.endsWith('.wav') ? filename : `${filename}.wav`,
+        filters: [{ name: '无损 WAV 音频', extensions: ['wav'] }],
+      });
+      if (!target) return false;
+      await invoke('export_session_wav', { sessionId, destPath: target });
+      return true;
+    },
+
+    async getPlaybackAudioUrl(sessionId, wavPath) {
+      if (wavPath) {
+        return convertFileSrc(wavPath);
+      }
+      const root = await invoke<string>('get_data_directory');
+      const sep = root.includes('\\') ? '\\' : '/';
+      return convertFileSrc(`${root}${sep}sessions${sep}${sessionId}${sep}audio.wav`);
+    },
+
+    async readSessionWav16k(sessionId) {
+      const b64 = await invoke<string>('read_session_wav_16k_base64', { sessionId });
+      return b64 ? base64ToUint8Array(b64) : null;
+    },
+
+    async deleteSessionData(sessionId) {
+      await invoke('delete_session_data', { sessionId });
+    },
+
+    async saveTemplatesToDisk(templatesJson) {
+      await invoke('save_templates_to_disk', { templatesJson });
+    },
+
+    async saveLocalSttCommand(command) {
+      await invoke('save_local_stt_command', { command });
     },
 
     async exportBinaryFile(filename, bytes, filters) {

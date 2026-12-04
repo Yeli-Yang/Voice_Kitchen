@@ -152,6 +152,77 @@ function clampSample(v: number): number {
   return Math.max(-1, Math.min(1, v));
 }
 
-function floatToInt16(v: number): number {
+export function floatToInt16(v: number): number {
   return v < 0 ? Math.round(v * 0x8000) : Math.round(v * 0x7fff);
+}
+
+/**
+ * 将任意 WAV（支持多声道与任意采样率）混音降采样为 16kHz 16-bit 单声道 WAV，降低多模态总结上传体积。
+ */
+export function downsampleWavTo16kMono(wavBytes: Uint8Array): Uint8Array {
+  if (wavBytes.byteLength < 44) return wavBytes;
+  const view = new DataView(wavBytes.buffer, wavBytes.byteOffset, wavBytes.byteLength);
+  const riff = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
+  if (riff !== 'RIFF') return wavBytes;
+
+  let offset = 12;
+  let audioFormat = 1;
+  let channels = 2;
+  let sampleRate = 48000;
+  let bitsPerSample = 16;
+  let dataOffset = -1;
+  let dataSize = 0;
+
+  while (offset + 8 <= view.byteLength) {
+    const id = String.fromCharCode(
+      view.getUint8(offset),
+      view.getUint8(offset + 1),
+      view.getUint8(offset + 2),
+      view.getUint8(offset + 3),
+    );
+    const size = view.getUint32(offset + 4, true);
+    if (id === 'fmt ' && offset + 24 <= view.byteLength) {
+      audioFormat = view.getUint16(offset + 8, true);
+      channels = Math.max(1, view.getUint16(offset + 10, true));
+      sampleRate = view.getUint32(offset + 12, true);
+      bitsPerSample = view.getUint16(offset + 22, true);
+    } else if (id === 'data') {
+      dataOffset = offset + 8;
+      dataSize = Math.min(size, view.byteLength - dataOffset);
+      break;
+    }
+    offset += 8 + size + (size % 2);
+  }
+
+  if (dataOffset < 0 || dataSize <= 0 || (audioFormat !== 1 && audioFormat !== 3)) {
+    return wavBytes;
+  }
+  if (channels === 1 && sampleRate === 16000 && bitsPerSample === 16) {
+    return wavBytes;
+  }
+
+  const bytesPerSample = Math.max(1, bitsPerSample / 8);
+  const frameCount = Math.floor(dataSize / (channels * bytesPerSample));
+  const mono = new Float32Array(frameCount);
+
+  for (let i = 0; i < frameCount; i++) {
+    let sum = 0;
+    for (let ch = 0; ch < channels; ch++) {
+      const pos = dataOffset + (i * channels + ch) * bytesPerSample;
+      let sample = 0;
+      if (audioFormat === 3 && bitsPerSample === 32) {
+        sample = view.getFloat32(pos, true);
+      } else if (bitsPerSample === 16) {
+        sample = view.getInt16(pos, true) / 32768;
+      } else if (bitsPerSample === 32) {
+        sample = view.getInt32(pos, true) / 2147483648;
+      } else if (bitsPerSample === 8) {
+        sample = (view.getUint8(pos) - 128) / 128;
+      }
+      sum += sample;
+    }
+    mono[i] = sum / channels;
+  }
+
+  return encodeMono16kWav(mono, sampleRate);
 }

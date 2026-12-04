@@ -1,5 +1,6 @@
 import {
   computeRms,
+  downsampleWavTo16kMono,
   encodeStereoWav,
   inferSpeakerRole,
   mergeChannelsToMono,
@@ -8,6 +9,8 @@ import {
 } from '../audio/wav-encoder';
 import {
   createPlaceholderWav,
+  deleteWavFromBrowserDb,
+  loadWavFromBrowserDb,
   saveWavToBrowserDb,
   triggerBrowserDownload,
   type PlatformAudioChunkEvent,
@@ -15,11 +18,28 @@ import {
   type PlatformHttpResponse,
 } from './platform-bridge';
 
+const WORKLET_CODE = `
+class VoiceKitchenCaptureProcessor extends AudioWorkletProcessor {
+  process(inputs) {
+    const input = inputs[0];
+    if (input && input.length > 0) {
+      const ch0 = input[0] ? new Float32Array(input[0]) : new Float32Array(128);
+      const ch1 = input[1] ? new Float32Array(input[1]) : new Float32Array(ch0.length);
+      this.port.postMessage({ ch0, ch1 }, [ch0.buffer, ch1.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor('voice-kitchen-capture-processor', VoiceKitchenCaptureProcessor);
+`;
+
 function createWebCaptureController() {
   let audioCtx: AudioContext | null = null;
   let micStream: MediaStream | null = null;
   let sysStream: MediaStream | null = null;
   let processor: ScriptProcessorNode | null = null;
+  let workletNode: AudioWorkletNode | null = null;
+  let workletBlobUrl: string | null = null;
   let leftChunks: Float32Array[] = [];
   let rightChunks: Float32Array[] = [];
   let startTime = 0;
@@ -56,81 +76,135 @@ function createWebCaptureController() {
       lastChunkEndMs = 0;
 
       audioCtx = new AudioContext({ sampleRate: 48000 });
-      if (audioCtx.state === 'suspended') {
-        await audioCtx.resume();
-      }
-      const merger = audioCtx.createChannelMerger(2);
+      try {
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume();
+        }
+        const merger = audioCtx.createChannelMerger(2);
 
-      if (options.captureMic) {
-        micStream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        });
-        const micSrc = audioCtx.createMediaStreamSource(micStream);
-        micSrc.connect(merger, 0, 0);
-      }
-
-      if (options.captureSystem) {
-        try {
-          sysStream = await navigator.mediaDevices.getDisplayMedia({
-            audio: true,
-            video: true,
+        if (options.captureMic) {
+          micStream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           });
-          // 仅保留系统音轨，立即释放视频轨
-          sysStream.getVideoTracks().forEach((t) => t.stop());
-          if (sysStream.getAudioTracks().length > 0) {
-            const sysSrc = audioCtx.createMediaStreamSource(sysStream);
-            sysSrc.connect(merger, 0, 1);
+          const micSrc = audioCtx.createMediaStreamSource(micStream);
+          micSrc.connect(merger, 0, 0);
+        }
+
+        if (options.captureSystem) {
+          try {
+            sysStream = await navigator.mediaDevices.getDisplayMedia({
+              audio: true,
+              video: true,
+            });
+            // 仅保留系统音轨，立即释放视频轨
+            sysStream.getVideoTracks().forEach((t) => t.stop());
+            if (sysStream.getAudioTracks().length > 0) {
+              const sysSrc = audioCtx.createMediaStreamSource(sysStream);
+              sysSrc.connect(merger, 0, 1);
+            }
+          } catch {
+            // 用户取消或浏览器不支持系统音共享时，自动降级为仅麦克风录音
           }
-        } catch {
-          // 用户取消或浏览器不支持系统音共享时，自动降级为仅麦克风录音
         }
-      }
 
-      processor = audioCtx.createScriptProcessor(4096, 2, 2);
-      const silentGain = audioCtx.createGain();
-      silentGain.gain.value = 0;
+        const silentGain = audioCtx.createGain();
+        silentGain.gain.value = 0;
+        const pushSamples = (left: Float32Array, right: Float32Array) => {
+          if (paused) return;
+          leftChunks.push(left);
+          rightChunks.push(right);
+          pendingMic.push(left);
+          pendingSys.push(right);
 
-      processor.onaudioprocess = (ev) => {
-        if (paused) return;
-        const left = new Float32Array(ev.inputBuffer.getChannelData(0));
-        const right = new Float32Array(ev.inputBuffer.getChannelData(1));
-        leftChunks.push(left);
-        rightChunks.push(right);
-        pendingMic.push(left);
-        pendingSys.push(right);
+          const micRms = computeRms(left);
+          const sysRms = computeRms(right);
+          options.onLevels(Math.min(1, micRms * 5), Math.min(1, sysRms * 5), getActiveDurationMs());
+        };
 
-        const micRms = computeRms(left);
-        const sysRms = computeRms(right);
-        options.onLevels(Math.min(1, micRms * 5), Math.min(1, sysRms * 5), getActiveDurationMs());
-      };
+        let workletMounted = false;
+        if (typeof AudioWorkletNode !== 'undefined' && typeof audioCtx.audioWorklet?.addModule === 'function') {
+          try {
+            workletBlobUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: 'application/javascript' }));
+            await audioCtx.audioWorklet.addModule(workletBlobUrl);
+            workletNode = new AudioWorkletNode(audioCtx, 'voice-kitchen-capture-processor', {
+              numberOfInputs: 1,
+              numberOfOutputs: 1,
+              channelCount: 2,
+              channelCountMode: 'explicit',
+            });
+            workletNode.port.onmessage = (ev: MessageEvent<{ ch0: Float32Array; ch1: Float32Array }>) => {
+              if (ev.data?.ch0 && ev.data?.ch1) {
+                pushSamples(ev.data.ch0, ev.data.ch1);
+              }
+            };
+            merger.connect(workletNode);
+            workletNode.connect(silentGain);
+            workletMounted = true;
+          } catch {
+            workletMounted = false;
+          }
+        }
 
-      merger.connect(processor);
-      processor.connect(silentGain);
-      silentGain.connect(audioCtx.destination);
+        if (!workletMounted) {
+          processor = audioCtx.createScriptProcessor(4096, 2, 2);
+          processor.onaudioprocess = (ev) => {
+            const left = new Float32Array(ev.inputBuffer.getChannelData(0));
+            const right = new Float32Array(ev.inputBuffer.getChannelData(1));
+            pushSamples(left, right);
+          };
+          merger.connect(processor);
+          processor.connect(silentGain);
+        }
 
-      // 每 3.5 秒输出一个带说话人判定潜力的双轨切片
-      chunkTimer = setInterval(() => {
-        if (paused || pendingMic.length === 0) return;
-        const micMerged = concatFloat32(pendingMic);
-        const sysMerged = concatFloat32(pendingSys);
-        pendingMic = [];
-        pendingSys = [];
-        const nowMs = getActiveDurationMs();
-        const role = inferSpeakerRole(micMerged, sysMerged);
-        if (role === 'unknown') {
+        silentGain.connect(audioCtx.destination);
+
+        // 每 3.5 秒输出一个带说话人判定潜力的双轨切片
+        chunkTimer = setInterval(() => {
+          if (paused || pendingMic.length === 0) return;
+          const micMerged = concatFloat32(pendingMic);
+          const sysMerged = concatFloat32(pendingSys);
+          pendingMic = [];
+          pendingSys = [];
+          const nowMs = getActiveDurationMs();
+          const role = inferSpeakerRole(micMerged, sysMerged);
+          if (role === 'unknown') {
+            lastChunkEndMs = nowMs;
+            return;
+          }
+          options.onChunk({
+            sessionId: options.sessionId,
+            micSamples: micMerged,
+            sysSamples: sysMerged,
+            sampleRate: audioCtx?.sampleRate ?? 48000,
+            startMs: lastChunkEndMs,
+            endMs: nowMs,
+          });
           lastChunkEndMs = nowMs;
-          return;
+        }, 3500);
+      } catch (err) {
+        if (chunkTimer) {
+          clearInterval(chunkTimer);
+          chunkTimer = null;
         }
-        options.onChunk({
-          sessionId: options.sessionId,
-          micSamples: micMerged,
-          sysSamples: sysMerged,
-          sampleRate: audioCtx?.sampleRate ?? 48000,
-          startMs: lastChunkEndMs,
-          endMs: nowMs,
-        });
-        lastChunkEndMs = nowMs;
-      }, 3500);
+        if (workletNode) {
+          workletNode.port.onmessage = null;
+          workletNode.disconnect();
+          workletNode = null;
+        }
+        if (workletBlobUrl) {
+          URL.revokeObjectURL(workletBlobUrl);
+          workletBlobUrl = null;
+        }
+        processor?.disconnect();
+        processor = null;
+        micStream?.getTracks().forEach((t) => t.stop());
+        sysStream?.getTracks().forEach((t) => t.stop());
+        micStream = null;
+        sysStream = null;
+        await audioCtx?.close().catch(() => {});
+        audioCtx = null;
+        throw err;
+      }
     },
     async pause() {
       if (!paused) {
@@ -149,7 +223,17 @@ function createWebCaptureController() {
     },
     async stop() {
       if (chunkTimer) clearInterval(chunkTimer);
+      if (workletNode) {
+        workletNode.port.onmessage = null;
+        workletNode.disconnect();
+        workletNode = null;
+      }
+      if (workletBlobUrl) {
+        URL.revokeObjectURL(workletBlobUrl);
+        workletBlobUrl = null;
+      }
       processor?.disconnect();
+      processor = null;
       micStream?.getTracks().forEach((t) => t.stop());
       sysStream?.getTracks().forEach((t) => t.stop());
       const durationMs = getActiveDurationMs();
@@ -200,9 +284,32 @@ export function createWebBridge(): PlatformBridge {
     async readSessionLiveQueue() {
       return [];
     },
+    async readSessionSummary() {
+      return null;
+    },
     async exportWavFile(filename, wavBytes) {
       return triggerBrowserDownload(filename.endsWith('.wav') ? filename : `${filename}.wav`, wavBytes, 'audio/wav');
     },
+    async exportSessionWav(sessionId, filename) {
+      const wav = await loadWavFromBrowserDb(sessionId);
+      if (!wav) return false;
+      return triggerBrowserDownload(filename.endsWith('.wav') ? filename : `${filename}.wav`, wav, 'audio/wav');
+    },
+    async getPlaybackAudioUrl(sessionId) {
+      const wav = await loadWavFromBrowserDb(sessionId);
+      if (!wav) return null;
+      return URL.createObjectURL(new Blob([new Uint8Array(wav).buffer], { type: 'audio/wav' }));
+    },
+    async readSessionWav16k(sessionId) {
+      const wav = await loadWavFromBrowserDb(sessionId);
+      if (!wav) return null;
+      return downsampleWavTo16kMono(wav);
+    },
+    async deleteSessionData(sessionId) {
+      await deleteWavFromBrowserDb(sessionId);
+    },
+    async saveTemplatesToDisk() {},
+    async saveLocalSttCommand() {},
     async exportBinaryFile(filename, bytes) {
       return triggerBrowserDownload(
         filename,

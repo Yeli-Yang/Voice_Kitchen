@@ -12,10 +12,8 @@
     "core:event:default",
     "autostart:default",
     "dialog:default",
-    "fs:default",
     "fs:allow-write-file",
     "fs:allow-write-text-file",
-    "global-shortcut:default",
-    "shell:default"
+    "global-shortcut:default"
   ]
 }

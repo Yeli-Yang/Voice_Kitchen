@@ -12,6 +12,7 @@ import {
   Moon,
   Monitor,
 } from 'lucide-react';
+import { getPlatformBridge } from './services/platform';
 import { isTauriEnvironment } from './services/platform/platform-bridge';
 import {
   pauseRecordingSession,
@@ -20,6 +21,7 @@ import {
   stopRecordingSession,
 } from './services/recording-controller';
 import { useAppStore, type ActiveNavTab } from './store/app-store';
+import { useRuntimeStore } from './store/runtime-store';
 import { DraggablePillShell } from './components/SpringPrimitives';
 import { FloatingPill } from './components/FloatingPill';
 import { StudioView } from './components/StudioView';
@@ -37,20 +39,22 @@ const NAV_ITEMS: Array<{ id: ActiveNavTab; label: string; icon: typeof Mic }> = 
 ];
 
 export function App() {
-  const {
-    activeTab,
-    setActiveTab,
-    settings,
-    updateSettings,
-    recordingStatus,
-    recordingDurationMs,
-    micLevel,
-    sysLevel,
-    sessions,
-    activeSessionId,
-  } = useAppStore();
+  const activeTab = useAppStore((s) => s.activeTab);
+  const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const settings = useAppStore((s) => s.settings);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const sessions = useAppStore((s) => s.sessions);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const templates = useAppStore((s) => s.templates);
+
+  const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
+  const recordingDurationMs = useRuntimeStore((s) => s.recordingDurationMs);
+  const micLevel = useRuntimeStore((s) => s.micLevel);
+  const sysLevel = useRuntimeStore((s) => s.sysLevel);
+
   const isDesktop = isTauriEnvironment();
   const lastSyncRef = useRef(0);
+  const trailingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pipWinRef = useRef<Window | null>(null);
   const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
 
@@ -126,19 +130,46 @@ export function App() {
     }
   };
 
-  // 监听桌面全局快捷键 / 托盘菜单 / 独立悬浮窗操作
+  // 启动时将持久化系统设置（托盘/快捷键）与自定义模板同步至桌面端原生后端
+  useEffect(() => {
+    if (!isDesktop) return;
+    const bridge = getPlatformBridge();
+    void bridge.setMinimizeToTray(settings.minimizeToTray);
+    if (settings.globalShortcut.trim()) {
+      void bridge.updateGlobalShortcut(settings.globalShortcut).catch((err) => {
+        useRuntimeStore
+          .getState()
+          .setPipelineStatus(
+            null,
+            `快捷键注册失败：${err instanceof Error ? err.message : String(err)}`,
+          );
+      });
+    }
+    const customTemplates = templates.filter((t) => !t.isBuiltin);
+    void bridge.saveTemplatesToDisk(JSON.stringify(customTemplates));
+  }, [isDesktop, settings.minimizeToTray, settings.globalShortcut, templates]);
+
+  // 监听桌面全局快捷键 / 托盘菜单 / 独立悬浮窗操作 / 采集异常事件
   useEffect(() => {
     if (!isDesktop) return;
     let unlistenShortcut: (() => void) | undefined;
     let unlistenOverlay: (() => void) | undefined;
+    let unlistenAudioErr: (() => void) | undefined;
+    let unlistenShortcutErr: (() => void) | undefined;
     void import('@tauri-apps/api/event').then(async ({ listen }) => {
       unlistenShortcut = await listen('vk-toggle-recording-shortcut', () => {
-        const status = useAppStore.getState().recordingStatus;
+        const status = useRuntimeStore.getState().recordingStatus;
         if (status === 'idle') {
           void startRecordingSession();
         } else {
           void stopRecordingSession();
         }
+      });
+      unlistenAudioErr = await listen<string>('vk-audio-error', (ev) => {
+        useRuntimeStore.getState().setPipelineStatus(null, ev.payload);
+      });
+      unlistenShortcutErr = await listen<string>('vk-shortcut-error', (ev) => {
+        useRuntimeStore.getState().setPipelineStatus(null, ev.payload);
       });
       unlistenOverlay = await listen<string>('vk-overlay-action', (ev) => {
         const s = useAppStore.getState();
@@ -164,31 +195,54 @@ export function App() {
     return () => {
       unlistenShortcut?.();
       unlistenOverlay?.();
+      unlistenAudioErr?.();
+      unlistenShortcutErr?.();
     };
   }, [isDesktop]);
 
-  // 向独立悬浮窗推送实时状态（电平节流 ~150ms）
+  // 向独立悬浮窗推送实时状态（带尾沿补发的 150ms 节流）
   const activeSession = sessions.find((s) => s.id === activeSessionId);
   const recentSegments = activeSession?.segments.slice(-5) ?? [];
   const lastSegKey = recentSegments.map((s) => `${s.id}:${s.translation ?? ''}`).join('|');
 
   useEffect(() => {
     if (!isDesktop) return;
-    const now = Date.now();
-    if (now - lastSyncRef.current < 150 && recordingStatus === 'recording') return;
-    lastSyncRef.current = now;
+    const emitNow = () => {
+      lastSyncRef.current = Date.now();
+      void import('@tauri-apps/api/event').then(({ emit }) =>
+        emit('vk-overlay-state', {
+          recordingStatus,
+          recordingDurationMs,
+          micLevel,
+          sysLevel,
+          liveSttEnabled: settings.liveSttEnabled,
+          liveTranslateEnabled: settings.liveTranslateEnabled,
+          recentSegments,
+        }),
+      );
+    };
 
-    void import('@tauri-apps/api/event').then(({ emit }) =>
-      emit('vk-overlay-state', {
-        recordingStatus,
-        recordingDurationMs,
-        micLevel,
-        sysLevel,
-        liveSttEnabled: settings.liveSttEnabled,
-        liveTranslateEnabled: settings.liveTranslateEnabled,
-        recentSegments,
-      }),
-    );
+    if (trailingTimerRef.current) {
+      clearTimeout(trailingTimerRef.current);
+      trailingTimerRef.current = null;
+    }
+
+    const elapsed = Date.now() - lastSyncRef.current;
+    if (elapsed >= 150 || recordingStatus !== 'recording') {
+      emitNow();
+    } else {
+      trailingTimerRef.current = setTimeout(() => {
+        trailingTimerRef.current = null;
+        emitNow();
+      }, 150 - elapsed);
+    }
+
+    return () => {
+      if (trailingTimerRef.current) {
+        clearTimeout(trailingTimerRef.current);
+        trailingTimerRef.current = null;
+      }
+    };
   }, [
     isDesktop,
     recordingStatus,

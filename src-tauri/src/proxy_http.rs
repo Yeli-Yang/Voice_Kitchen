@@ -3,6 +3,20 @@ use base64::Engine;
 use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn get_shared_client() -> &'static reqwest::Client {
+    SHARED_HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(60))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,13 +49,18 @@ pub struct ProxyHttpResponse {
 
 #[tauri::command]
 pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpResponse, String> {
-    let client = reqwest::Client::new();
+    let trimmed_url = request.url.trim();
+    if !trimmed_url.starts_with("https://") && !trimmed_url.starts_with("http://") {
+        return Err("仅支持 HTTP/HTTPS 协议请求".into());
+    }
+
+    let client = get_shared_client();
     let method = request
         .method
         .parse::<reqwest::Method>()
         .map_err(|e| format!("无效 HTTP 方法: {e}"))?;
 
-    let mut builder = client.request(method, &request.url);
+    let mut builder = client.request(method, trimmed_url);
     for (k, v) in request.headers {
         builder = builder.header(&k, &v);
     }

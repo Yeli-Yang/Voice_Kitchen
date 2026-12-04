@@ -1,5 +1,5 @@
-import { marked } from 'marked';
 import type { RecordingSession } from '../../types/domain';
+import { renderSafeMarkdown } from '../security/sanitize';
 import { formatTimestamp } from './text-export';
 
 /**
@@ -7,7 +7,7 @@ import { formatTimestamp } from './text-export';
  */
 export function buildSummaryPrintableHtml(session: RecordingSession): string {
   const markdown = session.summaryMarkdown || '_暂无 AI 总结内容_';
-  const renderedHtml = marked.parse(markdown, { async: false }) as string;
+  const renderedHtml = renderSafeMarkdown(markdown);
   const created = new Date(session.createdAt).toLocaleString();
 
   return `<!doctype html>

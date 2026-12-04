@@ -91,6 +91,13 @@ export async function transcribeWithChineseCloud(
   }
 
   if (providerId === 'tencent') {
+    const endpoint = config.endpoint.trim() || 'https://asr.tencentcloudapi.com';
+    let host = 'asr.tencentcloudapi.com';
+    try {
+      host = new URL(endpoint).host || host;
+    } catch {
+      // ignore invalid URL and keep default host
+    }
     const payload = JSON.stringify({
       EngSerViceType: lang.tencentEngine,
       SourceType: 1,
@@ -102,16 +109,17 @@ export async function transcribeWithChineseCloud(
     const authorization = await buildTencentTc3Auth({
       secretId: config.appId.trim(),
       secretKey: config.apiSecret.trim(),
+      host,
       payload,
       timestamp,
     });
 
     const resp = await bridge.proxyHttp({
-      url: config.endpoint.trim() || 'https://asr.tencentcloudapi.com',
+      url: endpoint,
       method: 'POST',
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
-        Host: 'asr.tencentcloudapi.com',
+        Host: host,
         'X-TC-Action': 'SentenceRecognition',
         'X-TC-Version': '2019-06-14',
         'X-TC-Timestamp': String(timestamp),
@@ -134,18 +142,54 @@ export async function transcribeWithChineseCloud(
   }
 
   if (providerId === 'iflytek') {
-    return await transcribeWithIflytekWs({ config, langCode: lang.iflytekAccent, wav16kMono });
+    return await transcribeWithIflytekWs({
+      config,
+      languageCode: language,
+      langCode: lang.iflytekAccent,
+      wav16kMono,
+    });
   }
 
   throw new Error(`未支持的中文云端 STT: ${providerId}`);
 }
 
+export interface IflytekWpgsResult {
+  sn?: number;
+  pgs?: 'apd' | 'rpl' | string;
+  rg?: [number, number];
+  ws?: Array<{ cw?: Array<{ w?: string }> }>;
+}
+
+/**
+ * 科大讯飞动态修正 (wpgs) 句段合并器：按 sn 槽位写入与 rg 范围替换，避免重识别文本重复拼接。
+ */
+export function applyIflytekWpgs(slots: Map<number, string>, result: IflytekWpgsResult): string {
+  const words = result.ws?.flatMap((item) => item.cw?.map((c) => c.w ?? '') ?? []) ?? [];
+  const text = words.join('');
+
+  if (result.pgs === 'rpl' && Array.isArray(result.rg) && result.rg.length === 2) {
+    const [start, end] = result.rg;
+    for (let k = start; k <= end; k++) {
+      slots.delete(k);
+    }
+  }
+
+  const sn = typeof result.sn === 'number' ? result.sn : slots.size + 1;
+  slots.set(sn, text);
+
+  return Array.from(slots.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([, val]) => val)
+    .join('');
+}
+
 async function transcribeWithIflytekWs(params: {
   config: SttTranscribeOptions['config'];
+  languageCode: string;
   langCode: string;
   wav16kMono: Uint8Array;
 }): Promise<SttTranscribeResult> {
-  const { config, langCode, wav16kMono } = params;
+  const { config, languageCode, langCode, wav16kMono } = params;
   const host = 'iat-api.xfyun.cn';
   const date = new Date().toUTCString();
   const signatureOrigin = `host: ${host}\ndate: ${date}\nGET /v2/iat HTTP/1.1`;
@@ -154,35 +198,137 @@ async function transcribeWithIflytekWs(params: {
   const authorization = btoa(authOrigin);
   const wsUrl = `wss://${host}/v2/iat?authorization=${encodeURIComponent(authorization)}&date=${encodeURIComponent(date)}&host=${host}`;
 
-  // 跳过 44 字节 WAV 头发送 PCM
+  // 跳过 44 字节 WAV 头并严格按科大讯飞规范 1280B/帧分包发送
   const pcm = wav16kMono.subarray(44);
-  const audioBase64 = uint8ArrayToBase64(pcm);
+  const FRAME_SIZE = 1280;
+  const frames: Uint8Array[] = [];
+  for (let offset = 0; offset < pcm.length; offset += FRAME_SIZE) {
+    frames.push(pcm.subarray(offset, Math.min(offset + FRAME_SIZE, pcm.length)));
+  }
 
   return await new Promise((resolve, reject) => {
     const ws = new WebSocket(wsUrl);
-    let collected = '';
+    const wpgsSlots = new Map<number, string>();
+    let latestText = '';
+    let settled = false;
+    let frameTimer: ReturnType<typeof setInterval> | null = null;
+
+    const cleanup = () => {
+      if (frameTimer) {
+        clearInterval(frameTimer);
+        frameTimer = null;
+      }
+      clearTimeout(timer);
+    };
+
     const timer = setTimeout(() => {
+      cleanup();
       ws.close();
-      reject(new Error('科大讯飞 WebSocket 识别超时'));
+      if (!settled) {
+        settled = true;
+        reject(new Error('科大讯飞 WebSocket 识别超时'));
+      }
     }, 15000);
 
     ws.onopen = () => {
-      const frame = {
-        common: { app_id: config.appId.trim() },
-        business: {
-          language: langCode === 'mandarin' ? 'zh_cn' : 'en_us',
-          domain: 'iat',
-          accent: langCode,
-          dwa: 'wpgs',
-        },
-        data: {
-          status: 2,
-          format: 'audio/L16;rate=16000',
-          encoding: 'raw',
-          audio: audioBase64,
-        },
+      const xfyunLang = languageCode === 'zh-CN' ? 'zh_cn' : 'en_us';
+      let index = 0;
+      const sendNext = () => {
+        if (ws.readyState !== WebSocket.OPEN) {
+          if (frameTimer) {
+            clearInterval(frameTimer);
+            frameTimer = null;
+          }
+          return;
+        }
+        if (frames.length === 0) {
+          ws.send(
+            JSON.stringify({
+              common: { app_id: config.appId.trim() },
+              business: {
+                language: xfyunLang,
+                domain: 'iat',
+                accent: langCode,
+                dwa: 'wpgs',
+              },
+              data: {
+                status: 2,
+                format: 'audio/L16;rate=16000',
+                encoding: 'raw',
+                audio: '',
+              },
+            }),
+          );
+          if (frameTimer) {
+            clearInterval(frameTimer);
+            frameTimer = null;
+          }
+          return;
+        }
+
+        if (index === 0) {
+          const isSingle = frames.length === 1;
+          ws.send(
+            JSON.stringify({
+              common: { app_id: config.appId.trim() },
+              business: {
+                language: xfyunLang,
+                domain: 'iat',
+                accent: langCode,
+                dwa: 'wpgs',
+              },
+              data: {
+                status: 0,
+                format: 'audio/L16;rate=16000',
+                encoding: 'raw',
+                audio: uint8ArrayToBase64(frames[0]),
+              },
+            }),
+          );
+          index = 1;
+          if (isSingle) {
+            ws.send(
+              JSON.stringify({
+                data: {
+                  status: 2,
+                  format: 'audio/L16;rate=16000',
+                  encoding: 'raw',
+                  audio: '',
+                },
+              }),
+            );
+            if (frameTimer) {
+              clearInterval(frameTimer);
+              frameTimer = null;
+            }
+          }
+          return;
+        }
+
+        if (index < frames.length) {
+          const isLastData = index === frames.length - 1;
+          ws.send(
+            JSON.stringify({
+              data: {
+                status: isLastData ? 2 : 1,
+                format: 'audio/L16;rate=16000',
+                encoding: 'raw',
+                audio: uint8ArrayToBase64(frames[index]),
+              },
+            }),
+          );
+          index += 1;
+          if (isLastData && frameTimer) {
+            clearInterval(frameTimer);
+            frameTimer = null;
+          }
+        }
       };
-      ws.send(JSON.stringify(frame));
+
+      sendNext();
+      if (frames.length > 1) {
+        frameTimer = setInterval(sendNext, 40);
+      }
     };
 
     ws.onmessage = (ev) => {
@@ -192,26 +338,36 @@ async function transcribeWithIflytekWs(params: {
           message?: string;
           data?: {
             status: number;
-            result?: { ws?: Array<{ cw?: Array<{ w?: string }> }> };
+            result?: IflytekWpgsResult;
           };
         };
         if (msg.code !== 0) {
-          clearTimeout(timer);
+          cleanup();
           ws.close();
-          reject(new Error(`科大讯飞错误 (${msg.code}): ${msg.message}`));
+          if (!settled) {
+            settled = true;
+            reject(new Error(`科大讯飞错误 (${msg.code}): ${msg.message}`));
+          }
           return;
         }
-        const words = msg.data?.result?.ws?.flatMap((item) => item.cw?.map((c) => c.w ?? '') ?? []) ?? [];
-        collected += words.join('');
+        if (msg.data?.result) {
+          latestText = applyIflytekWpgs(wpgsSlots, msg.data.result);
+        }
         if (msg.data?.status === 2) {
-          clearTimeout(timer);
+          cleanup();
           ws.close();
-          resolve({ text: collected.trim() });
+          if (!settled) {
+            settled = true;
+            resolve({ text: latestText.trim() });
+          }
         }
       } catch (err) {
-        clearTimeout(timer);
+        cleanup();
         ws.close();
-        reject(err);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
       }
     };
 
@@ -256,13 +412,14 @@ function toHex(bytes: Uint8Array): string {
 async function buildTencentTc3Auth(params: {
   secretId: string;
   secretKey: string;
+  host: string;
   payload: string;
   timestamp: number;
 }): Promise<string> {
   const date = new Date(params.timestamp * 1000).toISOString().slice(0, 10);
   const service = 'asr';
   const hashedPayload = await sha256Hex(params.payload);
-  const canonicalHeaders = 'content-type:application/json; charset=utf-8\nhost:asr.tencentcloudapi.com\n';
+  const canonicalHeaders = `content-type:application/json; charset=utf-8\nhost:${params.host}\n`;
   const signedHeaders = 'content-type;host';
   const canonicalRequest = `POST\n/\n\n${canonicalHeaders}\n${signedHeaders}\n${hashedPayload}`;
   const credentialScope = `${date}/${service}/tc3_request`;

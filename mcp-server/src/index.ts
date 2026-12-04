@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -54,7 +54,20 @@ interface SessionJson {
   summaryTemplateId?: string;
 }
 
+function validateSessionId(sessionId: string): void {
+  if (!/^[a-zA-Z0-9_-]{3,64}$/.test(sessionId)) {
+    throw new Error(`无效的会话 ID: ${sessionId}`);
+  }
+}
+
+function atomicWriteFileSync(filePath: string, content: string): void {
+  const tmpPath = `${filePath}.tmp.${process.pid}`;
+  writeFileSync(tmpPath, content, 'utf8');
+  renameSync(tmpPath, filePath);
+}
+
 function readSession(sessionId: string): SessionJson | null {
+  if (!/^[a-zA-Z0-9_-]{3,64}$/.test(sessionId)) return null;
   const file = join(SESSIONS_DIR, sessionId, 'session.json');
   if (!existsSync(file)) return null;
   return JSON.parse(readFileSync(file, 'utf8')) as SessionJson;
@@ -107,6 +120,7 @@ server.tool(
   '读取指定录音会话的带发言人与时间戳转写文本',
   { sessionId: z.string().min(1) },
   async ({ sessionId }) => {
+    validateSessionId(sessionId);
     const session = readSession(sessionId);
     if (!session) {
       return { content: [{ type: 'text', text: `未找到会话: ${sessionId}` }], isError: true };
@@ -137,6 +151,7 @@ server.tool(
   '获取指定录音会话的无损 WAV 音频本地路径',
   { sessionId: z.string().min(1) },
   async ({ sessionId }) => {
+    validateSessionId(sessionId);
     const wavPath = join(SESSIONS_DIR, sessionId, 'audio.wav');
     return {
       content: [
@@ -198,6 +213,7 @@ server.tool(
     summaryMarkdown: z.string().min(1),
   },
   async ({ sessionId, templateId, summaryMarkdown }) => {
+    validateSessionId(sessionId);
     const sessionDir = join(SESSIONS_DIR, sessionId);
     const sessionFile = join(sessionDir, 'session.json');
     const session = readSession(sessionId);
@@ -206,8 +222,8 @@ server.tool(
     }
     session.summaryMarkdown = summaryMarkdown;
     session.summaryTemplateId = templateId;
-    writeFileSync(sessionFile, JSON.stringify(session, null, 2), 'utf8');
-    writeFileSync(join(sessionDir, 'summary.md'), summaryMarkdown, 'utf8');
+    atomicWriteFileSync(sessionFile, JSON.stringify(session, null, 2));
+    atomicWriteFileSync(join(sessionDir, 'summary.md'), summaryMarkdown);
     return {
       content: [{ type: 'text', text: `已保存总结至会话 ${sessionId}` }],
     };
@@ -219,6 +235,7 @@ server.tool(
   '增量拉取指定会话中尚未翻译的最新 STT 片段，供准实时翻译联动使用',
   { sessionId: z.string().min(1) },
   async ({ sessionId }) => {
+    validateSessionId(sessionId);
     const session = readSession(sessionId);
     if (!session) {
       return { content: [{ type: 'text', text: `未找到会话: ${sessionId}` }], isError: true };
@@ -262,6 +279,7 @@ server.tool(
     ),
   },
   async ({ sessionId, translations }) => {
+    validateSessionId(sessionId);
     const sessionDir = join(SESSIONS_DIR, sessionId);
     if (!existsSync(sessionDir)) {
       return { content: [{ type: 'text', text: `会话目录不存在: ${sessionId}` }], isError: true };
@@ -278,7 +296,7 @@ server.tool(
       segmentId,
       translation,
     }));
-    writeFileSync(queueFile, JSON.stringify(merged, null, 2), 'utf8');
+    atomicWriteFileSync(queueFile, JSON.stringify(merged, null, 2));
     return {
       content: [{ type: 'text', text: `已写回 ${translations.length} 条实时译文` }],
     };

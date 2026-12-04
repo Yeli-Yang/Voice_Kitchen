@@ -16,7 +16,6 @@ import {
   formatTimestamp,
 } from '../services/export/text-export';
 import { getPlatformBridge } from '../services/platform';
-import { loadWavFromBrowserDb } from '../services/platform/platform-bridge';
 import { useAppStore } from '../store/app-store';
 import type { RecordingSession } from '../types/domain';
 
@@ -27,18 +26,29 @@ export function HistoryView() {
   const [playingId, setPlayingId] = useState<string | null>(null);
 
   const handlePlay = async (session: RecordingSession) => {
-    const wav = await loadWavFromBrowserDb(session.id);
-    if (!wav) return;
-    if (audioUrl) URL.revokeObjectURL(audioUrl);
-    const url = URL.createObjectURL(new Blob([new Uint8Array(wav).buffer], { type: 'audio/wav' }));
+    const url = await bridge.getPlaybackAudioUrl(session.id, session.wavPath);
+    if (!url) return;
+    if (audioUrl && audioUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(audioUrl);
+    }
     setAudioUrl(url);
     setPlayingId(session.id);
   };
 
   const handleExportWav = async (session: RecordingSession) => {
-    const wav = await loadWavFromBrowserDb(session.id);
-    if (!wav) return;
-    await bridge.exportWavFile(`${session.title}.wav`, wav);
+    await bridge.exportSessionWav(session.id, `${session.title}.wav`, session.wavPath);
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    await bridge.deleteSessionData(sessionId);
+    if (playingId === sessionId) {
+      if (audioUrl && audioUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(audioUrl);
+      }
+      setAudioUrl(null);
+      setPlayingId(null);
+    }
+    store.deleteSession(sessionId);
   };
 
   const handleExportMd = async (session: RecordingSession) => {
@@ -169,9 +179,9 @@ export function HistoryView() {
                 )}
                 <button
                   type="button"
-                  onClick={() => store.deleteSession(session.id)}
+                  onClick={() => void handleDeleteSession(session.id)}
                   className="vk-pressable p-1.5 rounded-xl text-red-500 hover:bg-red-500/10"
-                  title="删除记录"
+                  title="删除记录（含本地音轨与转写文件）"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>

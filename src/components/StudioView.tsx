@@ -19,8 +19,8 @@ import { SUPPORTED_LANGUAGES } from '../config/languages';
 import { getSttProviderMeta } from '../config/stt-providers';
 import { getAiProviderMeta } from '../config/ai-providers';
 import { evaluateCapabilities, useAppStore } from '../store/app-store';
+import { useRuntimeStore } from '../store/runtime-store';
 import { getPlatformBridge } from '../services/platform';
-import { loadWavFromBrowserDb } from '../services/platform/platform-bridge';
 import {
   buildDocxTranscript,
   buildMarkdownTranscript,
@@ -42,6 +42,14 @@ interface StudioViewProps {
 
 export function StudioView({ onOpenPip }: StudioViewProps) {
   const store = useAppStore();
+  const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
+  const recordingDurationMs = useRuntimeStore((s) => s.recordingDurationMs);
+  const micLevel = useRuntimeStore((s) => s.micLevel);
+  const sysLevel = useRuntimeStore((s) => s.sysLevel);
+  const pipelineMessage = useRuntimeStore((s) => s.pipelineMessage);
+  const pipelineError = useRuntimeStore((s) => s.pipelineError);
+  const setPipelineStatus = useRuntimeStore((s) => s.setPipelineStatus);
+
   const bridge = getPlatformBridge();
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [editingSpeakerId, setEditingSpeakerId] = useState<string | null>(null);
@@ -64,7 +72,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const handleToggleRecord = async () => {
     try {
       setStatusNotice(null);
-      if (store.recordingStatus === 'idle') {
+      if (recordingStatus === 'idle') {
         await startRecordingSession();
       } else {
         await stopRecordingSession();
@@ -76,13 +84,8 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
   const handleExportWav = async () => {
     if (!activeSession) return;
-    const wav = await loadWavFromBrowserDb(activeSession.id);
-    if (!wav) {
-      setStatusNotice('未找到可导出的 WAV 音频数据');
-      return;
-    }
-    await bridge.exportWavFile(`${activeSession.title}.wav`, wav);
-    setStatusNotice('已导出无损 WAV 音频文件');
+    const ok = await bridge.exportSessionWav(activeSession.id, `${activeSession.title}.wav`, activeSession.wavPath);
+    setStatusNotice(ok ? '已导出无损 WAV 音频文件' : '未找到可导出的 WAV 音频数据');
   };
 
   const handleExportText = async (format: 'md' | 'docx') => {
@@ -191,7 +194,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         {bridge.isDesktop && <span>快捷键：{store.settings.globalShortcut}</span>}
       </div>
 
-      {store.pipelineError && (
+      {pipelineError && (
         <div
           className="px-4 py-2.5 rounded-xl text-xs font-medium border flex items-center justify-between gap-2"
           style={{
@@ -200,10 +203,10 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             borderColor: 'var(--vk-red)',
           }}
         >
-          <span>{store.pipelineError}</span>
+          <span>{pipelineError}</span>
           <button
             type="button"
-            onClick={() => store.setPipelineStatus(store.pipelineMessage, null)}
+            onClick={() => setPipelineStatus(pipelineMessage, null)}
             className="underline shrink-0"
           >
             关闭
@@ -211,7 +214,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         </div>
       )}
 
-      {(statusNotice || store.pipelineMessage) && (
+      {(statusNotice || pipelineMessage) && (
         <motion.div
           initial={{ opacity: 0, y: -6 }}
           animate={{ opacity: 1, y: 0 }}
@@ -223,7 +226,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             borderColor: 'var(--vk-accent)',
           }}
         >
-          {store.pipelineMessage || statusNotice}
+          {pipelineMessage || statusNotice}
         </motion.div>
       )}
 
@@ -239,7 +242,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                 type="checkbox"
                 checked={store.settings.captureMicAudio}
                 onChange={(e) => store.updateSettings({ captureMicAudio: e.target.checked })}
-                disabled={store.recordingStatus !== 'idle'}
+                disabled={recordingStatus !== 'idle'}
               />
               <Mic className="w-3.5 h-3.5" style={{ color: 'var(--vk-accent)' }} />
               我方 (麦克风)
@@ -249,7 +252,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                 type="checkbox"
                 checked={store.settings.captureSystemAudio}
                 onChange={(e) => store.updateSettings({ captureSystemAudio: e.target.checked })}
-                disabled={store.recordingStatus !== 'idle'}
+                disabled={recordingStatus !== 'idle'}
               />
               <Volume2 className="w-3.5 h-3.5" style={{ color: 'var(--vk-indigo)' }} />
               对方 (系统内录)
@@ -258,22 +261,22 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
           <div className="flex items-center gap-3">
             <WaveformVisualizer
-              micLevel={store.micLevel}
-              sysLevel={store.sysLevel}
-              active={store.recordingStatus === 'recording'}
+              micLevel={micLevel}
+              sysLevel={sysLevel}
+              active={recordingStatus === 'recording'}
             />
             <div className="text-right min-w-[72px]">
               <div className="font-mono text-lg font-bold tabular-nums">
                 {formatTimestamp(
-                  store.recordingStatus === 'idle'
+                  recordingStatus === 'idle'
                     ? (activeSession?.durationMs ?? 0)
-                    : store.recordingDurationMs,
+                    : recordingDurationMs,
                 )}
               </div>
               <div className="vk-caption" style={{ color: 'var(--vk-text-tertiary)' }}>
-                {store.recordingStatus === 'recording'
+                {recordingStatus === 'recording'
                   ? '正在双轨采集'
-                  : store.recordingStatus === 'paused'
+                  : recordingStatus === 'paused'
                     ? '已暂停'
                     : '等待开始'}
               </div>
@@ -411,36 +414,36 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         <div className="flex items-center gap-2.5">
           <button
             type="button"
-            disabled={store.recordingStatus === 'idle'}
+            disabled={recordingStatus === 'idle'}
             onClick={() =>
-              void (store.recordingStatus === 'recording'
+              void (recordingStatus === 'recording'
                 ? pauseRecordingSession()
                 : resumeRecordingSession())
             }
             className="vk-pressable px-3.5 py-2.5 rounded-full text-xs font-semibold border flex items-center gap-1.5 disabled:opacity-40"
             style={{
               borderColor:
-                store.recordingStatus === 'paused'
+                recordingStatus === 'paused'
                   ? 'var(--vk-accent)'
-                  : store.recordingStatus === 'recording'
+                  : recordingStatus === 'recording'
                     ? 'var(--vk-orange)'
                     : 'var(--vk-border)',
               background:
-                store.recordingStatus === 'paused'
+                recordingStatus === 'paused'
                   ? 'var(--vk-accent-soft)'
-                  : store.recordingStatus === 'recording'
+                  : recordingStatus === 'recording'
                     ? 'var(--vk-orange-soft)'
                     : 'transparent',
               color:
-                store.recordingStatus === 'paused'
+                recordingStatus === 'paused'
                   ? 'var(--vk-accent)'
-                  : store.recordingStatus === 'recording'
+                  : recordingStatus === 'recording'
                     ? 'var(--vk-orange)'
                     : 'var(--vk-text-secondary)',
             }}
             title="暂停或继续当前录音（保留同一条录音与转写会话）"
           >
-            {store.recordingStatus === 'paused' ? (
+            {recordingStatus === 'paused' ? (
               <>
                 <Play className="w-4 h-4" /> 继续录音
               </>
@@ -455,10 +458,10 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             onClick={() => void handleToggleRecord()}
             className="vk-pressable px-6 py-2.5 rounded-full text-sm font-semibold text-white flex items-center gap-2 shadow-md"
             style={{
-              background: store.recordingStatus === 'idle' ? 'var(--vk-red)' : '#1d1d1f',
+              background: recordingStatus === 'idle' ? 'var(--vk-red)' : '#1d1d1f',
             }}
           >
-            {store.recordingStatus === 'idle' ? (
+            {recordingStatus === 'idle' ? (
               <>
                 <Mic className="w-4 h-4" /> 开始录音
               </>
@@ -474,7 +477,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            disabled={!activeSession || store.recordingStatus !== 'idle'}
+            disabled={!activeSession || recordingStatus !== 'idle'}
             onClick={() => void handleExportWav()}
             className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
             style={{ borderColor: 'var(--vk-border)' }}
@@ -484,7 +487,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           </button>
           <button
             type="button"
-            disabled={!activeSession || store.recordingStatus !== 'idle'}
+            disabled={!activeSession || recordingStatus !== 'idle'}
             onClick={() => void handleExportText('md')}
             className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
             style={{ borderColor: 'var(--vk-border)' }}
@@ -494,7 +497,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           </button>
           <button
             type="button"
-            disabled={!activeSession || store.recordingStatus !== 'idle'}
+            disabled={!activeSession || recordingStatus !== 'idle'}
             onClick={() => void handleExportText('docx')}
             className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
             style={{ borderColor: 'var(--vk-border)' }}
@@ -504,7 +507,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           </button>
           <button
             type="button"
-            disabled={!activeSession || store.recordingStatus !== 'idle'}
+            disabled={!activeSession || recordingStatus !== 'idle'}
             onClick={() => {
               if (activeSession?.summaryMarkdown) {
                 exportSummaryToPdf(activeSession);

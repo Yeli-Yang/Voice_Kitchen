@@ -1,0 +1,186 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  const mem = new Map<string, string>();
+  const mockStorage = {
+    get length() {
+      return mem.size;
+    },
+    clear: () => mem.clear(),
+    getItem: (k: string) => mem.get(k) ?? null,
+    key: (idx: number) => Array.from(mem.keys())[idx] ?? null,
+    removeItem: (k: string) => {
+      mem.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      mem.set(k, String(v));
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: mockStorage,
+  });
+  if (typeof window !== 'undefined') {
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: mockStorage,
+    });
+  }
+});
+
+import { downsampleWavTo16kMono, encodeStereoWav } from '../src/services/audio/wav-encoder';
+import { isValidSessionId, renderSafeMarkdown } from '../src/services/security/sanitize';
+import { applyIflytekWpgs } from '../src/services/stt/chinese-cloud';
+import { startRecordingSession } from '../src/services/recording-controller';
+import { useAppStore } from '../src/store/app-store';
+import { useRuntimeStore } from '../src/store/runtime-store';
+
+describe('Voice Kitchen Security & Runtime Resilience', () => {
+  it('sanitizes unsafe HTML/scripts in markdown while preserving safe formatting and safe links', () => {
+    const dirty = [
+      '# 会议纪要',
+      '<script>alert(1)</script>',
+      '<img src="x" onerror="fetch(\'https://evil.test\')" />',
+      '<iframe src="https://evil.test"></iframe>',
+      '[恶意链接](javascript:alert(2))',
+      '[安全官网](https://example.com)',
+    ].join('\n\n');
+
+    const safe = renderSafeMarkdown(dirty);
+    expect(safe).toContain('<h1>会议纪要</h1>');
+    expect(safe).not.toContain('<script');
+    expect(safe).not.toContain('<iframe');
+    expect(safe).not.toContain('onerror');
+    expect(safe).not.toContain('javascript:');
+    expect(safe).toContain('rel="noopener noreferrer"');
+  });
+
+  it('blocks path traversal session IDs and allows safe alphanumeric/dash IDs', () => {
+    expect(isValidSessionId('rec-1712345678_ab')).toBe(true);
+    expect(isValidSessionId('../evil')).toBe(false);
+    expect(isValidSessionId('rec/../../secret')).toBe(false);
+    expect(isValidSessionId('rec\\windows')).toBe(false);
+    expect(isValidSessionId('a')).toBe(false);
+    expect(isValidSessionId('rec;whoami')).toBe(false);
+  });
+
+  it('merges iFlytek wpgs incremental and replacement slices accurately', () => {
+    const slots = new Map<number, string>();
+    const s1 = applyIflytekWpgs(slots, {
+      sn: 1,
+      pgs: 'apd',
+      ws: [{ cw: [{ w: '你好' }] }],
+    });
+    expect(s1).toBe('你好');
+
+    const s2 = applyIflytekWpgs(slots, {
+      sn: 2,
+      pgs: 'apd',
+      ws: [{ cw: [{ w: '世界' }] }],
+    });
+    expect(s2).toBe('你好世界');
+
+    const s3 = applyIflytekWpgs(slots, {
+      sn: 3,
+      pgs: 'rpl',
+      rg: [1, 2],
+      ws: [{ cw: [{ w: '你好，世界！' }] }],
+    });
+    expect(s3).toBe('你好，世界！');
+  });
+
+  it('downsamples 48kHz stereo WAV into 16kHz 16-bit mono WAV', () => {
+    const frames48k = 4800; // 100ms
+    const left = new Float32Array(frames48k).fill(0.25);
+    const right = new Float32Array(frames48k).fill(0.25);
+    const stereo48k = encodeStereoWav(left, right, 48000);
+
+    const mono16k = downsampleWavTo16kMono(stereo48k);
+    const view = new DataView(mono16k.buffer, mono16k.byteOffset, mono16k.byteLength);
+    expect(view.getUint16(22, true)).toBe(1); // mono
+    expect(view.getUint32(24, true)).toBe(16000); // 16kHz
+    expect(view.getUint16(34, true)).toBe(16); // 16-bit
+    expect(mono16k.byteLength).toBeLessThan(stereo48k.byteLength / 4);
+  });
+
+  it('sorts appended transcript segments by startMs and keeps runtime store decoupled from persisted store', () => {
+    const sid = 'rec-order-test';
+    useAppStore.getState().upsertSession({
+      id: sid,
+      title: '排序测试',
+      createdAt: Date.now(),
+      durationMs: 0,
+      sourceLanguage: 'zh-CN',
+      targetLanguage: 'en-US',
+      sampleRate: 48000,
+      channels: 2,
+      hasSystemAudio: false,
+      hasMicAudio: true,
+      segments: [],
+      speakerNames: { me: '我方', remote: '对方' },
+    });
+
+    useAppStore.getState().appendSegment(sid, {
+      id: 'seg-2',
+      speakerId: 'me',
+      speakerLabel: '我方',
+      speakerRole: 'me',
+      startMs: 3500,
+      endMs: 7000,
+      text: '第二句',
+      language: 'zh-CN',
+      provider: 'azure-china',
+    });
+    useAppStore.getState().appendSegment(sid, {
+      id: 'seg-1',
+      speakerId: 'me',
+      speakerLabel: '我方',
+      speakerRole: 'me',
+      startMs: 0,
+      endMs: 3500,
+      text: '第一句',
+      language: 'zh-CN',
+      provider: 'azure-china',
+    });
+
+    const segs = useAppStore.getState().sessions.find((s) => s.id === sid)?.segments ?? [];
+    expect(segs.map((s) => s.id)).toEqual(['seg-1', 'seg-2']);
+    expect('recordingStatus' in useAppStore.getState()).toBe(false);
+    useAppStore.getState().deleteSession(sid);
+  });
+
+  it('rolls back recordingStatus and removes empty placeholder session if capture startup fails', async () => {
+    const prevCount = useAppStore.getState().sessions.length;
+    const origMediaDevices = navigator.mediaDevices;
+    const origAudioContext = globalThis.AudioContext;
+
+    const closeMock = vi.fn().mockResolvedValue(undefined);
+    globalThis.AudioContext = vi.fn().mockImplementation(() => ({
+      state: 'running',
+      createChannelMerger: () => ({}),
+      close: closeMock,
+    })) as unknown as typeof AudioContext;
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockRejectedValue(new Error('Permission denied')),
+      },
+    });
+
+    try {
+      await expect(startRecordingSession()).rejects.toThrow('Permission denied');
+      expect(useRuntimeStore.getState().recordingStatus).toBe('idle');
+      expect(useRuntimeStore.getState().pipelineError).toContain('Permission denied');
+      expect(useAppStore.getState().sessions.length).toBe(prevCount);
+      expect(closeMock).toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: origMediaDevices,
+      });
+      globalThis.AudioContext = origAudioContext;
+    }
+  });
+});

@@ -72,6 +72,9 @@ export function SettingsView() {
 
   const handleSaveStt = () => {
     store.updateSttConfig(activeSttMeta.id, sttDraft);
+    if (activeSttMeta.id === 'local-command') {
+      void bridge.saveLocalSttCommand(sttDraft.command);
+    }
     setSavedNotice('stt');
   };
 

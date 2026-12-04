@@ -1,12 +1,11 @@
-import { useState } from 'react';
-import { marked } from 'marked';
+import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { Sparkles, Plus, Trash2, FileDown, AudioLines, FileText, Copy, Eye } from 'lucide-react';
+import { renderSafeMarkdown } from '../services/security/sanitize';
 import { getAiProviderMeta } from '../config/ai-providers';
 import { summarizeSessionWithAi } from '../services/ai/ai-client';
 import { exportSummaryToPdf } from '../services/export/pdf-export';
 import { getPlatformBridge } from '../services/platform';
-import { loadWavFromBrowserDb } from '../services/platform/platform-bridge';
 import { evaluateCapabilities, useAppStore } from '../store/app-store';
 import { APPLE_SPRING_CRISP, MultimodalBadge } from './SpringPrimitives';
 
@@ -41,13 +40,28 @@ export function SummaryView() {
 
   const willUseAudioMultimodal = caps.aiMultimodal && preferMultimodal;
 
+  // 桌面端挂载时从磁盘同步 MCP / Agent 写回的 summaryMarkdown
+  useEffect(() => {
+    if (!bridge.isDesktop || !activeSession?.id) return;
+    void bridge.readSessionSummary(activeSession.id).then((synced) => {
+      if (synced?.summaryMarkdown && synced.summaryMarkdown !== activeSession.summaryMarkdown) {
+        store.updateSessionSummary(
+          activeSession.id,
+          synced.summaryMarkdown,
+          synced.summaryTemplateId || 'general-meeting',
+          'mcp-agent',
+        );
+      }
+    });
+  }, [bridge, activeSession?.id]);
+
   const handleGenerate = async () => {
     if (!activeSession) return;
     setGenerating(true);
     setErrorMsg(null);
     try {
       const wavBytes = willUseAudioMultimodal
-        ? (await loadWavFromBrowserDb(activeSession.id)) ?? undefined
+        ? (await bridge.readSessionWav16k(activeSession.id)) ?? undefined
         : undefined;
       const result = await summarizeSessionWithAi({
         opts: {
@@ -354,7 +368,7 @@ export function SummaryView() {
             <article
               className="prose prose-sm max-w-none leading-relaxed"
               dangerouslySetInnerHTML={{
-                __html: marked.parse(activeSession.summaryMarkdown, { async: false }) as string,
+                __html: renderSafeMarkdown(activeSession.summaryMarkdown),
               }}
             />
           )}

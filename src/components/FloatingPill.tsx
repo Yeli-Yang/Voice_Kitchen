@@ -10,6 +10,7 @@ import {
   Play,
 } from 'lucide-react';
 import { useAppStore } from '../store/app-store';
+import { useRuntimeStore } from '../store/runtime-store';
 import { formatTimestamp } from '../services/export/text-export';
 import {
   pauseRecordingSession,
@@ -50,7 +51,16 @@ export function FloatingPill({
 }: FloatingPillProps) {
   const [expanded, setExpanded] = useState(defaultExpanded || isPipWindow);
   const [syncedState, setSyncedState] = useState<OverlaySyncedState | null>(null);
-  const store = useAppStore();
+  const sessions = useAppStore((s) => s.sessions);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const settings = useAppStore((s) => s.settings);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+
+  const localStatus = useRuntimeStore((s) => s.recordingStatus);
+  const localDurationMs = useRuntimeStore((s) => s.recordingDurationMs);
+  const localMicLevel = useRuntimeStore((s) => s.micLevel);
+  const localSysLevel = useRuntimeStore((s) => s.sysLevel);
+  const localPipelineError = useRuntimeStore((s) => s.pipelineError);
   const isRemoteOverlay = isStandaloneWindow && isTauriEnvironment();
 
   useEffect(() => {
@@ -64,21 +74,21 @@ export function FloatingPill({
     return () => unlisten?.();
   }, [isRemoteOverlay]);
 
-  const activeSession = store.sessions.find((s) => s.id === store.activeSessionId);
+  const activeSession = sessions.find((s) => s.id === activeSessionId);
   const recordingStatus = isRemoteOverlay
-    ? (syncedState?.recordingStatus ?? store.recordingStatus)
-    : store.recordingStatus;
+    ? (syncedState?.recordingStatus ?? localStatus)
+    : localStatus;
   const recordingDurationMs = isRemoteOverlay
-    ? (syncedState?.recordingDurationMs ?? store.recordingDurationMs)
-    : store.recordingDurationMs;
-  const micLevel = isRemoteOverlay ? (syncedState?.micLevel ?? store.micLevel) : store.micLevel;
-  const sysLevel = isRemoteOverlay ? (syncedState?.sysLevel ?? store.sysLevel) : store.sysLevel;
+    ? (syncedState?.recordingDurationMs ?? localDurationMs)
+    : localDurationMs;
+  const micLevel = isRemoteOverlay ? (syncedState?.micLevel ?? localMicLevel) : localMicLevel;
+  const sysLevel = isRemoteOverlay ? (syncedState?.sysLevel ?? localSysLevel) : localSysLevel;
   const liveSttEnabled = isRemoteOverlay
-    ? (syncedState?.liveSttEnabled ?? store.settings.liveSttEnabled)
-    : store.settings.liveSttEnabled;
+    ? (syncedState?.liveSttEnabled ?? settings.liveSttEnabled)
+    : settings.liveSttEnabled;
   const liveTranslateEnabled = isRemoteOverlay
-    ? (syncedState?.liveTranslateEnabled ?? store.settings.liveTranslateEnabled)
-    : store.settings.liveTranslateEnabled;
+    ? (syncedState?.liveTranslateEnabled ?? settings.liveTranslateEnabled)
+    : settings.liveTranslateEnabled;
   const recentSegments = isRemoteOverlay
     ? (syncedState?.recentSegments ?? [])
     : (activeSession?.segments.slice(-5) ?? []);
@@ -102,10 +112,10 @@ export function FloatingPill({
         await stopRecordingSession();
         break;
       case 'toggle-stt':
-        store.updateSettings({ liveSttEnabled: !store.settings.liveSttEnabled });
+        updateSettings({ liveSttEnabled: !settings.liveSttEnabled });
         break;
       case 'toggle-translate':
-        store.updateSettings({ liveTranslateEnabled: !store.settings.liveTranslateEnabled });
+        updateSettings({ liveTranslateEnabled: !settings.liveTranslateEnabled });
         break;
     }
   };
@@ -246,12 +256,12 @@ export function FloatingPill({
               </button>
             </div>
 
-            {!isRemoteOverlay && store.pipelineError && (
+            {!isRemoteOverlay && localPipelineError && (
               <div
                 className="mb-2 px-2.5 py-1.5 rounded-lg text-[11px]"
                 style={{ background: 'var(--vk-red-soft)', color: 'var(--vk-red)' }}
               >
-                {store.pipelineError}
+                {localPipelineError}
               </div>
             )}
 

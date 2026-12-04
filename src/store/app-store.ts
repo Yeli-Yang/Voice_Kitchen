@@ -155,17 +155,6 @@ interface AppState {
   updateSessionSummary: (sessionId: string, summaryMarkdown: string, templateId: string, mode: RecordingSession['summaryMode']) => void;
   renameSpeaker: (sessionId: string, speakerId: string, newName: string) => void;
   deleteSession: (sessionId: string) => void;
-
-  recordingStatus: 'idle' | 'recording' | 'paused';
-  setRecordingStatus: (status: 'idle' | 'recording' | 'paused') => void;
-  recordingDurationMs: number;
-  setRecordingDurationMs: (ms: number) => void;
-  micLevel: number;
-  sysLevel: number;
-  setAudioLevels: (mic: number, sys: number) => void;
-  pipelineMessage: string | null;
-  pipelineError: string | null;
-  setPipelineStatus: (message: string | null, error?: string | null) => void;
 }
 
 export const useAppStore = create<AppState>()(
@@ -260,7 +249,12 @@ export const useAppStore = create<AppState>()(
       appendSegment: (sessionId, segment) =>
         set((state) => ({
           sessions: state.sessions.map((s) =>
-            s.id === sessionId ? { ...s, segments: [...s.segments, segment] } : s,
+            s.id === sessionId
+              ? {
+                  ...s,
+                  segments: [...s.segments, segment].sort((a, b) => a.startMs - b.startMs),
+                }
+              : s,
           ),
         })),
       updateSegmentTranslation: (sessionId, segmentId, translation) =>
@@ -302,21 +296,6 @@ export const useAppStore = create<AppState>()(
         set((state) => ({
           sessions: state.sessions.filter((s) => s.id !== sessionId),
           activeSessionId: state.activeSessionId === sessionId ? null : state.activeSessionId,
-        })),
-
-      recordingStatus: 'idle',
-      setRecordingStatus: (recordingStatus) => set({ recordingStatus }),
-      recordingDurationMs: 0,
-      setRecordingDurationMs: (recordingDurationMs) => set({ recordingDurationMs }),
-      micLevel: 0,
-      sysLevel: 0,
-      setAudioLevels: (micLevel, sysLevel) => set({ micLevel, sysLevel }),
-      pipelineMessage: null,
-      pipelineError: null,
-      setPipelineStatus: (pipelineMessage, pipelineError) =>
-        set((state) => ({
-          pipelineMessage,
-          pipelineError: pipelineError === undefined ? state.pipelineError : pipelineError,
         })),
     }),
     {

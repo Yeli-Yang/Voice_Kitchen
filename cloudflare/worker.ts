@@ -2,6 +2,8 @@ interface WorkerEnv {
   ASSETS: {
     fetch: (request: Request) => Promise<Response>;
   };
+  ALLOWED_ORIGINS?: string;
+  EXTRA_ALLOWED_HOSTS?: string;
 }
 
 interface ProxyRequestBody {
@@ -28,12 +30,62 @@ const HOP_BY_HOP_HEADERS = new Set([
   'accept-encoding',
 ]);
 
+const DEFAULT_ALLOWED_EXACT_HOSTS = new Set([
+  'api.openai.com',
+  'api.anthropic.com',
+  'generativelanguage.googleapis.com',
+  'api.deepseek.com',
+  'api.groq.com',
+  'api.x.ai',
+  'dashscope.aliyuncs.com',
+  'api.mistral.ai',
+  'api.assemblyai.com',
+  'api.deepgram.com',
+  'api.gladia.io',
+  'api.elevenlabs.io',
+  'api.rev.ai',
+  'api.soniox.com',
+  'api.cartesia.ai',
+  'openspeech.bytedance.com',
+  'asr.tencentcloudapi.com',
+  'vop.baidu.com',
+  'aip.baidubce.com',
+  'iat-api.xfyun.cn',
+]);
+
+const DEFAULT_ALLOWED_HOST_SUFFIXES = [
+  '.stt.speech.microsoft.com',
+  '.stt.speech.azure.cn',
+  '.cognitiveservices.azure.com',
+  '.openai.azure.com',
+  '.speechmatics.com',
+  '.aliyuncs.com',
+  '.xfyun.cn',
+];
+
 function isBlockedHostname(hostname: string): boolean {
-  const h = hostname.toLowerCase();
-  if (h === 'localhost' || h === '0.0.0.0' || h === '::1' || h === '[::1]') return true;
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h === '0.0.0.0' || h === '::' || h === '::1') return true;
+  if (h.endsWith('.local') || h.endsWith('.internal')) return true;
+  // IPv4 私网/环回/链路本地/CGNAT
   if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h) || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return true;
+  // IPv6 ULA (fc00::/7), link-local (fe80::/10), IPv4-mapped (::ffff:)
+  if (/^(fc|fd)[0-9a-f]{0,2}:/i.test(h) || /^fe[89ab][0-9a-f]:/i.test(h) || /^::ffff:/i.test(h)) return true;
+  // 纯 IP 字面量（IPv4 十进制 / IPv6 冒号）一律禁止直接出站
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h) || h.includes(':')) return true;
   return false;
+}
+
+function isAllowedUpstreamHost(hostname: string, env: WorkerEnv): boolean {
+  const h = hostname.toLowerCase();
+  if (DEFAULT_ALLOWED_EXACT_HOSTS.has(h)) return true;
+  if (DEFAULT_ALLOWED_HOST_SUFFIXES.some((suffix) => h.endsWith(suffix))) return true;
+  const extras = (env.EXTRA_ALLOWED_HOSTS ?? '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return extras.some((entry) => (entry.startsWith('.') ? h.endsWith(entry) : h === entry));
 }
 
 function decodeBase64(b64: string): Uint8Array {
@@ -54,14 +106,56 @@ export default {
         return new Response('Method Not Allowed', { status: 405 });
       }
 
+      const secFetchSite = request.headers.get('sec-fetch-site');
+      if (secFetchSite === 'cross-site') {
+        return Response.json(
+          { ok: false, status: 403, bodyText: '拒绝跨站请求代理接口' },
+          { status: 403 },
+        );
+      }
+
+      const origin = request.headers.get('origin');
+      if (origin) {
+        let originHostOk = false;
+        try {
+          const originUrl = new URL(origin);
+          const allowedOrigins = (env.ALLOWED_ORIGINS ?? '')
+            .split(',')
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean);
+          originHostOk =
+            originUrl.origin.toLowerCase() === reqUrl.origin.toLowerCase() ||
+            allowedOrigins.includes(originUrl.origin.toLowerCase());
+        } catch {
+          originHostOk = false;
+        }
+        if (!originHostOk) {
+          return Response.json(
+            { ok: false, status: 403, bodyText: '非法来源 Origin，代理仅限同源前端调用' },
+            { status: 403 },
+          );
+        }
+      }
+
       try {
         const payload = (await request.json()) as ProxyRequestBody;
         const target = new URL(payload.url);
 
         if (target.protocol !== 'https:' || isBlockedHostname(target.hostname)) {
           return Response.json(
-            { ok: false, status: 400, bodyText: '只允许转发公网 HTTPS 接口' },
+            { ok: false, status: 400, bodyText: '只允许转发公网 HTTPS 域名接口' },
             { status: 400 },
+          );
+        }
+
+        if (!isAllowedUpstreamHost(target.hostname, env)) {
+          return Response.json(
+            {
+              ok: false,
+              status: 403,
+              bodyText: `目标域名 ${target.hostname} 不在 Workers 安全白名单内；如需自建网关，请在环境变量 EXTRA_ALLOWED_HOSTS 中放行。`,
+            },
+            { status: 403 },
           );
         }
 

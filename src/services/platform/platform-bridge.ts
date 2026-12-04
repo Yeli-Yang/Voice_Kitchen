@@ -27,10 +27,17 @@ export interface PlatformBridge {
   }) => Promise<void>;
   pauseCapture: () => Promise<void>;
   resumeCapture: () => Promise<void>;
-  stopCapture: () => Promise<{ wavBytes: Uint8Array; wavPath?: string; durationMs: number }>;
+  stopCapture: () => Promise<{ wavBytes?: Uint8Array; wavPath?: string; wavSizeBytes?: number; durationMs: number }>;
   saveSessionData: (sessionId: string, metadataJson: string, wavBytes?: Uint8Array) => Promise<string | undefined>;
   readSessionLiveQueue: (sessionId: string) => Promise<Array<{ segmentId: string; translation: string }>>;
+  readSessionSummary: (sessionId: string) => Promise<{ summaryMarkdown: string; summaryTemplateId?: string } | null>;
   exportWavFile: (filename: string, wavBytes: Uint8Array) => Promise<boolean>;
+  exportSessionWav: (sessionId: string, filename: string, wavPath?: string) => Promise<boolean>;
+  getPlaybackAudioUrl: (sessionId: string, wavPath?: string) => Promise<string | null>;
+  readSessionWav16k: (sessionId: string) => Promise<Uint8Array | null>;
+  deleteSessionData: (sessionId: string) => Promise<void>;
+  saveTemplatesToDisk: (templatesJson: string) => Promise<void>;
+  saveLocalSttCommand: (command: string) => Promise<void>;
   exportBinaryFile: (filename: string, bytes: Uint8Array, filters: Array<{ name: string; extensions: string[] }>) => Promise<boolean>;
   exportTextFile: (filename: string, content: string, filters: Array<{ name: string; extensions: string[] }>) => Promise<boolean>;
   setAutoStart: (enabled: boolean) => Promise<void>;
@@ -105,6 +112,17 @@ export async function loadWavFromBrowserDb(sessionId: string): Promise<Uint8Arra
     const req = tx.objectStore(STORE_NAME).get(sessionId);
     req.onsuccess = () => resolve((req.result as Uint8Array | undefined) ?? null);
     req.onerror = () => reject(req.error);
+  });
+}
+
+export async function deleteWavFromBrowserDb(sessionId: string): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).delete(sessionId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
   });
 }
 

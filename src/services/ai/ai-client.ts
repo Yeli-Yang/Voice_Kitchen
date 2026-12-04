@@ -59,11 +59,14 @@ export async function runAiTextCompletion(
   if (format === 'gemini') {
     const base = (opts.config.endpoint.trim() || meta.defaultEndpoint!).replace(/\/+$/, '');
     const model = opts.config.model.trim() || meta.defaultModel;
-    const url = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(opts.config.apiKey.trim())}`;
+    const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
     const resp = await opts.bridge.proxyHttp({
       url,
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': opts.config.apiKey.trim(),
+      },
       bodyText: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
@@ -127,11 +130,14 @@ export async function runAiAudioCompletion(
   if (format === 'gemini') {
     const base = (opts.config.endpoint.trim() || meta.defaultEndpoint!).replace(/\/+$/, '');
     const model = opts.config.model.trim() || meta.defaultModel;
-    const url = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(opts.config.apiKey.trim())}`;
+    const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
     const resp = await opts.bridge.proxyHttp({
       url,
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': opts.config.apiKey.trim(),
+      },
       bodyText: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [
