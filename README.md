@@ -17,8 +17,8 @@
 
 - **本地安装桌面端**：
   > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我本地安装语音厨房客户端。
-- **部署 Web 版到 Cloudflare Workers**：
-  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，把语音厨房 Web 版部署到我的 Cloudflare Workers。
+- **部署 Web 版到任意静态平台（Cloudflare / Vercel / Netlify 等）**：
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，把语音厨房 Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
 - **配置本地 MCP & Skills**：
   > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我配置语音厨房的本地 MCP 服务和配套 Skills。
 - **全套一键部署**：
