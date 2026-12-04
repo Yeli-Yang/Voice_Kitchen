@@ -46,6 +46,9 @@ function createWebCaptureController() {
       lastChunkEndMs = 0;
 
       audioCtx = new AudioContext({ sampleRate: 48000 });
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume();
+      }
       const merger = audioCtx.createChannelMerger(2);
 
       if (options.captureMic) {
@@ -199,6 +202,22 @@ export function createWebBridge(): PlatformBridge {
       throw new Error('Web 网页端无法直接执行本机 CLI / 内置 Whisper 引擎，请切换到云端 STT 或使用桌面端安装包。');
     },
     async proxyHttp(params): Promise<PlatformHttpResponse> {
+      // 1. 优先尝试 Cloudflare Workers 同源无状态代理 (/api/proxy)，解决 Azure/国内云 CORS 限制
+      try {
+        const proxyResp = await fetch('/api/proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params),
+        });
+        const contentType = proxyResp.headers.get('content-type') ?? '';
+        if (proxyResp.status !== 404 && proxyResp.status !== 405 && contentType.includes('application/json')) {
+          return (await proxyResp.json()) as PlatformHttpResponse;
+        }
+      } catch {
+        // 无同源代理时回退浏览器直连
+      }
+
+      // 2. 回退浏览器直接请求
       const init: RequestInit = {
         method: params.method,
         headers: { ...params.headers },
@@ -222,9 +241,15 @@ export function createWebBridge(): PlatformBridge {
         init.body = params.bodyText;
       }
 
-      const response = await fetch(params.url, init);
-      const bodyText = await response.text();
-      return { ok: response.ok, status: response.status, bodyText };
+      try {
+        const response = await fetch(params.url, init);
+        const bodyText = await response.text();
+        return { ok: response.ok, status: response.status, bodyText };
+      } catch (err) {
+        throw new Error(
+          `浏览器跨域 (CORS) 或网络请求被拦截，无法直连 ${new URL(params.url).hostname}。请使用带 /api/proxy 的 Cloudflare Workers 部署或桌面端客户端。(${err instanceof Error ? err.message : String(err)})`,
+        );
+      }
     },
     async getDataDirectory() {
       return 'Browser IndexedDB (Web 沙箱本地存储)';

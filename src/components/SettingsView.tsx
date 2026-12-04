@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { Check, Cpu, Sparkles, Sliders, PlayCircle } from 'lucide-react';
 import { AI_PROVIDERS, getAiProviderMeta } from '../config/ai-providers';
 import { STT_PROVIDERS, getSttProviderMeta } from '../config/stt-providers';
 import { runAiTextCompletion } from '../services/ai/ai-client';
+import { testSttConnection } from '../services/stt';
 import { getPlatformBridge } from '../services/platform';
 import { useAppStore } from '../store/app-store';
 import { APPLE_SPRING_CRISP, FreeBadge, MultimodalBadge } from './SpringPrimitives';
@@ -14,12 +15,55 @@ export function SettingsView() {
   const [subTab, setSubTab] = useState<'stt' | 'ai' | 'system'>('stt');
   const [testResult, setTestResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
+  const [sttTestResult, setSttTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testingStt, setTestingStt] = useState(false);
+
+  const visibleSttProviders = bridge.isDesktop
+    ? STT_PROVIDERS
+    : STT_PROVIDERS.filter((p) => p.id !== 'local-whisper' && p.id !== 'local-command');
+
+  const visibleAiProviders = bridge.isDesktop
+    ? AI_PROVIDERS
+    : AI_PROVIDERS.filter((p) => p.id !== 'claude-code-mcp');
+
+  useEffect(() => {
+    if (!bridge.isDesktop && subTab === 'system') {
+      setSubTab('stt');
+    }
+    if (!bridge.isDesktop && (store.activeSttId === 'local-whisper' || store.activeSttId === 'local-command')) {
+      store.setActiveSttId('azure-china');
+    }
+    if (!bridge.isDesktop && store.activeAiId === 'claude-code-mcp') {
+      store.setActiveAiId('gemini');
+    }
+  }, [bridge.isDesktop, subTab, store]);
 
   const activeSttMeta = getSttProviderMeta(store.activeSttId);
   const activeSttConfig = store.sttConfigs[store.activeSttId];
 
   const activeAiMeta = getAiProviderMeta(store.activeAiId);
   const activeAiConfig = store.aiConfigs[store.activeAiId];
+
+  const handleTestStt = async () => {
+    setTestingStt(true);
+    setSttTestResult(null);
+    try {
+      const msg = await testSttConnection(
+        store.activeSttId,
+        activeSttConfig,
+        store.settings.sourceLanguage,
+        bridge,
+      );
+      setSttTestResult({ ok: true, text: msg });
+    } catch (err) {
+      setSttTestResult({
+        ok: false,
+        text: `测试失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setTestingStt(false);
+    }
+  };
 
   const handleTestAi = async () => {
     setTesting(true);
@@ -43,32 +87,35 @@ export function SettingsView() {
       {/* 顶部子标签 */}
       <div className="flex items-center gap-2">
         {[
-          { id: 'stt' as const, label: '语音转写 (STT)', icon: Cpu },
-          { id: 'ai' as const, label: 'AI 大模型与翻译', icon: Sparkles },
-          { id: 'system' as const, label: '系统与快捷键', icon: Sliders },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const active = subTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => {
-                setSubTab(tab.id);
-                setTestResult(null);
-              }}
-              className="vk-pressable px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border"
-              style={{
-                background: active ? 'var(--vk-accent)' : 'var(--vk-surface-solid)',
-                color: active ? '#fff' : 'var(--vk-text-primary)',
-                borderColor: active ? 'var(--vk-accent)' : 'var(--vk-border)',
-              }}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {tab.label}
-            </button>
-          );
-        })}
+          { id: 'stt' as const, label: '语音转写 (STT)', icon: Cpu, desktopOnly: false },
+          { id: 'ai' as const, label: 'AI 大模型与翻译', icon: Sparkles, desktopOnly: false },
+          { id: 'system' as const, label: '系统与快捷键', icon: Sliders, desktopOnly: true },
+        ]
+          .filter((tab) => bridge.isDesktop || !tab.desktopOnly)
+          .map((tab) => {
+            const Icon = tab.icon;
+            const active = subTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setSubTab(tab.id);
+                  setTestResult(null);
+                  setSttTestResult(null);
+                }}
+                className="vk-pressable px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border"
+                style={{
+                  background: active ? 'var(--vk-accent)' : 'var(--vk-surface-solid)',
+                  color: active ? '#fff' : 'var(--vk-text-primary)',
+                  borderColor: active ? 'var(--vk-accent)' : 'var(--vk-border)',
+                }}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {tab.label}
+              </button>
+            );
+          })}
       </div>
 
       <div className="flex-1 overflow-y-auto space-y-4 pr-1">
@@ -90,13 +137,16 @@ export function SettingsView() {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {STT_PROVIDERS.map((p) => {
+              {visibleSttProviders.map((p) => {
                 const selected = p.id === store.activeSttId;
                 return (
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => store.setActiveSttId(p.id)}
+                    onClick={() => {
+                      store.setActiveSttId(p.id);
+                      setSttTestResult(null);
+                    }}
                     className="vk-pressable text-left p-3.5 rounded-2xl border transition-colors"
                     style={{
                       background: selected ? 'var(--vk-accent-soft)' : 'var(--vk-surface-solid)',
@@ -125,14 +175,24 @@ export function SettingsView() {
               transition={APPLE_SPRING_CRISP}
               className="vk-card p-4 space-y-3"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <h3 className="vk-section-title text-sm">{activeSttMeta.name} 配置</h3>
                   {activeSttMeta.isFree && <FreeBadge />}
+                  <span className="text-xs" style={{ color: 'var(--vk-text-tertiary)' }}>
+                    {activeSttMeta.shortDesc}
+                  </span>
                 </div>
-                <span className="text-xs" style={{ color: 'var(--vk-text-tertiary)' }}>
-                  {activeSttMeta.shortDesc}
-                </span>
+                <button
+                  type="button"
+                  disabled={testingStt}
+                  onClick={() => void handleTestStt()}
+                  className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
+                  style={{ borderColor: 'var(--vk-border)' }}
+                >
+                  <PlayCircle className="w-3.5 h-3.5" />
+                  {testingStt ? '测试中…' : '测试连通性'}
+                </button>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -159,6 +219,17 @@ export function SettingsView() {
                   内置轻量量化版 <code>ggml-base-q5_1</code> (~57MB)，桌面全量安装包严格控制在 200MB 以内。构建桌面端前运行 <code>npm run fetch:whisper</code> 即可内嵌模型。
                 </p>
               )}
+              {sttTestResult && (
+                <div
+                  className="px-3 py-2 rounded-xl text-xs"
+                  style={{
+                    background: sttTestResult.ok ? 'var(--vk-green-soft)' : 'var(--vk-red-soft)',
+                    color: sttTestResult.ok ? 'var(--vk-green)' : 'var(--vk-red)',
+                  }}
+                >
+                  {sttTestResult.text}
+                </div>
+              )}
             </motion.div>
           </>
         )}
@@ -181,7 +252,7 @@ export function SettingsView() {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {AI_PROVIDERS.map((p) => {
+              {visibleAiProviders.map((p) => {
                 const selected = p.id === store.activeAiId;
                 return (
                   <button
@@ -196,16 +267,10 @@ export function SettingsView() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-semibold truncate">{p.name}</span>
-                      <div className="flex items-center gap-1 shrink-0">
-                        {p.isFree && <FreeBadge />}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {p.supportsAudioMultimodal && <MultimodalBadge />}
                         {selected && <Check className="w-4 h-4" style={{ color: 'var(--vk-indigo)' }} />}
                       </div>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 mt-1.5">
-                      <span className="text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
-                        {p.shortDesc}
-                      </span>
-                      {p.supportsAudioMultimodal && <MultimodalBadge />}
                     </div>
                   </button>
                 );
@@ -222,7 +287,6 @@ export function SettingsView() {
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <h3 className="vk-section-title text-sm">{activeAiMeta.name} 配置</h3>
-                  {activeAiMeta.isFree && <FreeBadge />}
                   {activeAiMeta.supportsAudioMultimodal && <MultimodalBadge />}
                 </div>
                 {activeAiMeta.format !== 'mcp' && (
@@ -326,7 +390,7 @@ export function SettingsView() {
           </>
         )}
 
-        {subTab === 'system' && (
+        {bridge.isDesktop && subTab === 'system' && (
           <div className="vk-card p-5 space-y-4">
             <h3 className="vk-section-title text-sm">桌面行为与外观</h3>
 

@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { MotionConfig } from 'motion/react';
 import {
   Mic,
@@ -7,6 +8,9 @@ import {
   Settings,
   Cable,
   AudioWaveform,
+  Sun,
+  Moon,
+  Monitor,
 } from 'lucide-react';
 import { isTauriEnvironment } from './services/platform/platform-bridge';
 import {
@@ -37,6 +41,7 @@ export function App() {
     activeTab,
     setActiveTab,
     settings,
+    updateSettings,
     recordingStatus,
     recordingDurationMs,
     micLevel,
@@ -46,16 +51,32 @@ export function App() {
   } = useAppStore();
   const isDesktop = isTauriEnvironment();
   const lastSyncRef = useRef(0);
+  const pipWinRef = useRef<Window | null>(null);
+  const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
 
-  // 同步浅色/深色主题
+  const visibleNavItems = isDesktop
+    ? NAV_ITEMS
+    : NAV_ITEMS.filter((item) => item.id !== 'mcp');
+
+  useEffect(() => {
+    if (!isDesktop && activeTab === 'mcp') {
+      setActiveTab('studio');
+    }
+  }, [isDesktop, activeTab, setActiveTab]);
+
+  // 同步浅色/深色主题（含置顶 PiP 窗口）
   useEffect(() => {
     const root = document.documentElement;
     const apply = () => {
-      if (settings.theme === 'system') {
-        const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-        root.setAttribute('data-theme', dark ? 'dark' : 'light');
-      } else {
-        root.setAttribute('data-theme', settings.theme);
+      const theme =
+        settings.theme === 'system'
+          ? window.matchMedia('(prefers-color-scheme: dark)').matches
+            ? 'dark'
+            : 'light'
+          : settings.theme;
+      root.setAttribute('data-theme', theme);
+      if (pipWinRef.current && !pipWinRef.current.closed) {
+        pipWinRef.current.document.documentElement.setAttribute('data-theme', theme);
       }
     };
     apply();
@@ -63,6 +84,47 @@ export function App() {
     mq.addEventListener('change', apply);
     return () => mq.removeEventListener('change', apply);
   }, [settings.theme]);
+
+  const handleOpenPipWindow = async (): Promise<boolean> => {
+    if (!('documentPictureInPicture' in window)) {
+      return false;
+    }
+    try {
+      if (pipWinRef.current && !pipWinRef.current.closed) {
+        pipWinRef.current.focus();
+        return true;
+      }
+      // @ts-expect-error Document Picture-in-Picture API
+      const pipWin: Window = await window.documentPictureInPicture.requestWindow({
+        width: 420,
+        height: 340,
+      });
+      pipWinRef.current = pipWin;
+
+      // 复制主页面样式表与主题属性
+      const currentTheme = document.documentElement.getAttribute('data-theme') || 'light';
+      pipWin.document.documentElement.setAttribute('data-theme', currentTheme);
+      document.querySelectorAll('link[rel="stylesheet"], style').forEach((node) => {
+        pipWin.document.head.appendChild(node.cloneNode(true));
+      });
+
+      pipWin.document.body.style.margin = '0';
+      pipWin.document.body.style.padding = '8px';
+      pipWin.document.body.style.background = 'var(--vk-bg)';
+
+      const mount = pipWin.document.createElement('div');
+      pipWin.document.body.appendChild(mount);
+      setPipContainer(mount);
+
+      pipWin.addEventListener('pagehide', () => {
+        pipWinRef.current = null;
+        setPipContainer(null);
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   // 监听桌面全局快捷键 / 托盘菜单 / 独立悬浮窗操作
   useEffect(() => {
@@ -160,7 +222,7 @@ export function App() {
             </div>
 
             <nav className="space-y-1" aria-label="主导航">
-              {NAV_ITEMS.map((item) => {
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
@@ -182,34 +244,69 @@ export function App() {
             </nav>
           </div>
 
-          <div
-            className="p-3 rounded-2xl text-[11px] leading-relaxed border"
-            style={{
-              background: 'var(--vk-surface-subtle)',
-              borderColor: 'var(--vk-border)',
-              color: 'var(--vk-text-secondary)',
-            }}
-          >
-            录音、STT、AI 三子系统彼此独立解耦，按需配置即可立即可用。
+          <div className="space-y-2.5">
+            <div
+              className="flex items-center justify-between gap-1 p-1 rounded-xl border"
+              style={{ background: 'var(--vk-surface-subtle)', borderColor: 'var(--vk-border)' }}
+              title="切换外观"
+            >
+              {[
+                { id: 'system' as const, icon: Monitor, label: '自动' },
+                { id: 'light' as const, icon: Sun, label: '浅色' },
+                { id: 'dark' as const, icon: Moon, label: '深色' },
+              ].map((m) => {
+                const Icon = m.icon;
+                const active = settings.theme === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => updateSettings({ theme: m.id })}
+                    className="vk-pressable flex-1 py-1 rounded-lg text-[11px] font-medium inline-flex items-center justify-center gap-1"
+                    style={{
+                      background: active ? 'var(--vk-surface-solid)' : 'transparent',
+                      color: active ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
+                    }}
+                  >
+                    <Icon className="w-3 h-3" />
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              className="p-3 rounded-2xl text-[11px] leading-relaxed border"
+              style={{
+                background: 'var(--vk-surface-subtle)',
+                borderColor: 'var(--vk-border)',
+                color: 'var(--vk-text-secondary)',
+              }}
+            >
+              录音、STT、AI 三子系统彼此独立解耦，按需配置即可立即可用。
+            </div>
           </div>
         </aside>
 
         {/* 主工作区 */}
         <main className="flex-1 min-w-0 p-5 overflow-hidden relative">
-          {activeTab === 'studio' && <StudioView />}
+          {activeTab === 'studio' && <StudioView onOpenPip={handleOpenPipWindow} />}
           {activeTab === 'summary' && <SummaryView />}
           {activeTab === 'history' && <HistoryView />}
           {activeTab === 'settings' && <SettingsView />}
-          {activeTab === 'mcp' && <McpConnectView />}
+          {isDesktop && activeTab === 'mcp' && <McpConnectView />}
 
-          {/* Web 端录音时自动显示可 1:1 物理拖拽的流体悬浮胶囊 */}
-          {!isDesktop && settings.showFloatingPill && recordingStatus !== 'idle' && (
+          {/* Web 端录音时若未弹出系统 PiP 窗，自动显示页内可拖拽悬浮胶囊 */}
+          {!isDesktop && settings.showFloatingPill && recordingStatus !== 'idle' && !pipContainer && (
             <div className="fixed bottom-24 right-8 z-50">
               <DraggablePillShell>
                 <FloatingPill />
               </DraggablePillShell>
             </div>
           )}
+
+          {/* 浏览器 Document Picture-in-Picture 真实 React 置顶窗 */}
+          {pipContainer && createPortal(<FloatingPill isPipWindow defaultExpanded />, pipContainer)}
         </main>
       </div>
     </MotionConfig>

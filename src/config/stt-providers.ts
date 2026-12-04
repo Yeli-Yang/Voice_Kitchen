@@ -10,17 +10,16 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'azure-china',
     name: 'Azure 中国语音',
-    shortDesc: '稳定低延迟，无免费额',
-    isFree: false,
+    shortDesc: '月5时免费，国内低延',
+    isFree: true,
     category: 'cloud',
-    defaultEndpoint: 'https://chinaeast2.stt.speech.azure.cn',
     requiresKey: true,
     supportsDiarization: true,
     supportsStreaming: true,
     fields: [
       { key: 'apiKey', label: '订阅密钥 (Key)', placeholder: '输入 Azure 中国区 Speech Key', secret: true },
-      { key: 'region', label: '区域 (Region)', placeholder: 'chinaeast2 / chinanorth2' },
-      { key: 'endpoint', label: '自定义端点 (可选)', placeholder: 'https://chinaeast2.stt.speech.azure.cn' },
+      { key: 'region', label: '区域 (Region)', placeholder: 'chinaeast2 / chinanorth2 / chinanorth3' },
+      { key: 'endpoint', label: '自定义端点 (可选，留空按区域)', placeholder: 'https://chinaeast2.stt.speech.azure.cn' },
     ],
   },
   {
@@ -29,14 +28,13 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     shortDesc: '月5时免费，多语精准',
     isFree: true,
     category: 'cloud',
-    defaultEndpoint: 'https://eastus.stt.speech.microsoft.com',
     requiresKey: true,
     supportsDiarization: true,
     supportsStreaming: true,
     fields: [
       { key: 'apiKey', label: '订阅密钥 (Key)', placeholder: '输入 Azure Global Speech Key', secret: true },
       { key: 'region', label: '区域 (Region)', placeholder: 'eastus / japaneast / southeastasia' },
-      { key: 'endpoint', label: '自定义端点 (可选)', placeholder: 'https://eastus.stt.speech.microsoft.com' },
+      { key: 'endpoint', label: '自定义端点 (可选，留空按区域)', placeholder: 'https://eastus.stt.speech.microsoft.com' },
     ],
   },
   {
@@ -88,7 +86,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'openai',
     name: 'OpenAI STT',
-    shortDesc: '精准通用，按量付费',
+    shortDesc: '按量付费，精准通用',
     isFree: false,
     category: 'cloud',
     defaultEndpoint: 'https://api.openai.com/v1/audio/transcriptions',
@@ -105,7 +103,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'xai',
     name: 'xAI Grok Voice',
-    shortDesc: '流式低延，按量付费',
+    shortDesc: '无免费额，流式低延',
     isFree: false,
     category: 'cloud',
     defaultEndpoint: 'https://api.x.ai/v1/stt',
@@ -122,8 +120,8 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'elevenlabs',
     name: 'ElevenLabs Scribe',
-    shortDesc: '高精多语，付费专精',
-    isFree: false,
+    shortDesc: '月约10分免费，高精',
+    isFree: true,
     category: 'cloud',
     defaultEndpoint: 'https://api.elevenlabs.io/v1/speech-to-text',
     defaultModel: 'scribe_v2',
@@ -138,8 +136,8 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'mistral',
     name: 'Mistral Voxtral',
-    shortDesc: '原生音频，低延迟',
-    isFree: false,
+    shortDesc: '限速免费层，原生音',
+    isFree: true,
     category: 'cloud',
     defaultEndpoint: 'https://api.mistral.ai/v1/audio/transcriptions',
     defaultModel: 'voxtral-mini-transcribe-3',
@@ -154,7 +152,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'deepinfra',
     name: 'DeepInfra',
-    shortDesc: '极低单价，按量付费',
+    shortDesc: '无免费额，极低单价',
     isFree: false,
     category: 'cloud',
     defaultEndpoint: 'https://api.deepinfra.com/v1/openai/audio/transcriptions',

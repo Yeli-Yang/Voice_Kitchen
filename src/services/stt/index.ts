@@ -1,4 +1,7 @@
 import { getLanguageOption } from '../../config/languages';
+import { getSttProviderMeta } from '../../config/stt-providers';
+import type { SttProviderConfig, SttProviderId, SupportedLanguageCode } from '../../types/domain';
+import { encodeMono16kWav } from '../audio/wav-encoder';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import { transcribeWithAzure } from './azure';
 import { transcribeWithChineseCloud } from './chinese-cloud';
@@ -42,4 +45,51 @@ export async function transcribeAudioChunk(
   }
 
   return await transcribeWithRestMultipart(options, bridge);
+}
+
+/**
+ * 发送 0.8s 16kHz 单声道测试音频验证 STT 密钥、区域与接口连通性。
+ */
+export async function testSttConnection(
+  providerId: SttProviderId,
+  config: SttProviderConfig,
+  language: SupportedLanguageCode,
+  bridge: PlatformBridge,
+): Promise<string> {
+  const meta = getSttProviderMeta(providerId);
+
+  if (providerId === 'iflytek' || providerId === 'tencent') {
+    if (!config.appId.trim() || !config.apiSecret.trim()) {
+      throw new Error(`请先填写 ${meta.name} 的凭证信息`);
+    }
+  } else if (providerId === 'doubao') {
+    if (!config.appId.trim() || !config.apiKey.trim()) {
+      throw new Error('请先填写豆包语音 App ID 与 Access Token');
+    }
+  } else if (providerId === 'local-command') {
+    if (!config.command.trim()) {
+      throw new Error('请先填写本地执行命令模板');
+    }
+  } else if (providerId === 'custom-api') {
+    if (!config.endpoint.trim()) {
+      throw new Error('请先填写自定义 STT API 地址');
+    }
+  } else if (meta.requiresKey && !config.apiKey.trim()) {
+    throw new Error(`请先填写 ${meta.name} 的 API Key`);
+  }
+
+  // 构造 0.8s 极轻正弦提示音测试 WAV
+  const samples = new Float32Array(12800);
+  for (let i = 0; i < samples.length; i++) {
+    samples[i] = Math.sin((2 * Math.PI * 440 * i) / 16000) * 0.02;
+  }
+  const wav16kMono = encodeMono16kWav(samples, 16000);
+
+  const res = await transcribeAudioChunk(
+    { providerId, config, language, wav16kMono },
+    bridge,
+  );
+  return res.text
+    ? `连接成功（接口返回：${res.text}）`
+    : '连接成功（鉴权与接口校验已通过）';
 }

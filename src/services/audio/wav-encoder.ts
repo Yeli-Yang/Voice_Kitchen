@@ -117,9 +117,9 @@ export function computeRms(samples: Float32Array): number {
 export function inferSpeakerRole(micSamples: Float32Array, sysSamples: Float32Array): SpeakerRole {
   const micRms = computeRms(micSamples);
   const sysRms = computeRms(sysSamples);
-  if (micRms < 0.004 && sysRms < 0.004) return 'unknown';
-  if (sysRms > micRms * 1.25 && sysRms >= 0.005) return 'remote';
-  if (micRms >= sysRms * 0.85 && micRms >= 0.005) return 'me';
+  if (micRms < 0.001 && sysRms < 0.001) return 'unknown';
+  if (sysRms > micRms * 1.25 && sysRms >= 0.0015) return 'remote';
+  if (micRms >= sysRms * 0.85 && micRms >= 0.0015) return 'me';
   return sysRms > micRms ? 'remote' : 'me';
 }
 

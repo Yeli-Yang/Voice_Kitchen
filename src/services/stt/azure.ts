@@ -3,6 +3,28 @@ import { uint8ArrayToBase64 } from '../audio/wav-encoder';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import type { SttTranscribeOptions, SttTranscribeResult } from './types';
 
+export function buildAzureSttUrl(
+  providerId: 'azure-china' | 'azure-global',
+  regionInput: string,
+  endpointInput: string,
+  azureLangCode: string,
+): string {
+  const region = regionInput.trim() || (providerId === 'azure-china' ? 'chinaeast2' : 'eastus');
+  const defaultBase =
+    providerId === 'azure-china'
+      ? `https://${region}.stt.speech.azure.cn`
+      : `https://${region}.stt.speech.microsoft.com`;
+
+  const raw = endpointInput.trim();
+  if (raw.includes('/speech/recognition/')) {
+    const sep = raw.includes('?') ? '&' : '?';
+    return `${raw}${sep}language=${encodeURIComponent(azureLangCode)}&format=detailed`;
+  }
+
+  const base = (raw || defaultBase).replace(/\/+$/, '');
+  return `${base}/speech/recognition/conversation/cognitiveservices/v1?language=${encodeURIComponent(azureLangCode)}&format=detailed`;
+}
+
 /**
  * 支持 Azure 中国语音 (*.stt.speech.azure.cn) 与 Azure 全球语音 (*.stt.speech.microsoft.com)
  */
@@ -11,15 +33,16 @@ export async function transcribeWithAzure(
   bridge: PlatformBridge,
 ): Promise<SttTranscribeResult> {
   const { providerId, config, language, wav16kMono } = options;
+  if (!config.apiKey.trim()) {
+    throw new Error('缺少 Azure 订阅密钥 (Key)');
+  }
   const lang = getLanguageOption(language).azureCode;
-  const region = config.region.trim() || (providerId === 'azure-china' ? 'chinaeast2' : 'eastus');
-  const defaultBase =
-    providerId === 'azure-china'
-      ? `https://${region}.stt.speech.azure.cn`
-      : `https://${region}.stt.speech.microsoft.com`;
-
-  const base = (config.endpoint.trim() || defaultBase).replace(/\/+$/, '');
-  const url = `${base}/speech/recognition/conversation/cognitiveservices/v1?language=${encodeURIComponent(lang)}&format=detailed`;
+  const url = buildAzureSttUrl(
+    providerId === 'azure-global' ? 'azure-global' : 'azure-china',
+    config.region,
+    config.endpoint,
+    lang,
+  );
 
   const resp = await bridge.proxyHttp({
     url,

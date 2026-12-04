@@ -5,6 +5,7 @@ import { DEFAULT_STT_PROVIDER, STT_PROVIDERS } from '../src/config/stt-providers
 import { BUILTIN_TEMPLATES } from '../src/config/templates';
 import { encodeMono16kWav, encodeStereoWav, inferSpeakerRole } from '../src/services/audio/wav-encoder';
 import { buildDocxTranscript, buildMarkdownTranscript } from '../src/services/export/text-export';
+import { buildAzureSttUrl } from '../src/services/stt/azure';
 import { evaluateCapabilities } from '../src/store/app-store';
 import type { RecordingSession } from '../src/types/domain';
 
@@ -192,5 +193,22 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(support.userPromptTemplate).toContain('避免使用“确认/确定”');
     expect(support.userPromptTemplate).toContain('官方文档');
     expect(support.userPromptTemplate).toContain('提醒删除或提醒收费');
+  });
+
+  it('marks azure-china as free (F0 5h/mo), builds dynamic region URLs, and detects quiet mic audio', () => {
+    const azureCn = STT_PROVIDERS.find((p) => p.id === 'azure-china')!;
+    expect(azureCn.isFree).toBe(true);
+    expect(buildAzureSttUrl('azure-china', 'chinanorth3', '', 'zh-CN')).toBe(
+      'https://chinanorth3.stt.speech.azure.cn/speech/recognition/conversation/cognitiveservices/v1?language=zh-CN&format=detailed',
+    );
+    expect(
+      buildAzureSttUrl('azure-china', 'chinanorth3', 'https://mycustom.cognitiveservices.azure.cn', 'en-US'),
+    ).toBe(
+      'https://mycustom.cognitiveservices.azure.cn/speech/recognition/conversation/cognitiveservices/v1?language=en-US&format=detailed',
+    );
+
+    const quietMic = new Float32Array(1600).fill(0.002);
+    const silence = new Float32Array(1600).fill(0);
+    expect(inferSpeakerRole(quietMic, silence)).toBe('me');
   });
 });

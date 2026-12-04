@@ -36,7 +36,11 @@ import {
 import { WaveformVisualizer } from './WaveformVisualizer';
 import { APPLE_SPRING_CRISP, FreeBadge, MultimodalBadge } from './SpringPrimitives';
 
-export function StudioView() {
+interface StudioViewProps {
+  onOpenPip?: () => Promise<boolean>;
+}
+
+export function StudioView({ onOpenPip }: StudioViewProps) {
   const store = useAppStore();
   const bridge = getPlatformBridge();
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -103,22 +107,12 @@ export function StudioView() {
       await bridge.setOverlayVisible(true, true);
       return;
     }
-    if ('documentPictureInPicture' in window) {
-      try {
-        // @ts-expect-error Document Picture-in-Picture API
-        const pipWin = await window.documentPictureInPicture.requestWindow({ width: 380, height: 220 });
-        pipWin.document.body.innerHTML = `<div style="font-family:system-ui;padding:16px;background:#1c1c1e;color:#fff;height:100%;box-sizing:border-box;">
-          <div style="font-weight:600;margin-bottom:8px;">语音厨房 · 浏览器置顶窗</div>
-          <div style="font-size:13px;opacity:.8;">当前模式：${caps.modeLabel}</div>
-          <div style="font-size:12px;margin-top:8px;opacity:.7;">请返回主标签页查看完整字幕与波形，此窗口保持置顶提示。</div>
-        </div>`;
-      } catch {
-        setStatusNotice('浏览器未授予画中画置顶权限，已自动启用页面内可拖拽悬浮胶囊。');
-      }
-    } else {
-      store.updateSettings({ showFloatingPill: true });
-      setStatusNotice('已开启页面内可拖拽流体悬浮胶囊。');
+    if (onOpenPip && (await onOpenPip())) {
+      setStatusNotice('已开启浏览器置顶实时波形与双语字幕窗。');
+      return;
     }
+    store.updateSettings({ showFloatingPill: true });
+    setStatusNotice('当前浏览器不支持独立画中画置顶，已启用页内可拖拽悬浮胶囊。');
   };
 
   return (
@@ -194,10 +188,30 @@ export function StudioView() {
       {/* 能力模式透明提示条 */}
       <div className="flex items-center justify-between px-1 text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
         <span>当前协作模式：{caps.modeLabel}</span>
-        <span>快捷键：{store.settings.globalShortcut}</span>
+        {bridge.isDesktop && <span>快捷键：{store.settings.globalShortcut}</span>}
       </div>
 
-      {statusNotice && (
+      {store.pipelineError && (
+        <div
+          className="px-4 py-2.5 rounded-xl text-xs font-medium border flex items-center justify-between gap-2"
+          style={{
+            background: 'var(--vk-red-soft)',
+            color: 'var(--vk-red)',
+            borderColor: 'var(--vk-red)',
+          }}
+        >
+          <span>{store.pipelineError}</span>
+          <button
+            type="button"
+            onClick={() => store.setPipelineStatus(store.pipelineMessage, null)}
+            className="underline shrink-0"
+          >
+            关闭
+          </button>
+        </div>
+      )}
+
+      {(statusNotice || store.pipelineMessage) && (
         <motion.div
           initial={{ opacity: 0, y: -6 }}
           animate={{ opacity: 1, y: 0 }}
@@ -209,7 +223,7 @@ export function StudioView() {
             borderColor: 'var(--vk-accent)',
           }}
         >
-          {statusNotice}
+          {store.pipelineMessage || statusNotice}
         </motion.div>
       )}
 

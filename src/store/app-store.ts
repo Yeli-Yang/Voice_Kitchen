@@ -165,6 +165,9 @@ interface AppState {
   micLevel: number;
   sysLevel: number;
   setAudioLevels: (mic: number, sys: number) => void;
+  pipelineMessage: string | null;
+  pipelineError: string | null;
+  setPipelineStatus: (message: string | null, error?: string | null) => void;
 }
 
 export const useAppStore = create<AppState>()(
@@ -310,6 +313,13 @@ export const useAppStore = create<AppState>()(
       micLevel: 0,
       sysLevel: 0,
       setAudioLevels: (micLevel, sysLevel) => set({ micLevel, sysLevel }),
+      pipelineMessage: null,
+      pipelineError: null,
+      setPipelineStatus: (pipelineMessage, pipelineError) =>
+        set((state) => ({
+          pipelineMessage,
+          pipelineError: pipelineError === undefined ? state.pipelineError : pipelineError,
+        })),
     }),
     {
       name: 'voice-kitchen-storage-v1',
@@ -332,9 +342,19 @@ export const useAppStore = create<AppState>()(
         const validSelected = mergedTemplates.some((t) => t.id === persisted.selectedTemplateId)
           ? persisted.selectedTemplateId!
           : BUILTIN_TEMPLATES[0].id;
+
+        const mergedSttConfigs = { ...currentState.sttConfigs, ...(persisted.sttConfigs ?? {}) };
+        if (mergedSttConfigs['azure-china']?.endpoint === 'https://chinaeast2.stt.speech.azure.cn') {
+          mergedSttConfigs['azure-china'] = { ...mergedSttConfigs['azure-china'], endpoint: '' };
+        }
+        if (mergedSttConfigs['azure-global']?.endpoint === 'https://eastus.stt.speech.microsoft.com') {
+          mergedSttConfigs['azure-global'] = { ...mergedSttConfigs['azure-global'], endpoint: '' };
+        }
+
         return {
           ...currentState,
           ...persisted,
+          sttConfigs: mergedSttConfigs,
           templates: mergedTemplates,
           selectedTemplateId: validSelected,
         };

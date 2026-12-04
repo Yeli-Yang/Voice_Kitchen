@@ -41,6 +41,7 @@ export async function startRecordingSession(): Promise<void> {
   store.upsertSession(newSession);
   store.setActiveSessionId(sessionId);
   store.setRecordingDurationMs(0);
+  store.setPipelineStatus(null, null);
   store.setRecordingStatus('recording');
 
   if (store.settings.showFloatingPill) {
@@ -105,6 +106,7 @@ export async function stopRecordingSession(): Promise<void> {
   const { wavBytes, wavPath, durationMs } = await bridge.stopCapture();
   store.setRecordingStatus('idle');
   store.setAudioLevels(0, 0);
+  store.setPipelineStatus(null);
 
   if (bridge.isDesktop) {
     await bridge.setOverlayVisible(false, false);
@@ -153,6 +155,7 @@ async function handleAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> {
   // 路径 1：用户开启了实时 STT 字幕且 STT 就绪
   if (state.settings.liveSttEnabled && caps.sttReady) {
     try {
+      useAppStore.getState().setPipelineStatus('正在实时识别语音切片…');
       const res = await transcribeAudioChunk(
         {
           providerId: state.activeSttId,
@@ -162,6 +165,7 @@ async function handleAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> {
         },
         bridge,
       );
+      useAppStore.getState().setPipelineStatus(null, null);
       if (!res.text) return;
 
       const effectiveSpeakerId = res.speakerId ? `spk-${res.speakerId}` : speakerId;
@@ -195,22 +199,38 @@ async function handleAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> {
         caps.aiReady &&
         state.activeAiId !== 'claude-code-mcp'
       ) {
-        const translation = await translateTextWithAi(
-          {
-            providerId: state.activeAiId,
-            config: state.aiConfigs[state.activeAiId],
-            bridge,
-          },
-          res.text,
-          state.settings.sourceLanguage,
-          state.settings.targetLanguage,
-        );
-        if (translation) {
-          useAppStore.getState().updateSegmentTranslation(chunk.sessionId, seg.id, translation);
+        try {
+          useAppStore.getState().setPipelineStatus('正在实时翻译字幕…');
+          const translation = await translateTextWithAi(
+            {
+              providerId: state.activeAiId,
+              config: state.aiConfigs[state.activeAiId],
+              bridge,
+            },
+            res.text,
+            state.settings.sourceLanguage,
+            state.settings.targetLanguage,
+          );
+          useAppStore.getState().setPipelineStatus(null, null);
+          if (translation) {
+            useAppStore.getState().updateSegmentTranslation(chunk.sessionId, seg.id, translation);
+          }
+        } catch (err) {
+          useAppStore
+            .getState()
+            .setPipelineStatus(
+              null,
+              `实时翻译失败：${err instanceof Error ? err.message : String(err)}`,
+            );
         }
       }
-    } catch {
-      // 单切片瞬时失败不中断录音主流程
+    } catch (err) {
+      useAppStore
+        .getState()
+        .setPipelineStatus(
+          null,
+          `实时 STT 识别失败：${err instanceof Error ? err.message : String(err)}`,
+        );
     }
     return;
   }
@@ -218,6 +238,7 @@ async function handleAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> {
   // 路径 2：未配 STT，但配置了支持原生音频多模态的 AI 且开启了实时翻译 -> 直传音频切片实时翻译
   if (state.settings.liveTranslateEnabled && caps.aiReady && caps.aiMultimodal) {
     try {
+      useAppStore.getState().setPipelineStatus('正在通过多模态 AI 直接听写翻译…');
       const { originalText, translation } = await translateAudioDirectWithAi(
         {
           providerId: state.activeAiId,
@@ -228,6 +249,7 @@ async function handleAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> {
         state.settings.sourceLanguage,
         state.settings.targetLanguage,
       );
+      useAppStore.getState().setPipelineStatus(null, null);
       if (!originalText && !translation) return;
 
       const seg: TranscriptSegment = {
@@ -243,8 +265,13 @@ async function handleAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> {
         provider: `${state.activeAiId}-audio`,
       };
       useAppStore.getState().appendSegment(chunk.sessionId, seg);
-    } catch {
-      // 忽略单切片直传异常
+    } catch (err) {
+      useAppStore
+        .getState()
+        .setPipelineStatus(
+          null,
+          `多模态音频直译失败：${err instanceof Error ? err.message : String(err)}`,
+        );
     }
   }
 }

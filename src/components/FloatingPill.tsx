@@ -24,6 +24,8 @@ import { WaveformVisualizer } from './WaveformVisualizer';
 
 interface FloatingPillProps {
   isStandaloneWindow?: boolean;
+  isPipWindow?: boolean;
+  defaultExpanded?: boolean;
 }
 
 interface OverlaySyncedState {
@@ -41,8 +43,12 @@ interface OverlaySyncedState {
  * - 收起态：录音红点、时长、双轨微波形、展开/停止按钮
  * - 展开态：直接切换「实时 STT 字幕」与「实时翻译」开关，实时滚动显示发言人与双语译文
  */
-export function FloatingPill({ isStandaloneWindow = false }: FloatingPillProps) {
-  const [expanded, setExpanded] = useState(false);
+export function FloatingPill({
+  isStandaloneWindow = false,
+  isPipWindow = false,
+  defaultExpanded = false,
+}: FloatingPillProps) {
+  const [expanded, setExpanded] = useState(defaultExpanded || isPipWindow);
   const [syncedState, setSyncedState] = useState<OverlaySyncedState | null>(null);
   const store = useAppStore();
   const isRemoteOverlay = isStandaloneWindow && isTauriEnvironment();
@@ -112,6 +118,8 @@ export function FloatingPill({ isStandaloneWindow = false }: FloatingPillProps) 
     }
   };
 
+  const fullWidth = isStandaloneWindow || isPipWindow;
+
   return (
     <motion.div
       layout
@@ -119,7 +127,7 @@ export function FloatingPill({ isStandaloneWindow = false }: FloatingPillProps) 
       className="vk-glass-chrome overflow-hidden select-none"
       style={{
         borderRadius: expanded ? 22 : 9999,
-        width: isStandaloneWindow ? '100%' : expanded ? 390 : 284,
+        width: fullWidth ? '100%' : expanded ? 390 : 284,
       }}
       data-tauri-drag-region={isStandaloneWindow ? 'true' : undefined}
     >
@@ -238,7 +246,16 @@ export function FloatingPill({ isStandaloneWindow = false }: FloatingPillProps) 
               </button>
             </div>
 
-            <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1 text-xs">
+            {!isRemoteOverlay && store.pipelineError && (
+              <div
+                className="mb-2 px-2.5 py-1.5 rounded-lg text-[11px]"
+                style={{ background: 'var(--vk-red-soft)', color: 'var(--vk-red)' }}
+              >
+                {store.pipelineError}
+              </div>
+            )}
+
+            <div className={`${isPipWindow ? 'max-h-48' : 'max-h-36'} overflow-y-auto space-y-1.5 pr-1 text-xs`}>
               {recentSegments.length === 0 ? (
                 <div className="py-4 text-center" style={{ color: 'var(--vk-text-tertiary)' }}>
                   {liveSttEnabled || liveTranslateEnabled
