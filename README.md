@@ -11,6 +11,17 @@
 - **严格锁定导出格式**：音频导出为无损 **WAV**；STT 文本支持 **Markdown (.md)** 与 **Word (.docx)**；AI 总结支持导出 **PDF**。
 - **桌面上层悬浮窗与系统托盘**：支持开机自启、关闭最小化到托盘、全局快捷键 `Ctrl/Cmd + Shift + R`、桌面上层灵动胶囊展开切换实时 STT 字幕与翻译。
 
+## 用 AI Agent 一键安装与部署
+
+直接把 [Install_for_Agent.md](https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md) 发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI、Hermes、OpenClaw 等），即可自动完成安装、MCP 配置与网页端部署：
+
+- **本地安装桌面端**：
+  > 请读取 `https://raw.githubusercontent.com/Yeli-eu/Voice_Kitchen/main/Install_for_Agent.md`，按 **Playbook A** 检测我的系统与架构，下载或编译安装语音厨房客户端并完成校验。
+- **部署 Web 版到 Cloudflare Workers**：
+  > 请读取 `https://raw.githubusercontent.com/Yeli-eu/Voice_Kitchen/main/Install_for_Agent.md`，按 **Playbook C** 构建 Web PWA 并使用 `wrangler.jsonc` 部署到我的 Cloudflare Workers，完成后验证链接可用性。
+- **接入本地 MCP Server & Skills**：
+  > 请读取 `https://raw.githubusercontent.com/Yeli-eu/Voice_Kitchen/main/Install_for_Agent.md`，按 **Playbook B** 构建并注册 `voice-kitchen` MCP 服务及伴随 Skills。
+
 ## 快速开始
 
 ```bash
