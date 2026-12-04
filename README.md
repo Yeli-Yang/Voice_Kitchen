@@ -13,14 +13,18 @@
 
 ## 用 AI Agent 一键安装与部署
 
-直接把 [Install_for_Agent.md](https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md) 发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI、Hermes、OpenClaw 等），即可自动完成安装、MCP 配置与网页端部署：
+直接把下方任一极简提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI、Hermes、OpenClaw 等），Agent 会自动读取 [Install_for_Agent.md](https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md) 并完成全部下载、安装、部署与校验：
 
 - **本地安装桌面端**：
-  > 请读取 `https://raw.githubusercontent.com/Yeli-eu/Voice_Kitchen/main/Install_for_Agent.md`，按 **Playbook A** 检测我的系统与架构，下载或编译安装语音厨房客户端并完成校验。
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我本地安装语音厨房客户端。
 - **部署 Web 版到 Cloudflare Workers**：
-  > 请读取 `https://raw.githubusercontent.com/Yeli-eu/Voice_Kitchen/main/Install_for_Agent.md`，按 **Playbook C** 构建 Web PWA 并使用 `wrangler.jsonc` 部署到我的 Cloudflare Workers，完成后验证链接可用性。
-- **接入本地 MCP Server & Skills**：
-  > 请读取 `https://raw.githubusercontent.com/Yeli-eu/Voice_Kitchen/main/Install_for_Agent.md`，按 **Playbook B** 构建并注册 `voice-kitchen` MCP 服务及伴随 Skills。
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，把语音厨房 Web 版部署到我的 Cloudflare Workers。
+- **配置本地 MCP & Skills**：
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我配置语音厨房的本地 MCP 服务和配套 Skills。
+- **全套一键部署**：
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
+- **学习使用与选配**：
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，告诉我语音厨房怎么用，并推荐最省钱的配置。
 
 ## 快速开始
 

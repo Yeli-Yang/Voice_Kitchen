@@ -206,16 +206,17 @@ playbooks:
 
 ---
 
-## 6. 给用户的推荐提示词（已优化，可直接复制发给任意 Agent）
+## 6. 给用户的极简提示词（复制发给任意 Agent 即可）
 
-### 场景 1：一键在本地安装语音厨房客户端
-> 请读取 `https://raw.githubusercontent.com/Yeli-eu/Voice_Kitchen/main/Install_for_Agent.md`，严格按 **Playbook A** 检测我的操作系统与 CPU 架构，优先从最新 GitHub Release 下载对应的桌面安装包并帮我启动安装（若缺失对应资产或我需要开发调试，再走源码编译流程）；安装前如有权限或环境缺失请先告知我，完成后核验文件位置与体积（`<200MB`）。
+> 下面这些提示词只需要一句话，下载、安装、部署与核验步骤全部由本文件指导 Agent 自动完成：
 
-### 场景 2：一键把 Web 版部署到 Cloudflare Workers
-> 请读取 `https://raw.githubusercontent.com/Yeli-eu/Voice_Kitchen/main/Install_for_Agent.md`，按 **Playbook C** 克隆或更新仓库、执行 `npm ci && npm run build:web`，使用根目录的 `wrangler.jsonc` 部署到我的 Cloudflare Workers（如果尚未登录 `wrangler`，请先呼出登录链接等我授权）；部署完成后校验返回网址可访问，并说明 Web 版数据存储与使用注意事项。
-
-### 场景 3：同时本地安装 + 配置 MCP + 部署 Cloudflare Workers
-> 请读取 `https://raw.githubusercontent.com/Yeli-eu/Voice_Kitchen/main/Install_for_Agent.md`，依次执行：**1) Playbook A** 为当前系统安装桌面客户端；**2) Playbook B** 构建本地 MCP Server 并注册到当前 Agent（同时安装 `/voice-summary` 与 `/voice-live-translate` Skills，运行 stdio 7 工具自检）；**3) Playbook C** 将 Web PWA 版构建并部署到 Cloudflare Workers。每完成一步向我汇报实测结果。
-
-### 场景 4：仅让 Agent 学习并指导我使用
-> 请完整读取 `https://raw.githubusercontent.com/Yeli-eu/Voice_Kitchen/main/Install_for_Agent.md` 中的 **Playbook D**，先用通俗易懂的语言给我介绍语音厨房能做什么，然后根据我当前的设备（Windows/macOS/浏览器）与我是否拥有 API Key，给我推荐最省钱/免费的起步配置方案。
+- **本地安装桌面端**：
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我本地安装语音厨房客户端。
+- **部署 Web 版到 Cloudflare Workers**：
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，把语音厨房 Web 版部署到我的 Cloudflare Workers。
+- **配置本地 MCP & Skills**：
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我配置语音厨房的本地 MCP 服务和配套 Skills。
+- **全套一键部署**：
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
+- **学习使用与选配**：
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，告诉我语音厨房怎么用，并推荐最省钱的配置。
