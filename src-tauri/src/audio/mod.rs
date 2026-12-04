@@ -48,7 +48,23 @@ pub struct ActiveSessionBuffer {
     pub pending_mic: Vec<f32>,
     pub pending_sys: Vec<f32>,
     pub started_at: Instant,
+    pub paused_accum_ms: u64,
+    pub pause_started_at: Option<Instant>,
     pub last_chunk_ms: u64,
+}
+
+impl ActiveSessionBuffer {
+    fn active_duration_ms(&self, is_paused: bool) -> u64 {
+        let total = self.started_at.elapsed().as_millis() as u64;
+        let current_pause = if is_paused {
+            self.pause_started_at
+                .map(|p| p.elapsed().as_millis() as u64)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        total.saturating_sub(self.paused_accum_ms.saturating_add(current_pause))
+    }
 }
 
 pub struct AudioCaptureManager {
@@ -131,6 +147,8 @@ pub fn start_audio_capture(
             pending_mic: Vec::new(),
             pending_sys: Vec::new(),
             started_at: Instant::now(),
+            paused_accum_ms: 0,
+            pause_started_at: None,
             last_chunk_ms: 0,
         });
     }
@@ -158,7 +176,7 @@ pub fn start_audio_capture(
 
             if let Ok(mut guard) = mgr_tick.buffer.lock() {
                 if let Some(buf) = guard.as_mut() {
-                    let duration_ms = buf.started_at.elapsed().as_millis() as u64;
+                    let duration_ms = buf.active_duration_ms(false);
                     let tail_mic = &buf.pending_mic[buf.pending_mic.len().saturating_sub(2400)..];
                     let tail_sys = &buf.pending_sys[buf.pending_sys.len().saturating_sub(2400)..];
                     maybe_level = Some(LevelPayload {
@@ -202,17 +220,36 @@ pub fn start_audio_capture(
 
 #[tauri::command]
 pub fn pause_audio_capture(state: State<AppRuntimeState>) {
-    state.audio_manager.paused.store(true, Ordering::SeqCst);
+    let was_paused = state.audio_manager.paused.swap(true, Ordering::SeqCst);
+    if !was_paused {
+        if let Ok(mut guard) = state.audio_manager.buffer.lock() {
+            if let Some(buf) = guard.as_mut() {
+                buf.pause_started_at = Some(Instant::now());
+            }
+        }
+    }
 }
 
 #[tauri::command]
 pub fn resume_audio_capture(state: State<AppRuntimeState>) {
-    state.audio_manager.paused.store(false, Ordering::SeqCst);
+    let was_paused = state.audio_manager.paused.swap(false, Ordering::SeqCst);
+    if was_paused {
+        if let Ok(mut guard) = state.audio_manager.buffer.lock() {
+            if let Some(buf) = guard.as_mut() {
+                if let Some(p) = buf.pause_started_at.take() {
+                    buf.paused_accum_ms = buf
+                        .paused_accum_ms
+                        .saturating_add(p.elapsed().as_millis() as u64);
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
 pub fn stop_audio_capture(state: State<AppRuntimeState>) -> Result<StopCaptureResult, String> {
     let mgr = state.audio_manager.clone();
+    let was_paused = mgr.paused.load(Ordering::SeqCst);
     mgr.running.store(false, Ordering::SeqCst);
 
     let session_buf = {
@@ -221,7 +258,7 @@ pub fn stop_audio_capture(state: State<AppRuntimeState>) -> Result<StopCaptureRe
     }
     .ok_or_else(|| "当前没有活动的录音会话".to_string())?;
 
-    let duration_ms = session_buf.started_at.elapsed().as_millis() as u64;
+    let duration_ms = session_buf.active_duration_ms(was_paused);
     let session_dir = sessions_dir().join(&session_buf.session_id);
     fs::create_dir_all(&session_dir).map_err(|e| e.to_string())?;
     let wav_path = session_dir.join("audio.wav");

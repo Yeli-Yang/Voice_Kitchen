@@ -10,7 +10,7 @@ import type {
   TranscriptSegment,
 } from '../types/domain';
 import { DEFAULT_STT_PROVIDER, STT_PROVIDERS, getSttProviderMeta } from '../config/stt-providers';
-import { AI_PROVIDERS, DEFAULT_AI_PROVIDER, getAiProviderMeta } from '../config/ai-providers';
+import { AI_PROVIDERS, DEFAULT_AI_PROVIDER, getAiProviderMeta, resolveAiAudioMultimodal } from '../config/ai-providers';
 import { BUILTIN_TEMPLATES } from '../config/templates';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
@@ -91,9 +91,7 @@ export function evaluateCapabilities(params: {
     }
   }
 
-  const aiMultimodal = aiMeta.allowMultimodalToggle
-    ? Boolean(params.aiConfig.supportsAudioMultimodalOverride)
-    : aiMeta.supportsAudioMultimodal;
+  const aiMultimodal = resolveAiAudioMultimodal(params.activeAiId, params.aiConfig);
 
   let modeLabel = '纯录音模式（WAV 双轨离线保存）';
   if (sttReady && aiReady) {

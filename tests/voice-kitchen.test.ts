@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { AI_PROVIDERS } from '../src/config/ai-providers';
+import { AI_PROVIDERS, resolveAiAudioMultimodal } from '../src/config/ai-providers';
 import { SUPPORTED_LANGUAGES } from '../src/config/languages';
 import { DEFAULT_STT_PROVIDER, STT_PROVIDERS } from '../src/config/stt-providers';
 import { BUILTIN_TEMPLATES } from '../src/config/templates';
+import { parseSseChatContent } from '../src/services/ai/ai-client';
 import { encodeMono16kWav, encodeStereoWav, inferSpeakerRole } from '../src/services/audio/wav-encoder';
 import { buildDocxTranscript, buildMarkdownTranscript } from '../src/services/export/text-export';
 import { buildAzureSttUrl } from '../src/services/stt/azure';
@@ -210,5 +211,31 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     const quietMic = new Float32Array(1600).fill(0.002);
     const silence = new Float32Array(1600).fill(0);
     expect(inferSpeakerRole(quietMic, silence)).toBe('me');
+  });
+
+  it('accurately resolves AI audio multimodal support by official model specs and parses Qwen-Omni SSE', () => {
+    expect(resolveAiAudioMultimodal('gemini', { model: 'gemini-2.5-flash' })).toBe(true);
+    expect(resolveAiAudioMultimodal('openai', { model: 'gpt-4o-audio-preview' })).toBe(true);
+    expect(resolveAiAudioMultimodal('openai', { model: 'gpt-4o' })).toBe(false);
+    expect(resolveAiAudioMultimodal('mistral', { model: 'voxtral-small-latest' })).toBe(true);
+    expect(resolveAiAudioMultimodal('mistral', { model: 'mistral-large-latest' })).toBe(false);
+    expect(resolveAiAudioMultimodal('qwen-omni', { model: 'qwen-omni-turbo' })).toBe(true);
+    expect(resolveAiAudioMultimodal('claude', { model: 'claude-sonnet-4-20250514' })).toBe(false);
+    expect(resolveAiAudioMultimodal('deepseek', { model: 'deepseek-chat' })).toBe(false);
+    expect(resolveAiAudioMultimodal('groq', { model: 'llama-3.3-70b-versatile' })).toBe(false);
+    expect(resolveAiAudioMultimodal('xai', { model: 'grok-3-fast' })).toBe(false);
+    expect(
+      resolveAiAudioMultimodal('ollama', { model: 'qwen2.5:7b', supportsAudioMultimodalOverride: false }),
+    ).toBe(false);
+    expect(
+      resolveAiAudioMultimodal('custom-openai', { model: 'custom-audio', supportsAudioMultimodalOverride: true }),
+    ).toBe(true);
+
+    const ssePayload = [
+      'data: {"choices":[{"delta":{"content":"你好，"}}]}',
+      'data: {"choices":[{"delta":{"content":"测试成功"}}]}',
+      'data: [DONE]',
+    ].join('\n');
+    expect(parseSseChatContent(ssePayload)).toBe('你好，测试成功');
   });
 });

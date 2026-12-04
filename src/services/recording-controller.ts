@@ -83,6 +83,8 @@ export async function pauseRecordingSession(): Promise<void> {
   const store = useAppStore.getState();
   if (store.recordingStatus !== 'recording') return;
   await getPlatformBridge().pauseCapture();
+  store.setAudioLevels(0, 0);
+  store.setPipelineStatus('录音已暂停，点击「继续录音」可无缝续录到同一文件');
   store.setRecordingStatus('paused');
 }
 
@@ -90,6 +92,7 @@ export async function resumeRecordingSession(): Promise<void> {
   const store = useAppStore.getState();
   if (store.recordingStatus !== 'paused') return;
   await getPlatformBridge().resumeCapture();
+  store.setPipelineStatus(null);
   store.setRecordingStatus('recording');
 }
 

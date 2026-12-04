@@ -65,6 +65,7 @@ export interface AiProviderMeta {
   defaultModel: string;
   requiresKey: boolean;
   allowMultimodalToggle?: boolean;
+  multimodalModelHint?: string;
 }
 
 export interface SttProviderConfig {

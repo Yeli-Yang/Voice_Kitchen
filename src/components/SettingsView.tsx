@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, Cpu, Sparkles, Sliders, PlayCircle } from 'lucide-react';
-import { AI_PROVIDERS, getAiProviderMeta } from '../config/ai-providers';
+import { Check, Cpu, Sparkles, Sliders, PlayCircle, Save } from 'lucide-react';
+import { AI_PROVIDERS, getAiProviderMeta, resolveAiAudioMultimodal } from '../config/ai-providers';
 import { STT_PROVIDERS, getSttProviderMeta } from '../config/stt-providers';
 import { runAiTextCompletion } from '../services/ai/ai-client';
 import { testSttConnection } from '../services/stt';
 import { getPlatformBridge } from '../services/platform';
 import { useAppStore } from '../store/app-store';
+import type { AiProviderConfig, SttProviderConfig, SystemSettings } from '../types/domain';
 import { APPLE_SPRING_CRISP, FreeBadge, MultimodalBadge } from './SpringPrimitives';
 
 export function SettingsView() {
@@ -17,6 +18,7 @@ export function SettingsView() {
   const [testing, setTesting] = useState(false);
   const [sttTestResult, setSttTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingStt, setTestingStt] = useState(false);
+  const [savedNotice, setSavedNotice] = useState<'stt' | 'ai' | 'system' | null>(null);
 
   const visibleSttProviders = bridge.isDesktop
     ? STT_PROVIDERS
@@ -44,13 +46,55 @@ export function SettingsView() {
   const activeAiMeta = getAiProviderMeta(store.activeAiId);
   const activeAiConfig = store.aiConfigs[store.activeAiId];
 
+  const [sttDraft, setSttDraft] = useState<SttProviderConfig>(activeSttConfig);
+  const [aiDraft, setAiDraft] = useState<AiProviderConfig>(activeAiConfig);
+  const [sysDraft, setSysDraft] = useState<SystemSettings>(store.settings);
+
+  useEffect(() => {
+    setSttDraft(activeSttConfig);
+  }, [store.activeSttId, activeSttConfig]);
+
+  useEffect(() => {
+    setAiDraft(activeAiConfig);
+  }, [store.activeAiId, activeAiConfig]);
+
+  useEffect(() => {
+    setSavedNotice(null);
+  }, [store.activeSttId, store.activeAiId, subTab]);
+
+  useEffect(() => {
+    setSysDraft(store.settings);
+  }, [store.settings]);
+
+  const isSttDirty = JSON.stringify(sttDraft) !== JSON.stringify(activeSttConfig);
+  const isAiDirty = JSON.stringify(aiDraft) !== JSON.stringify(activeAiConfig);
+  const isSysDirty = JSON.stringify(sysDraft) !== JSON.stringify(store.settings);
+
+  const handleSaveStt = () => {
+    store.updateSttConfig(activeSttMeta.id, sttDraft);
+    setSavedNotice('stt');
+  };
+
+  const handleSaveAi = () => {
+    store.updateAiConfig(activeAiMeta.id, aiDraft);
+    setSavedNotice('ai');
+  };
+
+  const handleSaveSystem = () => {
+    store.updateSettings(sysDraft);
+    void bridge.setAutoStart(sysDraft.autoStart);
+    void bridge.setMinimizeToTray(sysDraft.minimizeToTray);
+    void bridge.updateGlobalShortcut(sysDraft.globalShortcut);
+    setSavedNotice('system');
+  };
+
   const handleTestStt = async () => {
     setTestingStt(true);
     setSttTestResult(null);
     try {
       const msg = await testSttConnection(
         store.activeSttId,
-        activeSttConfig,
+        sttDraft,
         store.settings.sourceLanguage,
         bridge,
       );
@@ -70,7 +114,7 @@ export function SettingsView() {
     setTestResult(null);
     try {
       const reply = await runAiTextCompletion(
-        { providerId: store.activeAiId, config: activeAiConfig, bridge },
+        { providerId: store.activeAiId, config: aiDraft, bridge },
         '你是一个连接测试助手。',
         '请只回复：连接成功',
       );
@@ -182,17 +226,36 @@ export function SettingsView() {
                   <span className="text-xs" style={{ color: 'var(--vk-text-tertiary)' }}>
                     {activeSttMeta.shortDesc}
                   </span>
+                  {isSttDirty && (
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                      style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
+                    >
+                      未保存
+                    </span>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  disabled={testingStt}
-                  onClick={() => void handleTestStt()}
-                  className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
-                  style={{ borderColor: 'var(--vk-border)' }}
-                >
-                  <PlayCircle className="w-3.5 h-3.5" />
-                  {testingStt ? '测试中…' : '测试连通性'}
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={testingStt}
+                    onClick={() => void handleTestStt()}
+                    className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
+                    style={{ borderColor: 'var(--vk-border)' }}
+                  >
+                    <PlayCircle className="w-3.5 h-3.5" />
+                    {testingStt ? '测试中…' : '测试连通性'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveStt}
+                    className="vk-pressable px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1"
+                    style={{ background: isSttDirty ? 'var(--vk-accent)' : 'var(--vk-green)' }}
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {isSttDirty ? '确认保存' : savedNotice === 'stt' ? '已确认保存' : '确认配置'}
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -203,10 +266,11 @@ export function SettingsView() {
                     </span>
                     <input
                       type={field.secret ? 'password' : 'text'}
-                      value={activeSttConfig[field.key]}
-                      onChange={(e) =>
-                        store.updateSttConfig(activeSttMeta.id, { [field.key]: e.target.value })
-                      }
+                      value={sttDraft[field.key]}
+                      onChange={(e) => {
+                        setSavedNotice(null);
+                        setSttDraft((prev) => ({ ...prev, [field.key]: e.target.value }));
+                      }}
                       placeholder={field.placeholder}
                       className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
                       style={{ borderColor: 'var(--vk-border)' }}
@@ -214,6 +278,14 @@ export function SettingsView() {
                   </label>
                 ))}
               </div>
+              {savedNotice === 'stt' && !isSttDirty && (
+                <div
+                  className="px-3 py-2 rounded-xl text-xs font-medium"
+                  style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
+                >
+                  ✓ 已确认并保存 {activeSttMeta.name} 配置，实时转写与测试将使用最新参数。
+                </div>
+              )}
               {activeSttMeta.id === 'local-whisper' && (
                 <p className="text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
                   内置轻量量化版 <code>ggml-base-q5_1</code> (~57MB)，桌面全量安装包严格控制在 200MB 以内。构建桌面端前运行 <code>npm run fetch:whisper</code> 即可内嵌模型。
@@ -254,11 +326,15 @@ export function SettingsView() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
               {visibleAiProviders.map((p) => {
                 const selected = p.id === store.activeAiId;
+                const supportsAudio = resolveAiAudioMultimodal(p.id, store.aiConfigs[p.id]);
                 return (
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => store.setActiveAiId(p.id)}
+                    onClick={() => {
+                      store.setActiveAiId(p.id);
+                      setTestResult(null);
+                    }}
                     className="vk-pressable text-left p-3.5 rounded-2xl border transition-colors"
                     style={{
                       background: selected ? 'var(--vk-indigo-soft)' : 'var(--vk-surface-solid)',
@@ -268,7 +344,7 @@ export function SettingsView() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-semibold truncate">{p.name}</span>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {p.supportsAudioMultimodal && <MultimodalBadge />}
+                        {supportsAudio && <MultimodalBadge />}
                         {selected && <Check className="w-4 h-4" style={{ color: 'var(--vk-indigo)' }} />}
                       </div>
                     </div>
@@ -284,22 +360,41 @@ export function SettingsView() {
               transition={APPLE_SPRING_CRISP}
               className="vk-card p-4 space-y-3"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <h3 className="vk-section-title text-sm">{activeAiMeta.name} 配置</h3>
-                  {activeAiMeta.supportsAudioMultimodal && <MultimodalBadge />}
+                  {resolveAiAudioMultimodal(activeAiMeta.id, aiDraft) && <MultimodalBadge />}
+                  {isAiDirty && (
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                      style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
+                    >
+                      未保存
+                    </span>
+                  )}
                 </div>
                 {activeAiMeta.format !== 'mcp' && (
-                  <button
-                    type="button"
-                    disabled={testing}
-                    onClick={() => void handleTestAi()}
-                    className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
-                    style={{ borderColor: 'var(--vk-border)' }}
-                  >
-                    <PlayCircle className="w-3.5 h-3.5" />
-                    {testing ? '测试中…' : '测试连通性'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={testing}
+                      onClick={() => void handleTestAi()}
+                      className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
+                      style={{ borderColor: 'var(--vk-border)' }}
+                    >
+                      <PlayCircle className="w-3.5 h-3.5" />
+                      {testing ? '测试中…' : '测试连通性'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveAi}
+                      className="vk-pressable px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1"
+                      style={{ background: isAiDirty ? 'var(--vk-indigo)' : 'var(--vk-green)' }}
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      {isAiDirty ? '确认保存' : savedNotice === 'ai' ? '已确认保存' : '确认配置'}
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -324,8 +419,11 @@ export function SettingsView() {
                       </span>
                       <input
                         type="password"
-                        value={activeAiConfig.apiKey}
-                        onChange={(e) => store.updateAiConfig(activeAiMeta.id, { apiKey: e.target.value })}
+                        value={aiDraft.apiKey}
+                        onChange={(e) => {
+                          setSavedNotice(null);
+                          setAiDraft((prev) => ({ ...prev, apiKey: e.target.value }));
+                        }}
                         placeholder="输入 API Key"
                         className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
                         style={{ borderColor: 'var(--vk-border)' }}
@@ -339,8 +437,11 @@ export function SettingsView() {
                     </span>
                     <input
                       type="text"
-                      value={activeAiConfig.model}
-                      onChange={(e) => store.updateAiConfig(activeAiMeta.id, { model: e.target.value })}
+                      value={aiDraft.model}
+                      onChange={(e) => {
+                        setSavedNotice(null);
+                        setAiDraft((prev) => ({ ...prev, model: e.target.value }));
+                      }}
                       placeholder={activeAiMeta.defaultModel}
                       className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
                       style={{ borderColor: 'var(--vk-border)' }}
@@ -353,8 +454,11 @@ export function SettingsView() {
                     </span>
                     <input
                       type="text"
-                      value={activeAiConfig.endpoint}
-                      onChange={(e) => store.updateAiConfig(activeAiMeta.id, { endpoint: e.target.value })}
+                      value={aiDraft.endpoint}
+                      onChange={(e) => {
+                        setSavedNotice(null);
+                        setAiDraft((prev) => ({ ...prev, endpoint: e.target.value }));
+                      }}
                       placeholder={activeAiMeta.defaultEndpoint}
                       className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
                       style={{ borderColor: 'var(--vk-border)' }}
@@ -365,16 +469,36 @@ export function SettingsView() {
                     <label className="inline-flex items-center gap-2 text-xs md:col-span-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={Boolean(activeAiConfig.supportsAudioMultimodalOverride)}
-                        onChange={(e) =>
-                          store.updateAiConfig(activeAiMeta.id, {
+                        checked={Boolean(aiDraft.supportsAudioMultimodalOverride)}
+                        onChange={(e) => {
+                          setSavedNotice(null);
+                          setAiDraft((prev) => ({
+                            ...prev,
                             supportsAudioMultimodalOverride: e.target.checked,
-                          })
-                        }
+                          }));
+                        }}
                       />
                       此自定义/本地模型支持直接输入 WAV 语音多模态（开启后总结与实时翻译可直传原始音频）
                     </label>
                   )}
+
+                  {activeAiMeta.multimodalModelHint && (
+                    <div
+                      className="md:col-span-2 text-[11px] px-3 py-2 rounded-xl"
+                      style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-secondary)' }}
+                    >
+                      官方多模态规格：{activeAiMeta.multimodalModelHint}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {savedNotice === 'ai' && !isAiDirty && (
+                <div
+                  className="px-3 py-2 rounded-xl text-xs font-medium"
+                  style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
+                >
+                  ✓ 已确认并保存 {activeAiMeta.name} 配置。
                 </div>
               )}
 
@@ -392,7 +516,28 @@ export function SettingsView() {
 
         {bridge.isDesktop && subTab === 'system' && (
           <div className="vk-card p-5 space-y-4">
-            <h3 className="vk-section-title text-sm">桌面行为与外观</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h3 className="vk-section-title text-sm">桌面行为与外观</h3>
+                {isSysDirty && (
+                  <span
+                    className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                    style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
+                  >
+                    未保存
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={handleSaveSystem}
+                className="vk-pressable px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1"
+                style={{ background: isSysDirty ? 'var(--vk-accent)' : 'var(--vk-green)' }}
+              >
+                <Save className="w-3.5 h-3.5" />
+                {isSysDirty ? '确认保存' : savedNotice === 'system' ? '已确认保存' : '确认配置'}
+              </button>
+            </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <label className="flex items-center justify-between p-3 rounded-xl border" style={{ borderColor: 'var(--vk-border)' }}>
@@ -402,10 +547,10 @@ export function SettingsView() {
                 </div>
                 <input
                   type="checkbox"
-                  checked={store.settings.autoStart}
+                  checked={sysDraft.autoStart}
                   onChange={(e) => {
-                    store.updateSettings({ autoStart: e.target.checked });
-                    void bridge.setAutoStart(e.target.checked);
+                    setSavedNotice(null);
+                    setSysDraft((prev) => ({ ...prev, autoStart: e.target.checked }));
                   }}
                 />
               </label>
@@ -417,10 +562,10 @@ export function SettingsView() {
                 </div>
                 <input
                   type="checkbox"
-                  checked={store.settings.minimizeToTray}
+                  checked={sysDraft.minimizeToTray}
                   onChange={(e) => {
-                    store.updateSettings({ minimizeToTray: e.target.checked });
-                    void bridge.setMinimizeToTray(e.target.checked);
+                    setSavedNotice(null);
+                    setSysDraft((prev) => ({ ...prev, minimizeToTray: e.target.checked }));
                   }}
                 />
               </label>
@@ -432,8 +577,11 @@ export function SettingsView() {
                 </div>
                 <input
                   type="checkbox"
-                  checked={store.settings.showFloatingPill}
-                  onChange={(e) => store.updateSettings({ showFloatingPill: e.target.checked })}
+                  checked={sysDraft.showFloatingPill}
+                  onChange={(e) => {
+                    setSavedNotice(null);
+                    setSysDraft((prev) => ({ ...prev, showFloatingPill: e.target.checked }));
+                  }}
                 />
               </label>
 
@@ -441,10 +589,10 @@ export function SettingsView() {
                 <span className="font-semibold">全局开始/停止录音快捷键</span>
                 <input
                   type="text"
-                  value={store.settings.globalShortcut}
+                  value={sysDraft.globalShortcut}
                   onChange={(e) => {
-                    store.updateSettings({ globalShortcut: e.target.value });
-                    void bridge.updateGlobalShortcut(e.target.value);
+                    setSavedNotice(null);
+                    setSysDraft((prev) => ({ ...prev, globalShortcut: e.target.value }));
                   }}
                   className="w-full px-2.5 py-1.5 rounded-lg border bg-transparent font-mono"
                   style={{ borderColor: 'var(--vk-border)' }}
@@ -454,10 +602,14 @@ export function SettingsView() {
               <label className="block p-3 rounded-xl border space-y-1.5" style={{ borderColor: 'var(--vk-border)' }}>
                 <span className="font-semibold">界面外观模式</span>
                 <select
-                  value={store.settings.theme}
-                  onChange={(e) =>
-                    store.updateSettings({ theme: e.target.value as 'system' | 'light' | 'dark' })
-                  }
+                  value={sysDraft.theme}
+                  onChange={(e) => {
+                    setSavedNotice(null);
+                    setSysDraft((prev) => ({
+                      ...prev,
+                      theme: e.target.value as 'system' | 'light' | 'dark',
+                    }));
+                  }}
                   className="w-full px-2.5 py-1.5 rounded-lg border bg-transparent"
                   style={{ borderColor: 'var(--vk-border)' }}
                 >
@@ -467,6 +619,14 @@ export function SettingsView() {
                 </select>
               </label>
             </div>
+            {savedNotice === 'system' && !isSysDirty && (
+              <div
+                className="px-3 py-2 rounded-xl text-xs font-medium"
+                style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
+              >
+                ✓ 已确认并应用系统配置。
+              </div>
+            )}
           </div>
         )}
       </div>

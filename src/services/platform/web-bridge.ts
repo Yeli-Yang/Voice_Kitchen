@@ -24,10 +24,18 @@ function createWebCaptureController() {
   let rightChunks: Float32Array[] = [];
   let startTime = 0;
   let paused = false;
+  let pausedAccumMs = 0;
+  let pauseStartedAt = 0;
   let chunkTimer: ReturnType<typeof setInterval> | null = null;
   let pendingMic: Float32Array[] = [];
   let pendingSys: Float32Array[] = [];
   let lastChunkEndMs = 0;
+
+  const getActiveDurationMs = () => {
+    if (!startTime) return 0;
+    const extraPause = paused && pauseStartedAt > 0 ? Date.now() - pauseStartedAt : 0;
+    return Math.max(0, Date.now() - startTime - pausedAccumMs - extraPause);
+  };
 
   return {
     async start(options: {
@@ -42,6 +50,8 @@ function createWebCaptureController() {
       pendingMic = [];
       pendingSys = [];
       paused = false;
+      pausedAccumMs = 0;
+      pauseStartedAt = 0;
       startTime = Date.now();
       lastChunkEndMs = 0;
 
@@ -91,7 +101,7 @@ function createWebCaptureController() {
 
         const micRms = computeRms(left);
         const sysRms = computeRms(right);
-        options.onLevels(Math.min(1, micRms * 5), Math.min(1, sysRms * 5), Date.now() - startTime);
+        options.onLevels(Math.min(1, micRms * 5), Math.min(1, sysRms * 5), getActiveDurationMs());
       };
 
       merger.connect(processor);
@@ -105,7 +115,7 @@ function createWebCaptureController() {
         const sysMerged = concatFloat32(pendingSys);
         pendingMic = [];
         pendingSys = [];
-        const nowMs = Date.now() - startTime;
+        const nowMs = getActiveDurationMs();
         const role = inferSpeakerRole(micMerged, sysMerged);
         if (role === 'unknown') {
           lastChunkEndMs = nowMs;
@@ -123,16 +133,26 @@ function createWebCaptureController() {
       }, 3500);
     },
     async pause() {
-      paused = true;
+      if (!paused) {
+        paused = true;
+        pauseStartedAt = Date.now();
+      }
     },
     async resume() {
-      paused = false;
+      if (paused) {
+        if (pauseStartedAt > 0) {
+          pausedAccumMs += Date.now() - pauseStartedAt;
+        }
+        pauseStartedAt = 0;
+        paused = false;
+      }
     },
     async stop() {
       if (chunkTimer) clearInterval(chunkTimer);
       processor?.disconnect();
       micStream?.getTracks().forEach((t) => t.stop());
       sysStream?.getTracks().forEach((t) => t.stop());
+      const durationMs = getActiveDurationMs();
       const sampleRate = audioCtx?.sampleRate ?? 48000;
       await audioCtx?.close();
 
@@ -146,7 +166,6 @@ function createWebCaptureController() {
               48000,
             )
           : createPlaceholderWav();
-      const durationMs = Math.max(0, Date.now() - startTime);
       return { wavBytes, durationMs };
     },
   };

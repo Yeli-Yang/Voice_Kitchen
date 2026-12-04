@@ -409,28 +409,47 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
         {/* 主录音物理按压按钮 */}
         <div className="flex items-center gap-2.5">
-          {store.recordingStatus !== 'idle' && (
-            <button
-              type="button"
-              onClick={() =>
-                void (store.recordingStatus === 'recording'
-                  ? pauseRecordingSession()
-                  : resumeRecordingSession())
-              }
-              className="vk-pressable px-3.5 py-2.5 rounded-full text-xs font-semibold border flex items-center gap-1.5"
-              style={{ borderColor: 'var(--vk-border)' }}
-            >
-              {store.recordingStatus === 'recording' ? (
-                <>
-                  <Pause className="w-4 h-4" /> 暂停
-                </>
-              ) : (
-                <>
-                  <Play className="w-4 h-4" /> 继续
-                </>
-              )}
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={store.recordingStatus === 'idle'}
+            onClick={() =>
+              void (store.recordingStatus === 'recording'
+                ? pauseRecordingSession()
+                : resumeRecordingSession())
+            }
+            className="vk-pressable px-3.5 py-2.5 rounded-full text-xs font-semibold border flex items-center gap-1.5 disabled:opacity-40"
+            style={{
+              borderColor:
+                store.recordingStatus === 'paused'
+                  ? 'var(--vk-accent)'
+                  : store.recordingStatus === 'recording'
+                    ? 'var(--vk-orange)'
+                    : 'var(--vk-border)',
+              background:
+                store.recordingStatus === 'paused'
+                  ? 'var(--vk-accent-soft)'
+                  : store.recordingStatus === 'recording'
+                    ? 'var(--vk-orange-soft)'
+                    : 'transparent',
+              color:
+                store.recordingStatus === 'paused'
+                  ? 'var(--vk-accent)'
+                  : store.recordingStatus === 'recording'
+                    ? 'var(--vk-orange)'
+                    : 'var(--vk-text-secondary)',
+            }}
+            title="暂停或继续当前录音（保留同一条录音与转写会话）"
+          >
+            {store.recordingStatus === 'paused' ? (
+              <>
+                <Play className="w-4 h-4" /> 继续录音
+              </>
+            ) : (
+              <>
+                <Pause className="w-4 h-4" /> 暂停录音
+              </>
+            )}
+          </button>
           <button
             type="button"
             onClick={() => void handleToggleRecord()}

@@ -161,30 +161,71 @@ export async function runAiAudioCompletion(
     headers.Authorization = `Bearer ${opts.config.apiKey.trim()}`;
   }
 
-  const audioPart =
-    opts.providerId === 'qwen-omni'
-      ? { type: 'input_audio', input_audio: { data: `data:audio/wav;base64,${audioBase64}`, format: 'wav' } }
-      : { type: 'input_audio', input_audio: { data: audioBase64, format: 'wav' } };
+  const isQwenOmni = opts.providerId === 'qwen-omni';
+  const audioPart = isQwenOmni
+    ? { type: 'input_audio', input_audio: { data: `data:audio/wav;base64,${audioBase64}`, format: 'wav' } }
+    : { type: 'input_audio', input_audio: { data: audioBase64, format: 'wav' } };
+
+  const body: Record<string, unknown> = {
+    model: opts.config.model.trim() || meta.defaultModel,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      {
+        role: 'user',
+        content: [audioPart, { type: 'text', text: userPrompt }],
+      },
+    ],
+  };
+
+  if (opts.providerId === 'openai' || isQwenOmni) {
+    body.modalities = ['text'];
+  }
+  if (isQwenOmni) {
+    body.stream = true;
+  }
 
   const resp = await opts.bridge.proxyHttp({
     url,
     method: 'POST',
     headers,
-    bodyText: JSON.stringify({
-      model: opts.config.model.trim() || meta.defaultModel,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        {
-          role: 'user',
-          content: [audioPart, { type: 'text', text: userPrompt }],
-        },
-      ],
-    }),
+    bodyText: JSON.stringify(body),
   });
   if (!resp.ok) {
     throw new Error(`${meta.name} 音频多模态请求失败 (${resp.status}): ${resp.bodyText.slice(0, 220)}`);
   }
-  const json = JSON.parse(resp.bodyText) as {
+  return parseSseChatContent(resp.bodyText);
+}
+
+/**
+ * 解析标准 JSON 或 DashScope Qwen-Omni 等 SSE 流式 Chat Completions 响应。
+ */
+export function parseSseChatContent(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  if (trimmed.startsWith('data:') || trimmed.includes('\ndata:')) {
+    let combined = '';
+    for (const line of trimmed.split(/\r?\n/)) {
+      const clean = line.trim();
+      if (!clean.startsWith('data:')) continue;
+      const dataStr = clean.slice(5).trim();
+      if (!dataStr || dataStr === '[DONE]') continue;
+      try {
+        const chunk = JSON.parse(dataStr) as {
+          choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
+        };
+        combined +=
+          chunk.choices?.[0]?.delta?.content ??
+          chunk.choices?.[0]?.message?.content ??
+          '';
+      } catch {
+        // 忽略非 JSON 心跳行
+      }
+    }
+    return combined.trim();
+  }
+
+  const json = JSON.parse(trimmed) as {
     choices?: Array<{ message?: { content?: string } }>;
   };
   return (json.choices?.[0]?.message?.content ?? '').trim();

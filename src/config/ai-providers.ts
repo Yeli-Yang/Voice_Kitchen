@@ -1,9 +1,15 @@
-import type { AiProviderId, AiProviderMeta } from '../types/domain';
+import type { AiProviderConfig, AiProviderId, AiProviderMeta } from '../types/domain';
 
 export const DEFAULT_AI_PROVIDER: AiProviderId = 'gemini';
 
 /**
- * 所有内置 AI 模型提供严格 <= 10 字说明，单独标记 isFree 与 supportsAudioMultimodal
+ * 各内置 AI 服务商严格依据官方 API 文档判定音频多模态直传支持：
+ * - Gemini: 原生支持 inlineData (audio/wav)
+ * - OpenAI: 仅 gpt-4o-audio-* / gpt-audio 等 audio 系列模型支持 input_audio
+ * - Qwen-Omni: 百炼兼容接口 qwen-omni-* / qwen3-omni-* 支持 input_audio（需 stream: true）
+ * - Mistral: 仅 voxtral-* 系列支持 input_audio
+ * - Claude / DeepSeek Chat / Groq Chat / xAI Chat: Chat API 均不支持直接传入音频（需搭配 STT）
+ * - Ollama / 自定义 API: 由用户按实际网关/模型显式勾选开关
  */
 export const AI_PROVIDERS: AiProviderMeta[] = [
   {
@@ -16,6 +22,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://api.openai.com/v1/chat/completions',
     defaultModel: 'gpt-4o-audio-preview',
     requiresKey: true,
+    multimodalModelHint: '仅 audio 系列模型（如 gpt-4o-audio-preview / gpt-4o-mini-audio-preview）支持直传 WAV 音频；gpt-4o / gpt-4.1 为纯文本。',
   },
   {
     id: 'gemini',
@@ -27,6 +34,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://generativelanguage.googleapis.com/v1beta',
     defaultModel: 'gemini-2.5-flash',
     requiresKey: true,
+    multimodalModelHint: 'Gemini 2.5 / 2.0 Flash & Pro 原生支持 inlineData WAV 音频输入。',
   },
   {
     id: 'claude',
@@ -38,6 +46,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://api.anthropic.com/v1/messages',
     defaultModel: 'claude-sonnet-4-20250514',
     requiresKey: true,
+    multimodalModelHint: 'Anthropic Messages API 当前不支持音频输入，需搭配 STT 转写后总结。',
   },
   {
     id: 'deepseek',
@@ -49,6 +58,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://api.deepseek.com/v1/chat/completions',
     defaultModel: 'deepseek-chat',
     requiresKey: true,
+    multimodalModelHint: 'DeepSeek Chat Completions 为纯文本模型，请搭配 STT 使用。',
   },
   {
     id: 'qwen-omni',
@@ -60,6 +70,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
     defaultModel: 'qwen-omni-turbo',
     requiresKey: true,
+    multimodalModelHint: 'qwen-omni-turbo / qwen3-omni-flash 支持音频多模态（官方兼容接口要求 stream 模式）。',
   },
   {
     id: 'groq',
@@ -71,6 +82,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://api.groq.com/openai/v1/chat/completions',
     defaultModel: 'llama-3.3-70b-versatile',
     requiresKey: true,
+    multimodalModelHint: 'Groq Chat 接口仅支持文本；如需音频识别请在 STT 页选用 Groq Whisper。',
   },
   {
     id: 'xai',
@@ -82,6 +94,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://api.x.ai/v1/chat/completions',
     defaultModel: 'grok-3-fast',
     requiresKey: true,
+    multimodalModelHint: 'xAI Chat Completions 仅支持文本/图像；音频请搭配 STT（含 xAI Grok Voice）。',
   },
   {
     id: 'mistral',
@@ -93,6 +106,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://api.mistral.ai/v1/chat/completions',
     defaultModel: 'voxtral-small-latest',
     requiresKey: true,
+    multimodalModelHint: '仅 voxtral-small-latest / voxtral-mini-latest 支持音频直传；mistral-large 等为纯文本。',
   },
   {
     id: 'ollama',
@@ -105,6 +119,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultModel: 'qwen2.5:7b',
     requiresKey: false,
     allowMultimodalToggle: true,
+    multimodalModelHint: '常规 Ollama 模型仅支持文本，若运行定制音频模型可手动勾选下方多模态开关。',
   },
   {
     id: 'custom-openai',
@@ -144,4 +159,31 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
 
 export function getAiProviderMeta(id: AiProviderId): AiProviderMeta {
   return AI_PROVIDERS.find((item) => item.id === id) ?? AI_PROVIDERS[0];
+}
+
+/**
+ * 根据官方模型规范动态判定当前 AI 配置是否真正支持直传 WAV 音频多模态。
+ */
+export function resolveAiAudioMultimodal(
+  providerId: AiProviderId,
+  config: Pick<AiProviderConfig, 'model' | 'supportsAudioMultimodalOverride'>,
+): boolean {
+  const meta = getAiProviderMeta(providerId);
+  const model = (config.model || meta.defaultModel || '').trim();
+
+  if (meta.allowMultimodalToggle) {
+    return Boolean(config.supportsAudioMultimodalOverride);
+  }
+  switch (providerId) {
+    case 'gemini':
+      return true;
+    case 'openai':
+      return /audio/i.test(model);
+    case 'mistral':
+      return /voxtral/i.test(model);
+    case 'qwen-omni':
+      return /omni|audio/i.test(model);
+    default:
+      return false;
+  }
 }
