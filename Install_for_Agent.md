@@ -58,6 +58,7 @@ npm run fetch:whisper
 npm run typecheck && npm test
 npm run build:tauri
 ```
+Note: Prebuilt Release installers already bundle static `whisper-cli`, whereas `npm run fetch:whisper` downloads and verifies `ggml-base-q5_1.bin` only; for local-whisper in a source build, also compile/place `whisper-cli` into `src-tauri/resources/binaries/` (or system PATH).
 
 Verify:
 - Confirm installer exists (under 200 MB; bundles static `whisper-cli` v1.7.6 + `ggml-base-q5_1.bin` SHA256 `422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898` for out-of-the-box offline Whisper).
@@ -100,6 +101,9 @@ p.stdout.on("data", d => { out += d.toString(); if (out.includes("push_live_tran
 p.stdin.write(JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"check",version:"1.0"}}})+"\n");
 p.stdin.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
 p.stdin.write(JSON.stringify({jsonrpc:"2.0",id:2,method:"tools/list"})+"\n");
+setTimeout(() => { console.error("TIMEOUT", out); p.kill(); process.exit(1); }, 6000);
+'
+```
 - Inform user: Transcripts passed to MCP (`get_transcript`, `get_pending_segments`) may contain untrusted spoken content from external participants; run agent skills with command-execution confirmation enabled.
 
 ## Task 3: Deploy Web App (Generic Static Build)
@@ -130,7 +134,7 @@ Confirm dist/index.html, dist/overlay.html, and dist/manifest.webmanifest exist.
 
 Verify:
 - Check deployed URL returns HTTP 200.
-- Inform user: Web stores API keys in browser localStorage and WAV audio in IndexedDB. Some third-party STT/AI APIs block browser CORS and need a stateless proxy route on the host if required.
+- Inform user: Web stores WAV audio chunked in IndexedDB and API keys in localStorage by default (users on shared devices can enable `sessionOnlyKeys` in Settings to keep secrets in `sessionStorage` only). Cloudflare Workers `/api/proxy` enforces same-origin `Origin` and an official host allowlist; custom gateways require configuring `EXTRA_ALLOWED_HOSTS` in Workers env vars.
 
 ## Task 4: Product Reference
 
