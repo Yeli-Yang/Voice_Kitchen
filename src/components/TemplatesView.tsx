@@ -110,12 +110,22 @@ export function TemplatesView() {
     const trimmedName = draft.name.trim();
     if (!trimmedName) return;
 
+    let finalUserPrompt = draft.userPromptTemplate;
+    if (!finalUserPrompt.includes('{{content}}')) {
+      const ok = window.confirm(
+        '当前用户提示词模板缺少 {{content}} 占位符，将无法把录音内容发送给 AI。是否自动在末尾追加 {{content}} 并保存？',
+      );
+      if (!ok) return;
+      finalUserPrompt = `${finalUserPrompt.trimEnd()}${finalUserPrompt.trim() ? '\n\n' : ''}录音内容：\n{{content}}`;
+      setDraft((prev) => ({ ...prev, userPromptTemplate: finalUserPrompt }));
+    }
+
     if (creatingNew || !activeTemplate) {
       const newId = addTemplate({
         name: trimmedName,
         description: draft.description.trim() || '自定义总结模板',
         systemPrompt: draft.systemPrompt.trim() || DEFAULT_SYSTEM_PROMPT,
-        userPromptTemplate: draft.userPromptTemplate,
+        userPromptTemplate: finalUserPrompt,
       });
       setCreatingNew(false);
       setSelectedTemplateId(newId);
@@ -125,7 +135,7 @@ export function TemplatesView() {
         name: trimmedName,
         description: draft.description.trim() || '自定义总结模板',
         systemPrompt: draft.systemPrompt.trim() || DEFAULT_SYSTEM_PROMPT,
-        userPromptTemplate: draft.userPromptTemplate,
+        userPromptTemplate: finalUserPrompt,
       });
       setSavedHint(`已保存模板「${trimmedName}」的修改`);
     }

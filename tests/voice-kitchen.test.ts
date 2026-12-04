@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { AI_PROVIDERS, resolveAiAudioMultimodal } from '../src/config/ai-providers';
-import { SUPPORTED_LANGUAGES } from '../src/config/languages';
+import {
+  SUPPORTED_LANGUAGES,
+  getLanguageOption,
+  normalizeLanguageCode,
+} from '../src/config/languages';
 import { DEFAULT_STT_PROVIDER, STT_PROVIDERS } from '../src/config/stt-providers';
 import { BUILTIN_TEMPLATES } from '../src/config/templates';
 import { parseSseChatContent } from '../src/services/ai/ai-client';
@@ -48,14 +52,23 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     }
   });
 
-  it('supports all 5 required languages (zh-CN, en-US, en-GB, en-IN, it-IT)', () => {
+  it('supports all 4 required languages (zh-CN, en-US, it-IT, ja-JP) and normalizes legacy accents', () => {
     expect(SUPPORTED_LANGUAGES.map((l) => l.code)).toEqual([
       'zh-CN',
       'en-US',
-      'en-GB',
-      'en-IN',
       'it-IT',
+      'ja-JP',
     ]);
+    expect(SUPPORTED_LANGUAGES.map((l) => l.name)).toEqual([
+      '中文',
+      '英语',
+      '意大利语',
+      '日语',
+    ]);
+    expect(normalizeLanguageCode('en-GB')).toBe('en-US');
+    expect(normalizeLanguageCode('en-IN')).toBe('en-US');
+    expect(getLanguageOption('en-IN').code).toBe('en-US');
+    expect(getLanguageOption('en-GB').name).toBe('英语');
   });
 
   it('gracefully degrades across the 3 independent subsystems', () => {

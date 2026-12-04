@@ -237,16 +237,16 @@ impl ChannelVadState {
 }
 
 pub struct DualChannelVad {
-    capture_system: bool,
+    echo_gate_enabled: bool,
     mic: ChannelVadState,
     sys: ChannelVadState,
     sys_recent_rms: VecDeque<f32>,
 }
 
 impl DualChannelVad {
-    pub fn new(capture_system: bool) -> Self {
+    pub fn new(echo_gate_enabled: bool) -> Self {
         Self {
-            capture_system,
+            echo_gate_enabled,
             mic: ChannelVadState::new(VadChannel::Mic),
             sys: ChannelVadState::new(VadChannel::Sys),
             sys_recent_rms: VecDeque::with_capacity(6),
@@ -267,24 +267,26 @@ impl DualChannelVad {
         let mut sys_iter = sys_frames.into_iter();
         let mut mic_iter = mic_frames.into_iter();
 
-        for _ in 0..steps {
+        for idx in 0..steps {
+            let frame_time_ms =
+                current_time_ms.saturating_sub(((steps - 1 - idx) as u64) * VAD_FRAME_MS);
             if let Some(sf) = sys_iter.next() {
                 let (rms, _) = analyze_frame(&sf);
                 self.sys_recent_rms.push_back(rms);
                 if self.sys_recent_rms.len() > 5 {
                     self.sys_recent_rms.pop_front();
                 }
-                if let Some(chunk) = self.sys.step_frame(sf, current_time_ms, 0.0) {
+                if let Some(chunk) = self.sys.step_frame(sf, frame_time_ms, 0.0) {
                     emitted.push(chunk);
                 }
             }
             if let Some(mf) = mic_iter.next() {
-                let sys_peak = if self.capture_system {
+                let sys_peak = if self.echo_gate_enabled {
                     self.sys_recent_rms.iter().copied().fold(0.0_f32, f32::max)
                 } else {
                     0.0
                 };
-                if let Some(chunk) = self.mic.step_frame(mf, current_time_ms, sys_peak) {
+                if let Some(chunk) = self.mic.step_frame(mf, frame_time_ms, sys_peak) {
                     emitted.push(chunk);
                 }
             }
@@ -366,5 +368,19 @@ mod tests {
         let _ = vad.push(&mic_barge, &sys_loud, 2200);
         let chunks2 = vad.push(&silence, &silence, 2900);
         assert_eq!(chunks2.len(), 2);
+    }
+
+    #[test]
+    fn headphone_mode_disables_echo_gate_and_preserves_quiet_barge_in() {
+        let mut vad = DualChannelVad::new(false);
+        let sys_loud = make_tone(25, 0.25);
+        let mic_quiet = make_tone(25, 0.04); // would be suppressed if echo_gate_enabled=true
+        let silence = make_silence(22);
+
+        let _ = vad.push(&mic_quiet, &sys_loud, 750);
+        let chunks = vad.push(&silence, &silence, 1410);
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks.iter().any(|c| c.channel == VadChannel::Mic));
+        assert!(chunks.iter().any(|c| c.channel == VadChannel::Sys));
     }
 }

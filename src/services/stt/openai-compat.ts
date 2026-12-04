@@ -84,7 +84,7 @@ export async function transcribeWithRestMultipart(
     model: config.model.trim() || meta.defaultModel || 'whisper-1',
     language: lang.whisperCode,
   };
-  if (providerId !== 'mistral') {
+  if (providerId !== 'mistral' && lang.whisperPromptHint.trim()) {
     extraFields.prompt = lang.whisperPromptHint;
   }
 

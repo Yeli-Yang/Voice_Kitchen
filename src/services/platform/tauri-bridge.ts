@@ -6,7 +6,7 @@ import { disable as disableAutostart, enable as enableAutostart } from '@tauri-a
 import type { RecordingSession } from '../../types/domain';
 import { base64ToUint8Array, uint8ArrayToBase64 } from '../audio/wav-encoder';
 import { sanitizeFilename } from '../export/text-export';
-import type { PlatformBridge, PlatformHttpResponse } from './platform-bridge';
+import type { PlatformAudioChunkEvent, PlatformBridge, PlatformHttpResponse } from './platform-bridge';
 
 interface NativeChunkPayload {
   sessionId: string;
@@ -39,6 +39,7 @@ function decodeI16Base64ToFloat32(b64: string): Float32Array {
 export function createTauriBridge(): PlatformBridge {
   let unlistenChunk: UnlistenFn | null = null;
   let unlistenLevel: UnlistenFn | null = null;
+  let savedOnChunk: ((chunk: PlatformAudioChunkEvent) => void) | null = null;
   const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 
   const cleanupListeners = () => {
@@ -46,6 +47,7 @@ export function createTauriBridge(): PlatformBridge {
     unlistenLevel?.();
     unlistenChunk = null;
     unlistenLevel = null;
+    savedOnChunk = null;
   };
 
   return {
@@ -54,6 +56,7 @@ export function createTauriBridge(): PlatformBridge {
 
     async startCapture(options) {
       cleanupListeners();
+      savedOnChunk = options.onChunk;
 
       unlistenChunk = await listen<NativeChunkPayload>('vk-audio-chunk', (ev) => {
         options.onChunk({
@@ -76,6 +79,7 @@ export function createTauriBridge(): PlatformBridge {
           sessionId: options.sessionId,
           captureMic: options.captureMic,
           captureSystem: options.captureSystem,
+          echoGateEnabled: options.echoGateEnabled ?? options.captureSystem,
         });
       } catch (err) {
         cleanupListeners();
@@ -92,8 +96,27 @@ export function createTauriBridge(): PlatformBridge {
     },
 
     async stopCapture() {
+      const chunkCb = savedOnChunk;
       try {
-        const res = await invoke<{ wavPath: string; wavSizeBytes: number; durationMs: number }>('stop_audio_capture');
+        const res = await invoke<{
+          wavPath: string;
+          wavSizeBytes: number;
+          durationMs: number;
+          trailingChunks?: NativeChunkPayload[];
+        }>('stop_audio_capture');
+        if (chunkCb && Array.isArray(res.trailingChunks)) {
+          for (const item of res.trailingChunks) {
+            chunkCb({
+              sessionId: item.sessionId,
+              channel: item.channel,
+              micSamples: decodeI16Base64ToFloat32(item.micI16Base64),
+              sysSamples: decodeI16Base64ToFloat32(item.sysI16Base64),
+              sampleRate: item.sampleRate || 16000,
+              startMs: item.startMs,
+              endMs: item.endMs,
+            });
+          }
+        }
         return {
           wavPath: res.wavPath,
           wavSizeBytes: res.wavSizeBytes,
@@ -158,6 +181,19 @@ export function createTauriBridge(): PlatformBridge {
     async readSessionWav16k(sessionId) {
       const b64 = await invoke<string>('read_session_wav_16k_base64', { sessionId });
       return b64 ? base64ToUint8Array(b64) : null;
+    },
+
+    async readSessionWav16kStereo(sessionId) {
+      const res = await invoke<{
+        micI16Base64: string;
+        sysI16Base64: string;
+        hasStereo: boolean;
+      }>('read_session_wav_16k_stereo_base64', { sessionId });
+      return {
+        micSamples: decodeI16Base64ToFloat32(res.micI16Base64),
+        sysSamples: decodeI16Base64ToFloat32(res.sysI16Base64),
+        hasStereo: Boolean(res.hasStereo),
+      };
     },
 
     async deleteSessionData(sessionId) {
@@ -226,6 +262,14 @@ export function createTauriBridge(): PlatformBridge {
 
     async getDataDirectory() {
       return await invoke<string>('get_data_directory');
+    },
+
+    async getMcpInstallPaths() {
+      return await invoke<{ dataDir: string; defaultMcpEntry: string }>('get_mcp_install_paths');
+    },
+
+    async openExternalUrl(url) {
+      await invoke('open_external_url', { url });
     },
   };
 }

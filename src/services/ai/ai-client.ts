@@ -29,6 +29,7 @@ export interface AiRunOptions {
 export interface AiCompletionResult {
   text: string;
   citations: WebSearchCitation[];
+  truncated?: boolean;
 }
 
 export interface AiWebSearchCompletionOptions {
@@ -48,6 +49,7 @@ function formatUpstreamError(providerName: string, status: number, bodyText: str
 
 export function parseOpenAiResponsesOutput(rawText: string): AiCompletionResult {
   const json = JSON.parse(rawText) as {
+    status?: string;
     output_text?: string;
     output?: Array<{
       type?: string;
@@ -88,7 +90,11 @@ export function parseOpenAiResponsesOutput(rawText: string): AiCompletionResult 
   }
 
   const text = (parts.length > 0 ? parts.join('') : (json.output_text ?? '')).trim();
-  return { text, citations: deduplicateCitations(citations) };
+  return {
+    text,
+    citations: deduplicateCitations(citations),
+    truncated: json.status === 'incomplete',
+  };
 }
 
 function extractGeminiCitations(json: {
@@ -112,6 +118,7 @@ function extractGeminiCitations(json: {
 }
 
 function extractClaudeTextAndCitations(json: {
+  stop_reason?: string;
   content?: Array<{
     type?: string;
     text?: string;
@@ -148,12 +155,14 @@ function extractClaudeTextAndCitations(json: {
   return {
     text: textParts.join('').trim(),
     citations: deduplicateCitations(citations),
+    truncated: json.stop_reason === 'max_tokens' || json.stop_reason === 'pause_turn',
   };
 }
 
 function extractChatCitations(json: {
   citations?: string[];
   choices?: Array<{
+    finish_reason?: string;
     message?: {
       content?: string;
       annotations?: Array<{
@@ -165,7 +174,8 @@ function extractChatCitations(json: {
     };
   }>;
 }): AiCompletionResult {
-  const msg = json.choices?.[0]?.message;
+  const firstChoice = json.choices?.[0];
+  const msg = firstChoice?.message;
   const text = (msg?.content ?? '').trim();
   const raw: WebSearchCitation[] = [];
   if (Array.isArray(json.citations)) {
@@ -185,7 +195,11 @@ function extractChatCitations(json: {
       }
     }
   }
-  return { text, citations: deduplicateCitations(raw) };
+  return {
+    text,
+    citations: deduplicateCitations(raw),
+    truncated: firstChoice?.finish_reason === 'length',
+  };
 }
 
 function deriveOpenAiResponsesUrl(chatUrl: string): string {
@@ -220,7 +234,7 @@ export async function runAiTextCompletionRich(
     const url = opts.config.endpoint.trim() || meta.defaultEndpoint!;
     const body: Record<string, unknown> = {
       model,
-      max_tokens: 4096,
+      max_tokens: 8192,
       system: systemPrompt,
       messages: [{ role: 'user', content: userPrompt }],
     };
@@ -268,6 +282,7 @@ export async function runAiTextCompletionRich(
     }
     const json = JSON.parse(resp.bodyText) as {
       candidates?: Array<{
+        finishReason?: string;
         content?: { parts?: Array<{ text?: string }> };
         groundingMetadata?: {
           groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
@@ -275,7 +290,11 @@ export async function runAiTextCompletionRich(
       }>;
     };
     const text = (json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '').trim();
-    return { text, citations: extractGeminiCitations(json) };
+    return {
+      text,
+      citations: extractGeminiCitations(json),
+      truncated: json.candidates?.[0]?.finishReason === 'MAX_TOKENS',
+    };
   }
 
   // OpenAI 原生联网使用 Responses API (/v1/responses + tools: [{ type: 'web_search' }])
@@ -407,6 +426,7 @@ export async function runAiAudioCompletionRich(
     }
     const json = JSON.parse(resp.bodyText) as {
       candidates?: Array<{
+        finishReason?: string;
         content?: { parts?: Array<{ text?: string }> };
         groundingMetadata?: {
           groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
@@ -414,7 +434,11 @@ export async function runAiAudioCompletionRich(
       }>;
     };
     const text = (json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '').trim();
-    return { text, citations: extractGeminiCitations(json) };
+    return {
+      text,
+      citations: extractGeminiCitations(json),
+      truncated: json.candidates?.[0]?.finishReason === 'MAX_TOKENS',
+    };
   }
 
   // OpenAI / Qwen-Omni / Mistral Voxtral / Custom OpenAI 兼容 input_audio
@@ -558,9 +582,14 @@ export async function translateAudioDirectWithAi(
 
 const MAX_INLINE_AUDIO_BYTES = 18 * 1024 * 1024; // ~9.5 min 16kHz mono WAV，保留 base64 膨胀余量
 const NATIVE_SEARCH_UNSUPPORTED_ERR_RE =
-  /(400|422|deepseek_web_search|web_search|google_search|browser_search|search_parameters|enable_search|unsupported|not supported|unknown tool|invalid tool|invalid_request)/i;
+  /(deepseek_web_search|web_search|google_search|browser_search|search_parameters|enable_search|unknown tool|unsupported tool|tool.*not supported|not support.*tool|not support.*search)/i;
 const WEB_SEARCH_SYSTEM_GROUNDING =
   '\n\n【联网核查要求】若开启了联网搜索，请利用网络资料核对并纠正语音识别中可能误听的专有名词、技术产品名、服务型号与报错代码；若提供文档依据或链接，请仅引用真实检索到的页面，不要编造 URL。';
+
+function appendTruncationNoticeIfNeeded(markdown: string, truncated?: boolean): string {
+  if (!truncated) return markdown;
+  return `${markdown.trimEnd()}\n\n> ⚠️ **提示**：本次 AI 总结已触及模型单次输出长度上限，结尾可能被截断；建议更换输出上限更高的模型或精简模板。`;
+}
 
 export async function extractSearchQueriesFromText(
   opts: AiRunOptions,
@@ -611,6 +640,7 @@ export async function summarizeSessionWithAi(params: {
   const tgt = getLanguageOption(params.targetLang).name;
 
   const transcriptText = params.segments
+    .filter((s) => s.speakerId !== 'system')
     .map(
       (s) =>
         `[${formatTimestamp(s.startMs)}] ${s.speakerLabel}: ${s.text}${s.translation ? ` (译: ${s.translation})` : ''}`,
@@ -642,11 +672,16 @@ export async function summarizeSessionWithAi(params: {
   const webSearchEnabled = Boolean(params.webSearch?.enabled);
   const webSettings = params.webSearch?.settings;
 
-  const renderPrompt = (contentBody: string) =>
-    params.template.userPromptTemplate
+  const renderPrompt = (contentBody: string) => {
+    const replaced = params.template.userPromptTemplate
       .replaceAll('{{sourceLanguage}}', src)
-      .replaceAll('{{targetLanguage}}', tgt)
-      .replaceAll('{{content}}', contentBody);
+      .replaceAll('{{targetLanguage}}', tgt);
+    if (replaced.includes('{{content}}')) {
+      return replaced.replaceAll('{{content}}', contentBody);
+    }
+    // 兜底：若用户编辑模板时误删 {{content}}，自动把录音正文附于末尾，避免 AI 凭空编造总结
+    return `${replaced.trimEnd()}\n\n---\n录音内容：\n${contentBody}`;
+  };
 
   const runCore = async (options: {
     useAudio: boolean;
@@ -694,7 +729,7 @@ export async function summarizeSessionWithAi(params: {
       useAudio: canUseInlineAudio,
       enableNativeWebSearch: false,
     });
-    return { markdown: result.text, mode };
+    return { markdown: appendTruncationNoticeIfNeeded(result.text, result.truncated), mode };
   }
 
   const externalReady = isExternalSearchReady(webSettings);
@@ -747,7 +782,10 @@ export async function summarizeSessionWithAi(params: {
       enableNativeWebSearch: false,
       externalContextBlock: contextBlock,
     });
-    const finalMd = appendCitationsSectionIfMissing(result.text, citations);
+    const finalMd = appendTruncationNoticeIfNeeded(
+      appendCitationsSectionIfMissing(result.text, citations),
+      result.truncated,
+    );
     return {
       markdown: finalMd,
       mode,
@@ -796,7 +834,10 @@ export async function summarizeSessionWithAi(params: {
       useAudio: canUseInlineAudio && !isOpenAiAudioConflict,
       enableNativeWebSearch: true,
     });
-    const finalMd = appendCitationsSectionIfMissing(result.text, result.citations);
+    const finalMd = appendTruncationNoticeIfNeeded(
+      appendCitationsSectionIfMissing(result.text, result.citations),
+      result.truncated,
+    );
     return {
       markdown: finalMd,
       mode,

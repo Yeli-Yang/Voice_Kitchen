@@ -16,6 +16,8 @@ import {
   PictureInPicture2,
   RefreshCw,
   ArrowDown,
+  Headphones,
+  RotateCcw,
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES } from '../config/languages';
 import { getSttProviderMeta } from '../config/stt-providers';
@@ -31,6 +33,8 @@ import {
 } from '../services/export/text-export';
 import { exportSummaryToPdf } from '../services/export/pdf-export';
 import {
+  MAX_RECORDING_DURATION_MS,
+  RECORDING_LIMIT_WARNING_MS,
   pauseRecordingSession,
   resumeRecordingSession,
   retranscribeSession,
@@ -45,26 +49,42 @@ interface StudioViewProps {
 }
 
 /**
- * 隔离高频电平与时长订阅：仅重渲染波形和数字时钟，避免每次回调重绘整页字幕卡片。
+ * 隔离高频电平与时长订阅：仅按 500ms 步进刷新时钟，波形通过 Canvas 直接订阅 store，彻底避免父组件高频重渲染。
  */
 function StudioLiveMeter({ fallbackDurationMs }: { fallbackDurationMs: number }) {
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
-  const recordingDurationMs = useRuntimeStore((s) => s.recordingDurationMs);
-  const micLevel = useRuntimeStore((s) => s.micLevel);
-  const sysLevel = useRuntimeStore((s) => s.sysLevel);
-  const peakSeenRef = useRef(false);
+  const clockStep = useRuntimeStore((s) => Math.floor(s.recordingDurationMs / 500));
+  const [peakSeen, setPeakSeen] = useState(false);
 
-  if (recordingStatus === 'idle') {
-    peakSeenRef.current = false;
-  } else if (micLevel > 0.02 || sysLevel > 0.02) {
-    peakSeenRef.current = true;
-  }
+  useEffect(() => {
+    if (recordingStatus === 'idle') {
+      setPeakSeen(false);
+      return;
+    }
+    return useRuntimeStore.subscribe((state) => {
+      if (state.micLevel > 0.02 || state.sysLevel > 0.02) {
+        setPeakSeen((prev) => (prev ? prev : true));
+      }
+    });
+  }, [recordingStatus]);
 
+  const displayDurationMs = recordingStatus === 'idle' ? fallbackDurationMs : clockStep * 500;
+  const remainingMs = Math.max(0, MAX_RECORDING_DURATION_MS - displayDurationMs);
+  const showLimitWarning =
+    recordingStatus !== 'idle' && displayDurationMs >= RECORDING_LIMIT_WARNING_MS;
   const showSilentWarning =
-    recordingStatus === 'recording' && recordingDurationMs >= 5000 && !peakSeenRef.current;
+    recordingStatus === 'recording' && displayDurationMs >= 5000 && !peakSeen;
 
   return (
     <div className="flex items-center gap-3">
+      {showLimitWarning && (
+        <span
+          className="text-[11px] px-2 py-1 rounded-lg font-medium"
+          style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
+        >
+          即将达 2 小时上限（剩余 {formatTimestamp(remainingMs)}）
+        </span>
+      )}
       {showSilentWarning && (
         <span
           className="text-[11px] px-2 py-1 rounded-lg font-medium"
@@ -73,21 +93,20 @@ function StudioLiveMeter({ fallbackDurationMs }: { fallbackDurationMs: number })
           未检测到输入电平，请检查麦克风/系统音权限
         </span>
       )}
-      <WaveformVisualizer
-        micLevel={micLevel}
-        sysLevel={sysLevel}
-        active={recordingStatus === 'recording'}
-      />
-      <div className="text-right min-w-[72px]">
-        <div className="font-mono text-lg font-bold tabular-nums">
-          {formatTimestamp(recordingStatus === 'idle' ? fallbackDurationMs : recordingDurationMs)}
+      <WaveformVisualizer subscribeRuntime active={recordingStatus === 'recording'} />
+      <div className="text-right min-w-[84px]">
+        <div
+          className="font-mono text-lg font-bold tabular-nums"
+          style={showLimitWarning ? { color: 'var(--vk-orange)' } : undefined}
+        >
+          {formatTimestamp(displayDurationMs)}
         </div>
         <div className="vk-caption" style={{ color: 'var(--vk-text-tertiary)' }}>
           {recordingStatus === 'recording'
-            ? '正在双轨采集'
+            ? '正在双轨采集 · 上限 2h'
             : recordingStatus === 'paused'
-              ? '已暂停'
-              : '等待开始'}
+              ? '已暂停 · 上限 2h'
+              : '单次上限 2h'}
         </div>
       </div>
     </div>
@@ -109,8 +128,10 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const updateSettings = useAppStore((s) => s.updateSettings);
   const renameSpeaker = useAppStore((s) => s.renameSpeaker);
   const updateSegmentText = useAppStore((s) => s.updateSegmentText);
+  const restorePreviousSegments = useAppStore((s) => s.restorePreviousSegments);
 
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
+  const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
   const pipelineMessage = useRuntimeStore((s) => s.pipelineMessage);
   const pipelineError = useRuntimeStore((s) => s.pipelineError);
   const setPipelineStatus = useRuntimeStore((s) => s.setPipelineStatus);
@@ -217,15 +238,35 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   };
 
   const handleRetranscribe = async () => {
-    if (!activeSession || retranscribing) return;
+    if (!activeSession || retranscribing || retranscribingSessionId) return;
+    if (
+      activeSession.segments.length > 0 &&
+      !window.confirm(
+        '重新转写将按左右声道重新识别并覆盖当前逐字稿（含手工修改与译文）。系统会自动保留一份上一版本供撤销，确定继续吗？',
+      )
+    ) {
+      return;
+    }
     setRetranscribing(true);
     try {
       const count = await retranscribeSession(activeSession.id);
-      setStatusNotice(`重新转写完成，共生成 ${count} 条字幕`);
+      setStatusNotice(`双轨重新转写完成，共生成 ${count} 条字幕`);
     } catch (err) {
       setStatusNotice(err instanceof Error ? err.message : '重新转写失败');
     } finally {
       setRetranscribing(false);
+    }
+  };
+
+  const handleRestorePrevious = async () => {
+    if (!activeSession || !activeSession.previousSegmentsBackup?.length) return;
+    if (!window.confirm('确定恢复到上一次「重新转写」前的逐字稿版本吗？')) return;
+    if (restorePreviousSegments(activeSession.id)) {
+      const latest = useAppStore.getState().sessions.find((s) => s.id === activeSession.id);
+      if (latest) {
+        await bridge.saveSessionData(activeSession.id, JSON.stringify(latest, null, 2));
+      }
+      setStatusNotice('已撤销重新转写并恢复上一版本逐字稿');
     }
   };
 
@@ -244,7 +285,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
   return (
     <div className="flex flex-col h-full gap-3.5">
-      {/* 顶部：三子系统状态胶囊 + 5 语言快速选择 */}
+      {/* 顶部：三子系统状态胶囊 + 4 语言快速选择 */}
       <div className="vk-glass-chrome rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <span
@@ -381,6 +422,21 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
               <Volume2 className="w-3.5 h-3.5" style={{ color: 'var(--vk-indigo)' }} />
               对方 (系统内录)
             </label>
+            {settings.captureSystemAudio && (
+              <label
+                className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
+                title="佩戴耳机时开启：关闭回声门限，双方同时插话不会被互相压制"
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.usingHeadphones)}
+                  onChange={(e) => updateSettings({ usingHeadphones: e.target.checked })}
+                  disabled={recordingStatus !== 'idle'}
+                />
+                <Headphones className="w-3.5 h-3.5" style={{ color: 'var(--vk-green)' }} />
+                佩戴耳机
+              </label>
+            )}
           </div>
 
           <StudioLiveMeter fallbackDurationMs={activeSession?.durationMs ?? 0} />
@@ -783,8 +839,9 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           )}
           <button
             type="button"
+            disabled={recordingStatus === 'idle' && Boolean(retranscribingSessionId)}
             onClick={() => void handleToggleRecord()}
-            className="vk-pressable px-6 py-2.5 rounded-full text-sm font-semibold flex items-center gap-2 shadow-md"
+            className="vk-pressable px-6 py-2.5 rounded-full text-sm font-semibold flex items-center gap-2 shadow-md disabled:opacity-45"
             style={{
               background: recordingStatus === 'idle' ? 'var(--vk-red)' : 'var(--vk-text-primary)',
               color: recordingStatus === 'idle' ? '#ffffff' : 'var(--vk-bg)',
@@ -806,15 +863,33 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            disabled={!activeSession || recordingStatus !== 'idle' || retranscribing || !caps.sttReady}
+            disabled={
+              !activeSession ||
+              recordingStatus !== 'idle' ||
+              retranscribing ||
+              Boolean(retranscribingSessionId) ||
+              !caps.sttReady
+            }
             onClick={() => void handleRetranscribe()}
             className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
             style={{ borderColor: 'var(--vk-border)' }}
-            title="使用当前 STT 服务对已有录音重新全轨转写补全"
+            title="使用当前 STT 服务对已有录音按双轨分声道重新转写（自动保留撤销备份）"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${retranscribing ? 'animate-spin' : ''}`} />
             {retranscribing ? '重转中' : '重新转写'}
           </button>
+          {Boolean(activeSession?.previousSegmentsBackup?.length) && recordingStatus === 'idle' && (
+            <button
+              type="button"
+              onClick={() => void handleRestorePrevious()}
+              className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
+              style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-orange)' }}
+              title="撤销上次重新转写，恢复原有逐字稿"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              撤销重转
+            </button>
+          )}
           <button
             type="button"
             disabled={!activeSession || recordingStatus !== 'idle'}

@@ -15,6 +15,7 @@ import type {
 import { DEFAULT_STT_PROVIDER, STT_PROVIDERS, getSttProviderMeta } from '../config/stt-providers';
 import { AI_PROVIDERS, DEFAULT_AI_PROVIDER, getAiProviderMeta, resolveAiAudioMultimodal } from '../config/ai-providers';
 import { BUILTIN_TEMPLATES } from '../config/templates';
+import { normalizeLanguageCode } from '../config/languages';
 import { isTauriEnvironment } from '../services/platform/platform-bridge';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
@@ -240,10 +241,12 @@ interface AppState {
   setSessions: (sessions: RecordingSession[]) => void;
   upsertSession: (session: RecordingSession) => void;
   renameSession: (sessionId: string, title: string) => void;
-  replaceSessionSegments: (sessionId: string, segments: TranscriptSegment[]) => void;
+  replaceSessionSegments: (sessionId: string, segments: TranscriptSegment[], saveBackup?: boolean) => void;
+  restorePreviousSegments: (sessionId: string) => boolean;
   appendSegment: (sessionId: string, segment: TranscriptSegment) => void;
   updateSegmentText: (sessionId: string, segmentId: string, text: string, translation?: string) => void;
   updateSegmentTranslation: (sessionId: string, segmentId: string, translation: string) => void;
+  clearSegmentPendingTranslation: (sessionId: string, segmentId: string) => void;
   updateSessionSummary: (
     sessionId: string,
     summaryMarkdown: string,
@@ -307,6 +310,7 @@ export const useAppStore = create<AppState>()(
         exportDirectory: '',
         sessionOnlyKeys: false,
         onboardingDismissed: false,
+        usingHeadphones: false,
         webSearch: DEFAULT_WEB_SEARCH_SETTINGS,
       },
       updateSettings: (patch) =>
@@ -399,7 +403,16 @@ export const useAppStore = create<AppState>()(
       setSessions: (incoming) =>
         set((state) => {
           const map = new Map<string, RecordingSession>();
-          for (const s of incoming) map.set(s.id, s);
+          for (const s of incoming) {
+            map.set(s.id, {
+              ...s,
+              sourceLanguage: normalizeLanguageCode(s.sourceLanguage, 'zh-CN'),
+              targetLanguage: normalizeLanguageCode(s.targetLanguage, 'en-US'),
+              summaryTargetLanguage: s.summaryTargetLanguage
+                ? normalizeLanguageCode(s.summaryTargetLanguage, 'en-US')
+                : undefined,
+            });
+          }
           for (const s of state.sessions) map.set(s.id, s);
           const merged = Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
           return {
@@ -422,14 +435,38 @@ export const useAppStore = create<AppState>()(
             s.id === sessionId ? { ...s, title: title.trim() || s.title } : s,
           ),
         })),
-      replaceSessionSegments: (sessionId, segments) =>
+      replaceSessionSegments: (sessionId, segments, saveBackup = true) =>
         set((state) => ({
           sessions: state.sessions.map((s) =>
             s.id === sessionId
-              ? { ...s, segments: [...segments].sort((a, b) => a.startMs - b.startMs) }
+              ? {
+                  ...s,
+                  ...(saveBackup && s.segments.length > 0
+                    ? { previousSegmentsBackup: s.segments }
+                    : {}),
+                  segments: [...segments].sort((a, b) => a.startMs - b.startMs),
+                }
               : s,
           ),
         })),
+      restorePreviousSegments: (sessionId) => {
+        let restored = false;
+        set((state) => ({
+          sessions: state.sessions.map((s) => {
+            if (s.id === sessionId && s.previousSegmentsBackup && s.previousSegmentsBackup.length > 0) {
+              restored = true;
+              const prev = s.previousSegmentsBackup;
+              return {
+                ...s,
+                segments: prev,
+                previousSegmentsBackup: undefined,
+              };
+            }
+            return s;
+          }),
+        }));
+        return restored;
+      },
       appendSegment: (sessionId, segment) =>
         set((state) => ({
           sessions: state.sessions.map((s) =>
@@ -468,6 +505,19 @@ export const useAppStore = create<AppState>()(
                   ...s,
                   segments: s.segments.map((seg) =>
                     seg.id === segmentId ? { ...seg, translation, pendingTranslation: false } : seg,
+                  ),
+                }
+              : s,
+          ),
+        })),
+      clearSegmentPendingTranslation: (sessionId, segmentId) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  segments: s.segments.map((seg) =>
+                    seg.id === segmentId ? { ...seg, pendingTranslation: false } : seg,
                   ),
                 }
               : s,
@@ -567,6 +617,8 @@ export const useAppStore = create<AppState>()(
         const mergedSettings: SystemSettings = {
           ...currentState.settings,
           ...(persisted.settings ?? {}),
+          sourceLanguage: normalizeLanguageCode(persisted.settings?.sourceLanguage, 'zh-CN'),
+          targetLanguage: normalizeLanguageCode(persisted.settings?.targetLanguage, 'en-US'),
           webSearch: {
             ...DEFAULT_WEB_SEARCH_SETTINGS,
             ...(persisted.settings?.webSearch ?? {}),

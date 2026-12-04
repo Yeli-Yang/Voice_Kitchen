@@ -501,8 +501,8 @@ export function SummaryView() {
                 {!webSearchAvailable
                   ? `当前（${aiMeta.name}）未就绪可用的联网途径：${nativeSearchCap.label}。`
                   : willUseExternal
-                    ? `联网模式：将通过外置搜索引擎（${externalSearchMeta.name}）检索核查术语并补充官方依据。`
-                    : `联网模式：将通过 ${nativeSearchCap.label} 联网校对并附带参考来源。`}
+                    ? `联网模式：将由 AI 提取关键词后发送至外置搜索引擎（${externalSearchMeta.name}）检索核查；涉及机密/敏感会议请关闭。`
+                    : `联网模式：将通过 ${nativeSearchCap.label} 联网校对并附带参考来源（会向外联网检索核对术语，机密会议请谨慎开启）。`}
               </span>
               {!webSearchAvailable && (
                 <button
@@ -551,6 +551,14 @@ export function SummaryView() {
           ) : (
             <article
               className="vk-prose max-w-none"
+              onClick={(e) => {
+                const anchor = (e.target as HTMLElement | null)?.closest('a');
+                const href = anchor?.getAttribute('href');
+                if (href && /^https?:\/\//i.test(href) && bridge.isDesktop) {
+                  e.preventDefault();
+                  void bridge.openExternalUrl(href);
+                }
+              }}
               dangerouslySetInnerHTML={{
                 __html: renderSafeMarkdown(activeSession.summaryMarkdown),
               }}

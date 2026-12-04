@@ -77,19 +77,19 @@ jobs:
           git checkout FETCH_HEAD
           mkdir -p ../src-tauri/resources/binaries
           if [[ "${{ matrix.whisper_arch }}" == "win-x64" ]]; then
-            cmake -B build -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_BUILD_EXAMPLES=ON
+            cmake -B build -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_AVX512=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_BUILD_EXAMPLES=ON
             cmake --build build --target whisper-cli --config Release -j 4
             BIN=$(find build/bin -name 'whisper-cli.exe' | head -n1)
             test -s "$BIN"
             cp "$BIN" ../src-tauri/resources/binaries/whisper-cli.exe
           elif [[ "${{ matrix.whisper_arch }}" == "macos-arm64" ]]; then
-            cmake -B build -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_BUILD_EXAMPLES=ON
+            cmake -B build -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_BUILD_EXAMPLES=ON
             cmake --build build --target whisper-cli --config Release -j 4
             test -s build/bin/whisper-cli
             cp build/bin/whisper-cli ../src-tauri/resources/binaries/whisper-cli
             chmod +x ../src-tauri/resources/binaries/whisper-cli
           else
-            cmake -B build -DCMAKE_OSX_ARCHITECTURES=x86_64 -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_BUILD_EXAMPLES=ON
+            cmake -B build -DCMAKE_OSX_ARCHITECTURES=x86_64 -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF -DGGML_METAL=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_BUILD_EXAMPLES=ON
             cmake --build build --target whisper-cli --config Release -j 4
             test -s build/bin/whisper-cli
             cp build/bin/whisper-cli ../src-tauri/resources/binaries/whisper-cli

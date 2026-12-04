@@ -15,16 +15,21 @@ const COMPATIBLE_AGENTS = [
 export function McpConnectView() {
   const bridge = getPlatformBridge();
   const [dataDir, setDataDir] = useState('');
+  const [mcpEntry, setMcpEntry] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useEffect(() => {
-    void bridge.getDataDirectory().then(setDataDir);
+    void bridge.getMcpInstallPaths().then((paths) => {
+      setDataDir(paths.dataDir);
+      setMcpEntry(paths.defaultMcpEntry);
+    });
   }, [bridge]);
 
   const defaultMcpPath =
-    bridge.platformName === 'windows'
-      ? '%USERPROFILE%\\Voice_Kitchen\\mcp-server\\dist\\index.js'
-      : '~/Voice_Kitchen/mcp-server/dist/index.js';
+    mcpEntry ||
+    (bridge.platformName === 'windows'
+      ? 'C:\\Voice_Kitchen\\mcp-server\\dist\\index.js'
+      : '/path/to/Voice_Kitchen/mcp-server/dist/index.js');
   const claudeCliCmd = `claude mcp add voice-kitchen -- node "${defaultMcpPath}"`;
   const mcpJsonSnippet = JSON.stringify(
     {
@@ -34,7 +39,7 @@ export function McpConnectView() {
           args: [defaultMcpPath],
           env: {
             VOICE_KITCHEN_DATA_DIR:
-              dataDir || (bridge.platformName === 'windows' ? '%APPDATA%\\VoiceKitchen' : '~/Library/Application Support/VoiceKitchen'),
+              dataDir || (bridge.platformName === 'windows' ? 'C:\\Users\\<User>\\AppData\\Roaming\\VoiceKitchen' : '/path/to/VoiceKitchen'),
           },
         },
       },
@@ -109,7 +114,8 @@ export function McpConnectView() {
             {claudeCliCmd}
           </pre>
           <p className="text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
-            共享本地数据目录：<code>{dataDir || '自动定位系统应用数据目录'}</code>
+            共享本地数据目录：<code>{dataDir || '自动定位系统应用数据目录'}</code>。
+            请确保已解压 Release 的 <code>voice-kitchen-mcp-*.zip</code> 或在仓库执行 <code>npm --prefix mcp-server ci &amp;&amp; npm run mcp:build</code> 生成 <code>mcp-server/dist/index.js</code>。
           </p>
         </div>
 

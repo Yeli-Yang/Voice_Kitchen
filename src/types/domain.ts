@@ -1,4 +1,4 @@
-export type SupportedLanguageCode = 'zh-CN' | 'en-US' | 'en-GB' | 'en-IN' | 'it-IT';
+export type SupportedLanguageCode = 'zh-CN' | 'en-US' | 'it-IT' | 'ja-JP';
 
 export type SttProviderId =
   | 'azure-china'
@@ -165,6 +165,7 @@ export interface RecordingSession {
   summaryWebSearchUsed?: boolean;
   summaryWebSearchMode?: 'native' | 'external';
   summaryCitations?: WebSearchCitation[];
+  previousSegmentsBackup?: TranscriptSegment[];
   speakerNames: Record<string, string>;
 }
 
@@ -192,5 +193,6 @@ export interface SystemSettings {
   exportDirectory: string;
   sessionOnlyKeys?: boolean;
   onboardingDismissed?: boolean;
+  usingHeadphones?: boolean;
   webSearch: WebSearchSettings;
 }

@@ -17,6 +17,28 @@ pub struct AppRuntimeState {
 }
 
 #[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|e| format!("无效链接: {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        _ => return Err("出于安全考虑，仅允许在系统浏览器中打开 HTTP/HTTPS 链接".into()),
+    }
+    let clean = parsed.to_string();
+
+    #[cfg(target_os = "windows")]
+    let status = std::process::Command::new("explorer.exe")
+        .arg(&clean)
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let status = std::process::Command::new("open").arg(&clean).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let status = std::process::Command::new("xdg-open").arg(&clean).spawn();
+
+    status.map_err(|e| format!("无法拉起系统浏览器: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
 fn set_minimize_to_tray(state: tauri::State<AppRuntimeState>, enabled: bool) {
     state.minimize_to_tray.store(enabled, Ordering::Relaxed);
 }
@@ -204,6 +226,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            open_external_url,
             set_minimize_to_tray,
             set_overlay_visible,
             update_global_shortcut,
@@ -212,11 +235,13 @@ pub fn run() {
             audio::resume_audio_capture,
             audio::stop_audio_capture,
             storage::get_data_directory,
+            storage::get_mcp_install_paths,
             storage::list_sessions_from_disk,
             storage::save_session_data,
             storage::read_session_live_queue,
             storage::read_session_summary,
             storage::export_session_wav,
+            storage::read_session_wav_16k_stereo_base64,
             storage::read_session_wav_16k_base64,
             storage::delete_session_data,
             storage::save_templates_to_disk,

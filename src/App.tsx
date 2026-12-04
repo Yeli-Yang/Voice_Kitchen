@@ -126,6 +126,37 @@ function DesktopOverlaySync() {
   return null;
 }
 
+/**
+ * 在非「录音室」页签下展示重要流水线错误/上限停录提醒，避免后台触发 2 小时上限停录时用户无感知。
+ */
+function NonStudioPipelineAlert() {
+  const pipelineError = useRuntimeStore((s) => s.pipelineError);
+  const pipelineMessage = useRuntimeStore((s) => s.pipelineMessage);
+  const setPipelineStatus = useRuntimeStore((s) => s.setPipelineStatus);
+
+  if (!pipelineError) return null;
+
+  return (
+    <div
+      className="mb-3 px-4 py-2.5 rounded-xl text-xs font-medium border flex items-center justify-between gap-2 shrink-0"
+      style={{
+        background: 'var(--vk-red-soft)',
+        color: 'var(--vk-red)',
+        borderColor: 'var(--vk-red)',
+      }}
+    >
+      <span>{pipelineError}</span>
+      <button
+        type="button"
+        onClick={() => setPipelineStatus(pipelineMessage, null)}
+        className="underline shrink-0"
+      >
+        关闭
+      </button>
+    </div>
+  );
+}
+
 export function App() {
   const activeTab = useAppStore((s) => s.activeTab);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
@@ -153,19 +184,43 @@ export function App() {
     }
   }, [isDesktop, activeTab, setActiveTab]);
 
-  // 启动时从磁盘 / IndexedDB 恢复持久化历史录音会话（不再依赖 5MB 上限的 localStorage）
+  // 启动时从磁盘 / IndexedDB 恢复持久化历史录音会话（并在 Web 端自动打捞因崩溃/关标签留下的孤儿分块）
   useEffect(() => {
-    void getPlatformBridge()
-      .loadSessions()
-      .then((loaded) => {
+    const bridge = getPlatformBridge();
+    void (async () => {
+      try {
+        const loaded = await bridge.loadSessions();
         if (loaded.length > 0) {
           setSessions(loaded);
         }
-      })
-      .catch(() => {
+        if (!isDesktop && bridge.recoverOrphanRecordings) {
+          const recovered = await bridge.recoverOrphanRecordings();
+          if (recovered.length > 0) {
+            for (const item of recovered) {
+              const existing = useAppStore.getState().sessions.find((s) => s.id === item.sessionId);
+              if (existing) {
+                const updated = {
+                  ...existing,
+                  durationMs: Math.max(existing.durationMs, item.durationMs),
+                  wavSizeBytes: item.wavSizeBytes,
+                };
+                useAppStore.getState().upsertSession(updated);
+                await bridge.saveSessionData(item.sessionId, JSON.stringify(updated, null, 2));
+              }
+            }
+            useRuntimeStore
+              .getState()
+              .setPipelineStatus(
+                `已自动恢复 ${recovered.length} 条上次未正常结束的浏览器录音音频，可在「历史记录」回放或重新转写`,
+                null,
+              );
+          }
+        }
+      } catch {
         // 忽略无可用存储环境
-      });
-  }, [setSessions]);
+      }
+    })();
+  }, [isDesktop, setSessions]);
 
   // 同步浅色/深色主题（含置顶 PiP 窗口）
   useEffect(() => {
@@ -252,6 +307,7 @@ export function App() {
     let unlistenShortcut: (() => void) | undefined;
     let unlistenOverlay: (() => void) | undefined;
     let unlistenAudioErr: (() => void) | undefined;
+    let unlistenAudioLimit: (() => void) | undefined;
     let unlistenShortcutErr: (() => void) | undefined;
     void import('@tauri-apps/api/event').then(async ({ listen }) => {
       unlistenShortcut = await listen('vk-toggle-recording-shortcut', () => {
@@ -264,6 +320,11 @@ export function App() {
       });
       unlistenAudioErr = await listen<string>('vk-audio-error', (ev) => {
         useRuntimeStore.getState().setPipelineStatus(null, ev.payload);
+      });
+      unlistenAudioLimit = await listen<number>('vk-audio-limit-reached', () => {
+        if (useRuntimeStore.getState().recordingStatus !== 'idle') {
+          void stopRecordingSession({ reason: 'limit-reached' });
+        }
       });
       unlistenShortcutErr = await listen<string>('vk-shortcut-error', (ev) => {
         useRuntimeStore.getState().setPipelineStatus(null, ev.payload);
@@ -293,6 +354,7 @@ export function App() {
       unlistenShortcut?.();
       unlistenOverlay?.();
       unlistenAudioErr?.();
+      unlistenAudioLimit?.();
       unlistenShortcutErr?.();
     };
   }, [isDesktop]);
@@ -389,13 +451,16 @@ export function App() {
         </aside>
 
         {/* 主工作区 */}
-        <main className="flex-1 min-w-0 p-3 md:p-5 overflow-hidden relative">
-          {activeTab === 'studio' && <StudioView onOpenPip={handleOpenPipWindow} />}
-          {activeTab === 'summary' && <SummaryView />}
-          {activeTab === 'templates' && <TemplatesView />}
-          {activeTab === 'history' && <HistoryView />}
-          {activeTab === 'settings' && <SettingsView />}
-          {isDesktop && activeTab === 'mcp' && <McpConnectView />}
+        <main className="flex-1 min-w-0 p-3 md:p-5 overflow-hidden relative flex flex-col">
+          {activeTab !== 'studio' && <NonStudioPipelineAlert />}
+          <div className="flex-1 min-h-0">
+            {activeTab === 'studio' && <StudioView onOpenPip={handleOpenPipWindow} />}
+            {activeTab === 'summary' && <SummaryView />}
+            {activeTab === 'templates' && <TemplatesView />}
+            {activeTab === 'history' && <HistoryView />}
+            {activeTab === 'settings' && <SettingsView />}
+            {isDesktop && activeTab === 'mcp' && <McpConnectView />}
+          </div>
 
           {/* Web 端录音时若未弹出系统 PiP 窗，自动显示页内可拖拽悬浮胶囊 */}
           {!isDesktop && showFloatingPill && recordingStatus !== 'idle' && !pipContainer && (

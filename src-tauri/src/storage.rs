@@ -298,6 +298,134 @@ pub async fn export_session_wav(
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StereoWav16kPayload {
+    pub mic_i16_base64: String,
+    pub sys_i16_base64: String,
+    pub has_stereo: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpInstallPaths {
+    pub data_dir: String,
+    pub default_mcp_entry: String,
+}
+
+fn resample_channel_linear(input: &[f32], src_rate: u32, target_rate: u32) -> Vec<f32> {
+    if src_rate == target_rate || input.is_empty() {
+        return input.to_vec();
+    }
+    let ratio = src_rate as f64 / target_rate as f64;
+    let out_len = ((input.len() as f64) / ratio).max(1.0) as usize;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f64 * ratio;
+        let idx = (pos.floor() as usize).min(input.len() - 1);
+        let next = (idx + 1).min(input.len() - 1);
+        let frac = (pos - idx as f64) as f32;
+        out.push(input[idx] * (1.0 - frac) + input[next] * frac);
+    }
+    out
+}
+
+fn encode_f32_to_i16_base64(samples: &[f32]) -> String {
+    if samples.is_empty() {
+        return String::new();
+    }
+    let mut bytes = Vec::with_capacity(samples.len() * 2);
+    for &s in samples {
+        let clamped = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+        bytes.extend_from_slice(&clamped.to_le_bytes());
+    }
+    STANDARD.encode(bytes)
+}
+
+#[tauri::command]
+pub fn get_mcp_install_paths() -> McpInstallPaths {
+    let data_dir = get_data_directory();
+    let default_mcp_entry = if let Some(user_dirs) = directories::UserDirs::new() {
+        user_dirs
+            .home_dir()
+            .join("Voice_Kitchen")
+            .join("mcp-server")
+            .join("dist")
+            .join("index.js")
+            .to_string_lossy()
+            .to_string()
+    } else {
+        PathBuf::from("Voice_Kitchen")
+            .join("mcp-server")
+            .join("dist")
+            .join("index.js")
+            .to_string_lossy()
+            .to_string()
+    };
+    McpInstallPaths {
+        data_dir,
+        default_mcp_entry,
+    }
+}
+
+#[tauri::command]
+pub async fn read_session_wav_16k_stereo_base64(
+    session_id: String,
+) -> Result<StereoWav16kPayload, String> {
+    tokio::task::spawn_blocking(move || {
+        let wav_path = session_dir_checked(&session_id)?.join("audio.wav");
+        if !wav_path.exists() {
+            return Err("本地会话音频文件 audio.wav 不存在".into());
+        }
+        let mut reader = hound::WavReader::open(&wav_path)
+            .map_err(|e| format!("读取本地音频失败: {e}"))?;
+        let spec = reader.spec();
+        let channels = spec.channels.max(1) as usize;
+
+        let floats: Vec<f32> = match spec.sample_format {
+            SampleFormat::Int => {
+                let max_val = ((1_i64 << (spec.bits_per_sample.saturating_sub(1))) - 1) as f32;
+                reader
+                    .samples::<i32>()
+                    .filter_map(Result::ok)
+                    .map(|s| s as f32 / max_val.max(1.0))
+                    .collect()
+            }
+            SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
+        };
+
+        let frame_count = floats.len() / channels;
+        let mut mic_raw = Vec::with_capacity(frame_count);
+        let mut sys_raw = if channels >= 2 {
+            Vec::with_capacity(frame_count)
+        } else {
+            Vec::new()
+        };
+
+        for frame in floats.chunks_exact(channels) {
+            mic_raw.push(frame[0]);
+            if channels >= 2 {
+                sys_raw.push(frame[1]);
+            }
+        }
+
+        let mic_16k = resample_channel_linear(&mic_raw, spec.sample_rate, 16000);
+        let sys_16k = if channels >= 2 {
+            resample_channel_linear(&sys_raw, spec.sample_rate, 16000)
+        } else {
+            Vec::new()
+        };
+
+        Ok(StereoWav16kPayload {
+            mic_i16_base64: encode_f32_to_i16_base64(&mic_16k),
+            sys_i16_base64: encode_f32_to_i16_base64(&sys_16k),
+            has_stereo: channels >= 2,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn read_session_wav_16k_base64(session_id: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {

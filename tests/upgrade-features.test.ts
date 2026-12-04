@@ -29,6 +29,8 @@ vi.hoisted(() => {
   }
 });
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   resolveAiAudioMultimodalDetail,
   supportsNativeWebSearch,
@@ -48,9 +50,22 @@ import {
   sanitizeCitationUrl,
 } from '../src/services/ai/web-search';
 import { DualChannelVadSegmenter, VAD_FRAME_SAMPLES } from '../src/services/audio/vad-segmenter';
+import { decodeWavTo16kStereo, encodeStereoWav } from '../src/services/audio/wav-encoder';
+import { buildDocxTranscript, buildMarkdownTranscript } from '../src/services/export/text-export';
 import type { PlatformBridge } from '../src/services/platform/platform-bridge';
+import * as platformIndex from '../src/services/platform';
+import {
+  MAX_RECORDING_DURATION_MS,
+  RECORDING_LIMIT_APPROACHING_MSG,
+  RECORDING_LIMIT_REACHED_MSG,
+  RECORDING_LIMIT_WARNING_MS,
+  evaluateRecordingLimit,
+  startRecordingSession,
+  stopRecordingSession,
+} from '../src/services/recording-controller';
 import { buildAzureSttUrl, normalizeAzureEndpoint } from '../src/services/stt/azure';
 import { useAppStore } from '../src/store/app-store';
+import { useRuntimeStore } from '../src/store/runtime-store';
 
 function makeTone(frames: number, amp: number): Float32Array {
   const n = frames * VAD_FRAME_SAMPLES;
@@ -676,5 +691,332 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     });
     expect(fallbackRes.webSearchUsed).toBe('external');
     expect(fallbackRes.markdown).toContain('https://learn.microsoft.com/azure/stt');
+  });
+
+  it('guards against missing {{content}}, truncation, false 400 fallback, and system-segment pollution', async () => {
+    const promptsSeen: string[] = [];
+    const makeBridge = (
+      handler: (url: string, body?: Record<string, unknown>) => {
+        ok: boolean;
+        status: number;
+        bodyText: string;
+      },
+    ): PlatformBridge =>
+      ({
+        isDesktop: false,
+        platformName: 'web',
+        proxyHttp: async (params: { url: string; bodyText?: string }) => {
+          const parsedBody = params.bodyText
+            ? (JSON.parse(params.bodyText) as Record<string, unknown>)
+            : undefined;
+          return handler(params.url, parsedBody);
+        },
+      }) as unknown as PlatformBridge;
+
+    const segmentsWithSystem = [
+      {
+        id: 'sys-1',
+        speakerId: 'system',
+        speakerLabel: '系统提示',
+        speakerRole: 'unknown' as const,
+        startMs: 0,
+        endMs: 1000,
+        text: '[此段语音因实时识别队列繁忙被跳过]',
+      },
+      {
+        id: 'u-1',
+        speakerId: 'me',
+        speakerLabel: '我方',
+        speakerRole: 'me' as const,
+        startMs: 1000,
+        endMs: 3000,
+        text: '请重点确认生产环境发布检查清单。',
+      },
+    ];
+
+    // N8 + N9 + N15: missing {{content}}, finish_reason: length, system segments filtered
+    const summaryRes = await summarizeSessionWithAi({
+      opts: {
+        providerId: 'openai',
+        config: {
+          enabled: true,
+          apiKey: 'sk-test',
+          endpoint: 'https://api.openai.com/v1/chat/completions',
+          model: 'gpt-4o-mini',
+          customFormat: 'openai',
+        },
+        bridge: makeBridge((_url, body) => {
+          const msgs = body?.messages as Array<{ content?: string }> | undefined;
+          promptsSeen.push(msgs?.[1]?.content ?? '');
+          return {
+            ok: true,
+            status: 200,
+            bodyText: JSON.stringify({
+              choices: [
+                {
+                  finish_reason: 'length',
+                  message: { content: '# 截断总结\n要点一' },
+                },
+              ],
+            }),
+          };
+        }),
+      },
+      template: {
+        id: 'no-placeholder',
+        name: '无占位符模板',
+        description: 'test',
+        isBuiltin: false,
+        systemPrompt: 'sys',
+        userPromptTemplate: '请使用 {{targetLanguage}} 生成摘要：',
+      },
+      sourceLang: 'zh-CN',
+      targetLang: 'zh-CN',
+      segments: segmentsWithSystem,
+      preferMultimodalAudio: false,
+    });
+    expect(promptsSeen[0]).toContain('请重点确认生产环境发布检查清单。');
+    expect(promptsSeen[0]).not.toContain('实时识别队列繁忙被跳过');
+    expect(summaryRes.markdown).toContain('单次输出长度上限');
+
+    // N10: unrelated HTTP 400 (context_length_exceeded) must NOT silently invoke external search
+    let externalCalled = false;
+    await expect(
+      summarizeSessionWithAi({
+        opts: {
+          providerId: 'deepseek',
+          config: {
+            enabled: true,
+            apiKey: 'ds-key',
+            endpoint: 'https://api.deepseek.com/v1/chat/completions',
+            model: 'deepseek-flash',
+            customFormat: 'openai',
+          },
+          bridge: makeBridge((url) => {
+            if (url.includes('tavily.com')) {
+              externalCalled = true;
+            }
+            return {
+              ok: false,
+              status: 400,
+              bodyText: '{"error":{"code":"context_length_exceeded","message":"maximum context length"}}',
+            };
+          }),
+        },
+        template: BUILTIN_TEMPLATES[0],
+        sourceLang: 'zh-CN',
+        targetLang: 'zh-CN',
+        segments: segmentsWithSystem,
+        preferMultimodalAudio: false,
+        webSearch: {
+          enabled: true,
+          settings: {
+            mode: 'auto',
+            externalProvider: 'tavily',
+            apiKey: 'tvly-key',
+            endpoint: '',
+            maxResults: 5,
+          },
+        },
+      }),
+    ).rejects.toThrow(/context_length_exceeded/);
+    expect(externalCalled).toBe(false);
+
+    // N15: Markdown & DOCX export exclude speakerId === 'system' from dialogue turns
+    const sessionForExport = {
+      id: 'rec-sys-filter',
+      title: '系统过滤测试',
+      createdAt: Date.now(),
+      durationMs: 3000,
+      sourceLanguage: 'zh-CN' as const,
+      targetLanguage: 'en-US' as const,
+      sampleRate: 48000,
+      channels: 2,
+      hasSystemAudio: false,
+      hasMicAudio: true,
+      segments: segmentsWithSystem,
+      speakerNames: { me: '我方', remote: '对方' },
+    };
+    const md = buildMarkdownTranscript(sessionForExport);
+    expect(md).toContain('请重点确认生产环境发布检查清单。');
+    expect(md).not.toContain('系统提示');
+    const docx = await buildDocxTranscript(sessionForExport);
+    expect(docx.byteLength).toBeGreaterThan(500);
+  });
+
+  it('keeps stereo channels discrete for retranscription, backs up segments, clears pendingTranslation, and serves static AudioWorklet', () => {
+    // N2: decodeWavTo16kStereo preserves discrete L/R channels
+    const left48k = new Float32Array(4800).fill(0.35);
+    const right48k = new Float32Array(4800).fill(-0.2);
+    const wavBytes = encodeStereoWav(left48k, right48k, 48000);
+    const decoded = decodeWavTo16kStereo(wavBytes);
+    expect(decoded).not.toBeNull();
+    expect(decoded!.hasStereo).toBe(true);
+    expect(decoded!.micSamples[100]).toBeCloseTo(0.35, 2);
+    expect(decoded!.sysSamples[100]).toBeCloseTo(-0.2, 2);
+
+    // N7: DualChannelVadSegmenter headphone mode preserves quiet mic during loud sys
+    const vadHeadphones = new DualChannelVadSegmenter({
+      captureSystem: true,
+      echoGateEnabled: false,
+    });
+    const sysLoud = makeTone(25, 0.25);
+    const micQuiet = makeTone(25, 0.04);
+    const silence = new Float32Array(22 * VAD_FRAME_SAMPLES);
+    vadHeadphones.push(micQuiet, sysLoud, 750);
+    const emitted = vadHeadphones.push(silence, silence, 1410);
+    expect(emitted.map((c) => c.channel).sort()).toEqual(['mic', 'sys']);
+
+    // N2 + N14: store backup/restore and clearSegmentPendingTranslation
+    const store = useAppStore.getState();
+    store.upsertSession({
+      id: 'rec-backup-test',
+      title: '备份测试',
+      createdAt: Date.now(),
+      durationMs: 2000,
+      sourceLanguage: 'zh-CN',
+      targetLanguage: 'en-US',
+      sampleRate: 48000,
+      channels: 2,
+      hasSystemAudio: true,
+      hasMicAudio: true,
+      segments: [
+        {
+          id: 'orig-1',
+          speakerId: 'me',
+          speakerLabel: '我方',
+          speakerRole: 'me',
+          startMs: 0,
+          endMs: 1000,
+          text: '手工修正过的原始句子',
+          pendingTranslation: true,
+        },
+      ],
+      speakerNames: { me: '我方', remote: '对方' },
+    });
+    store.clearSegmentPendingTranslation('rec-backup-test', 'orig-1');
+    expect(
+      useAppStore.getState().sessions.find((s) => s.id === 'rec-backup-test')?.segments[0]
+        .pendingTranslation,
+    ).toBe(false);
+
+    store.replaceSessionSegments(
+      'rec-backup-test',
+      [
+        {
+          id: 'new-1',
+          speakerId: 'me',
+          speakerLabel: '我方',
+          speakerRole: 'me',
+          startMs: 0,
+          endMs: 1000,
+          text: '重转写新文本',
+        },
+      ],
+      true,
+    );
+    expect(
+      useAppStore.getState().sessions.find((s) => s.id === 'rec-backup-test')?.segments[0].text,
+    ).toBe('重转写新文本');
+    expect(store.restorePreviousSegments('rec-backup-test')).toBe(true);
+    expect(
+      useAppStore.getState().sessions.find((s) => s.id === 'rec-backup-test')?.segments[0].text,
+    ).toBe('手工修正过的原始句子');
+
+    // N3: static worklet exists under public/worklets/ for script-src 'self'
+    const workletSrc = readFileSync(
+      join(process.cwd(), 'public', 'worklets', 'audio-capture-processor.js'),
+      'utf8',
+    );
+    expect(workletSrc).toContain('voice-kitchen-capture-processor');
+  });
+
+  it('enforces hardcoded 2h recording cap with approaching warning and single auto-stop', async () => {
+    expect(MAX_RECORDING_DURATION_MS).toBe(7_200_000);
+    expect(RECORDING_LIMIT_WARNING_MS).toBe(6_900_000);
+
+    // Pure decision checks
+    expect(
+      evaluateRecordingLimit(RECORDING_LIMIT_WARNING_MS - 1, {
+        warningShown: false,
+        autoStopTriggered: false,
+      }),
+    ).toBe('none');
+    expect(
+      evaluateRecordingLimit(RECORDING_LIMIT_WARNING_MS, {
+        warningShown: false,
+        autoStopTriggered: false,
+      }),
+    ).toBe('warn');
+    expect(
+      evaluateRecordingLimit(RECORDING_LIMIT_WARNING_MS + 1000, {
+        warningShown: true,
+        autoStopTriggered: false,
+      }),
+    ).toBe('none');
+    expect(
+      evaluateRecordingLimit(MAX_RECORDING_DURATION_MS, {
+        warningShown: false,
+        autoStopTriggered: false,
+      }),
+    ).toBe('stop');
+    expect(
+      evaluateRecordingLimit(MAX_RECORDING_DURATION_MS + 5000, {
+        warningShown: true,
+        autoStopTriggered: true,
+      }),
+    ).toBe('none');
+
+    let capturedOnLevels: ((mic: number, sys: number, durationMs: number) => void) | null = null;
+    const stopCaptureMock = vi.fn(async () => ({
+      durationMs: MAX_RECORDING_DURATION_MS,
+      wavSizeBytes: 123456,
+    }));
+    const saveSessionDataMock = vi.fn(async () => undefined);
+
+    const mockBridge = {
+      isDesktop: false,
+      platformName: 'web' as const,
+      startCapture: vi.fn(async (opts) => {
+        capturedOnLevels = opts.onLevels;
+      }),
+      stopCapture: stopCaptureMock,
+      saveSessionData: saveSessionDataMock,
+      setOverlayVisible: vi.fn(async () => {}),
+    } as unknown as PlatformBridge;
+
+    useRuntimeStore.getState().resetRuntime();
+    useRuntimeStore.getState().setPipelineStatus(null, null);
+    vi.spyOn(platformIndex, 'getPlatformBridge').mockReturnValue(mockBridge);
+
+    try {
+      await startRecordingSession();
+      expect(useRuntimeStore.getState().recordingStatus).toBe('recording');
+      expect(capturedOnLevels).toBeTypeOf('function');
+
+      // 1h55m -> approaching warning once
+      capturedOnLevels!(0.1, 0.1, RECORDING_LIMIT_WARNING_MS);
+      expect(useRuntimeStore.getState().pipelineMessage).toBe(RECORDING_LIMIT_APPROACHING_MSG);
+      expect(stopCaptureMock).not.toHaveBeenCalled();
+
+      // 2h00m -> auto-stop once even if duplicate level events arrive
+      capturedOnLevels!(0.1, 0.1, MAX_RECORDING_DURATION_MS);
+      capturedOnLevels!(0.1, 0.1, MAX_RECORDING_DURATION_MS + 1000);
+      expect(useRuntimeStore.getState().recordingDurationMs).toBe(MAX_RECORDING_DURATION_MS);
+
+      await vi.waitFor(() => {
+        expect(useRuntimeStore.getState().recordingStatus).toBe('idle');
+        expect(useRuntimeStore.getState().pipelineError).toBe(RECORDING_LIMIT_REACHED_MSG);
+      });
+
+      expect(stopCaptureMock).toHaveBeenCalledTimes(1);
+      // Calling stopRecordingSession again after auto-stop should be a no-op
+      await stopRecordingSession({ reason: 'limit-reached' });
+      expect(stopCaptureMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+      useRuntimeStore.getState().resetRuntime();
+      useRuntimeStore.getState().setPipelineStatus(null, null);
+    }
   });
 });

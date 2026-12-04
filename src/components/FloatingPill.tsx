@@ -13,6 +13,8 @@ import { useAppStore } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
 import { formatTimestamp } from '../services/export/text-export';
 import {
+  MAX_RECORDING_DURATION_MS,
+  RECORDING_LIMIT_WARNING_MS,
   pauseRecordingSession,
   resumeRecordingSession,
   stopRecordingSession,
@@ -53,15 +55,24 @@ export function FloatingPill({
 }: FloatingPillProps) {
   const [expanded, setExpanded] = useState(defaultExpanded || isPipWindow);
   const [syncedState, setSyncedState] = useState<OverlaySyncedState | null>(null);
-  const sessions = useAppStore((s) => s.sessions);
-  const activeSessionId = useAppStore((s) => s.activeSessionId);
-  const settings = useAppStore((s) => s.settings);
+  const liveSttEnabledSetting = useAppStore((s) => s.settings.liveSttEnabled);
+  const liveTranslateEnabledSetting = useAppStore((s) => s.settings.liveTranslateEnabled);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const localRecentKey = useAppStore((s) => {
+    const active = s.sessions.find((item) => item.id === s.activeSessionId);
+    return (active?.segments.slice(-5) ?? [])
+      .map((seg) => `${seg.id}:${seg.text}:${seg.translation ?? ''}`)
+      .join('|');
+  });
+  const localRecentSegments =
+    useAppStore
+      .getState()
+      .sessions.find((s) => s.id === useAppStore.getState().activeSessionId)
+      ?.segments.slice(-5) ?? [];
+  void localRecentKey;
 
   const localStatus = useRuntimeStore((s) => s.recordingStatus);
-  const localDurationMs = useRuntimeStore((s) => s.recordingDurationMs);
-  const localMicLevel = useRuntimeStore((s) => s.micLevel);
-  const localSysLevel = useRuntimeStore((s) => s.sysLevel);
+  const localDurationMs = useRuntimeStore((s) => Math.floor(s.recordingDurationMs / 500) * 500);
   const localPipelineError = useRuntimeStore((s) => s.pipelineError);
   const isRemoteOverlay = isStandaloneWindow && isTauriEnvironment();
 
@@ -79,28 +90,30 @@ export function FloatingPill({
     return () => unlisten?.();
   }, [isRemoteOverlay]);
 
-  const activeSession = sessions.find((s) => s.id === activeSessionId);
   const recordingStatus = isRemoteOverlay
     ? (syncedState?.recordingStatus ?? localStatus)
     : localStatus;
   const recordingDurationMs = isRemoteOverlay
     ? (syncedState?.recordingDurationMs ?? localDurationMs)
     : localDurationMs;
-  const micLevel = isRemoteOverlay ? (syncedState?.micLevel ?? localMicLevel) : localMicLevel;
-  const sysLevel = isRemoteOverlay ? (syncedState?.sysLevel ?? localSysLevel) : localSysLevel;
+  const micLevel = isRemoteOverlay ? (syncedState?.micLevel ?? 0) : 0;
+  const sysLevel = isRemoteOverlay ? (syncedState?.sysLevel ?? 0) : 0;
   const liveSttEnabled = isRemoteOverlay
-    ? (syncedState?.liveSttEnabled ?? settings.liveSttEnabled)
-    : settings.liveSttEnabled;
+    ? (syncedState?.liveSttEnabled ?? liveSttEnabledSetting)
+    : liveSttEnabledSetting;
   const liveTranslateEnabled = isRemoteOverlay
-    ? (syncedState?.liveTranslateEnabled ?? settings.liveTranslateEnabled)
-    : settings.liveTranslateEnabled;
+    ? (syncedState?.liveTranslateEnabled ?? liveTranslateEnabledSetting)
+    : liveTranslateEnabledSetting;
   const displayPipelineError = isRemoteOverlay
     ? (syncedState?.pipelineError ?? null)
     : localPipelineError;
 
   const recentSegments = isRemoteOverlay
     ? (syncedState?.recentSegments ?? [])
-    : (activeSession?.segments.slice(-5) ?? []);
+    : localRecentSegments;
+  const nearLimit =
+    recordingStatus !== 'idle' && recordingDurationMs >= RECORDING_LIMIT_WARNING_MS;
+  const remainingMs = Math.max(0, MAX_RECORDING_DURATION_MS - recordingDurationMs);
 
   const dispatchAction = async (
     action: 'pause' | 'resume' | 'stop' | 'toggle-stt' | 'toggle-translate',
@@ -121,10 +134,10 @@ export function FloatingPill({
         await stopRecordingSession();
         break;
       case 'toggle-stt':
-        updateSettings({ liveSttEnabled: !settings.liveSttEnabled });
+        updateSettings({ liveSttEnabled: !liveSttEnabledSetting });
         break;
       case 'toggle-translate':
-        updateSettings({ liveTranslateEnabled: !settings.liveTranslateEnabled });
+        updateSettings({ liveTranslateEnabled: !liveTranslateEnabledSetting });
         break;
     }
   };
@@ -169,12 +182,21 @@ export function FloatingPill({
                     : 'var(--vk-text-tertiary)',
             }}
           />
-          <span className="font-mono text-xs font-semibold tabular-nums">
+          <span
+            className="font-mono text-xs font-semibold tabular-nums"
+            style={nearLimit ? { color: 'var(--vk-orange)' } : undefined}
+            title={
+              nearLimit
+                ? `即将达到 2 小时上限，剩余 ${formatTimestamp(remainingMs)}`
+                : '单次录音最长 2 小时'
+            }
+          >
             {formatTimestamp(recordingDurationMs)}
           </span>
           <WaveformVisualizer
             micLevel={micLevel}
             sysLevel={sysLevel}
+            subscribeRuntime={!isRemoteOverlay}
             active={recordingStatus === 'recording'}
             compact
           />
@@ -264,6 +286,15 @@ export function FloatingPill({
                 实时 AI 翻译
               </button>
             </div>
+
+            {nearLimit && (
+              <div
+                className="mb-2 px-2.5 py-1.5 rounded-lg text-[11px]"
+                style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
+              >
+                即将达到 2 小时上限（剩余 {formatTimestamp(remainingMs)}），届时将自动停止保存
+              </div>
+            )}
 
             {displayPipelineError && (
               <div

@@ -231,7 +231,7 @@ async function transcribeWithIflytekWs(params: {
     }, 15000);
 
     ws.onopen = () => {
-      const xfyunLang = languageCode === 'zh-CN' ? 'zh_cn' : 'en_us';
+      const xfyunLang = languageCode === 'zh-CN' ? 'zh_cn' : langCode;
       let index = 0;
       const sendNext = () => {
         if (ws.readyState !== WebSocket.OPEN) {

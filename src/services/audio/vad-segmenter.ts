@@ -232,13 +232,14 @@ class ChannelVadState {
 }
 
 export class DualChannelVadSegmenter {
-  private readonly captureSystem: boolean;
+  private readonly echoGateEnabled: boolean;
   private readonly mic = new ChannelVadState('mic');
   private readonly sys = new ChannelVadState('sys');
   private readonly sysRecentRms: number[] = [];
 
-  constructor(options?: { captureSystem?: boolean }) {
-    this.captureSystem = options?.captureSystem ?? true;
+  constructor(options?: { captureSystem?: boolean; echoGateEnabled?: boolean }) {
+    const capSys = options?.captureSystem ?? true;
+    this.echoGateEnabled = options?.echoGateEnabled ?? capSys;
   }
 
   push(mic16k: Float32Array, sys16k: Float32Array, currentTimeMs: number): VadEmittedChunk[] {
@@ -248,6 +249,7 @@ export class DualChannelVadSegmenter {
 
     const steps = Math.max(sysFrames.length, micFrames.length);
     for (let i = 0; i < steps; i++) {
+      const frameTimeMs = Math.max(0, currentTimeMs - (steps - 1 - i) * VAD_FRAME_MS);
       if (i < sysFrames.length) {
         const sf = sysFrames[i];
         const { rms } = analyzeFrame(sf);
@@ -255,16 +257,16 @@ export class DualChannelVadSegmenter {
         if (this.sysRecentRms.length > 5) {
           this.sysRecentRms.shift();
         }
-        const sysOut = this.sys.stepFrame(sf, currentTimeMs, 0);
+        const sysOut = this.sys.stepFrame(sf, frameTimeMs, 0);
         if (sysOut) emitted.push(sysOut);
       }
 
       if (i < micFrames.length) {
         const mf = micFrames[i];
-        const sysPeak = this.captureSystem
+        const sysPeak = this.echoGateEnabled
           ? this.sysRecentRms.reduce((max, v) => (v > max ? v : max), 0)
           : 0;
-        const micOut = this.mic.stepFrame(mf, currentTimeMs, sysPeak);
+        const micOut = this.mic.stepFrame(mf, frameTimeMs, sysPeak);
         if (micOut) emitted.push(micOut);
       }
     }

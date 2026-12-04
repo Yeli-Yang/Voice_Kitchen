@@ -16,6 +16,8 @@ interface RuntimeState {
   pipelineMessage: string | null;
   pipelineError: string | null;
   setPipelineStatus: (message: string | null, error?: string | null) => void;
+  retranscribingSessionId: string | null;
+  setRetranscribingSessionId: (sessionId: string | null) => void;
   summarizingSessionId: string | null;
   summarizingTemplateId: string | null;
   summarizingTargetLanguage: SupportedLanguageCode | null;
@@ -51,6 +53,8 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
       pipelineMessage,
       pipelineError: pipelineError === undefined ? state.pipelineError : pipelineError,
     })),
+  retranscribingSessionId: null,
+  setRetranscribingSessionId: (retranscribingSessionId) => set({ retranscribingSessionId }),
   summarizingSessionId: null,
   summarizingTemplateId: null,
   summarizingTargetLanguage: null,

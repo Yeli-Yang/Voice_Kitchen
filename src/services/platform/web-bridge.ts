@@ -7,6 +7,7 @@ import {
 import {
   buildStereoWavHeader,
   computeRms,
+  decodeWavTo16kStereo,
   downsampleWavTo16kMono,
   mergeChannelsToMono,
   resampleLinear,
@@ -14,14 +15,17 @@ import {
 } from '../audio/wav-encoder';
 import { sanitizeFilename } from '../export/text-export';
 import {
+  clearWavChunksFromBrowserDb,
   createPlaceholderWav,
   deleteSessionMetaFromBrowserDb,
   deleteWavFromBrowserDb,
+  listOrphanWavChunkSessionIds,
   loadAllSessionsFromBrowserDb,
-  loadAndClearWavChunksFromBrowserDb,
   loadWavBlobFromBrowserDb,
+  loadWavChunksFromBrowserDb,
   loadWavFromBrowserDb,
   putWavChunkToBrowserDb,
+  recoverOrphanWavSessionFromBrowserDb,
   saveSessionMetaToBrowserDb,
   saveWavBlobToBrowserDb,
   triggerBrowserDownload,
@@ -29,21 +33,6 @@ import {
   type PlatformBridge,
   type PlatformHttpResponse,
 } from './platform-bridge';
-
-const WORKLET_CODE = `
-class VoiceKitchenCaptureProcessor extends AudioWorkletProcessor {
-  process(inputs) {
-    const input = inputs[0];
-    if (input && input.length > 0) {
-      const ch0 = input[0] ? new Float32Array(input[0]) : new Float32Array(128);
-      const ch1 = input[1] ? new Float32Array(input[1]) : new Float32Array(ch0.length);
-      this.port.postMessage({ ch0, ch1 }, [ch0.buffer, ch1.buffer]);
-    }
-    return true;
-  }
-}
-registerProcessor('voice-kitchen-capture-processor', VoiceKitchenCaptureProcessor);
-`;
 
 const CHUNK_FLUSH_THRESHOLD_BYTES = 1_536_000; // ~8s of 48kHz stereo Int16
 
@@ -76,7 +65,6 @@ function createWebCaptureController() {
   let sysStream: MediaStream | null = null;
   let processor: ScriptProcessorNode | null = null;
   let workletNode: AudioWorkletNode | null = null;
-  let workletBlobUrl: string | null = null;
 
   let activeSessionId = '';
   let pcmStagingParts: Uint8Array[] = [];
@@ -84,6 +72,8 @@ function createWebCaptureController() {
   let totalPcmBytes = 0;
   let idbSeq = 0;
   let flushChain: Promise<void> = Promise.resolve();
+  let storageWriteFailed = false;
+  let storageWarned = false;
   let memoryFallbackChunks: Uint8Array[] = [];
 
   let startTime = 0;
@@ -98,6 +88,7 @@ function createWebCaptureController() {
   let lastLevelEmitAt = 0;
   let capturedSampleRate = 48000;
   let savedOnChunk: ((chunk: PlatformAudioChunkEvent) => void) | null = null;
+  let savedOnError: ((message: string) => void) | null = null;
 
   const getActiveDurationMs = () => {
     if (!startTime) return 0;
@@ -114,8 +105,18 @@ function createWebCaptureController() {
     pcmStagingBytes = 0;
     const seq = idbSeq++;
     const sid = activeSessionId;
-    if (typeof indexedDB !== 'undefined') {
-      flushChain = flushChain.then(() => putWavChunkToBrowserDb(sid, seq, merged));
+    if (typeof indexedDB !== 'undefined' && !storageWriteFailed) {
+      flushChain = flushChain.then(() =>
+        putWavChunkToBrowserDb(sid, seq, merged).catch((err) => {
+          storageWriteFailed = true;
+          memoryFallbackChunks.push(merged);
+          if (!storageWarned) {
+            storageWarned = true;
+            const detail = err instanceof Error ? err.message : String(err);
+            savedOnError?.(`浏览器本地存储写入失败（可能是磁盘空间不足）：${detail}。请尽快停止并导出音频！`);
+          }
+        }),
+      );
     } else {
       memoryFallbackChunks.push(merged);
     }
@@ -190,16 +191,21 @@ function createWebCaptureController() {
       sessionId: string;
       captureMic: boolean;
       captureSystem: boolean;
+      echoGateEnabled?: boolean;
       onChunk: (chunk: PlatformAudioChunkEvent) => void;
       onLevels: (micLevel: number, sysLevel: number, durationMs: number) => void;
+      onError?: (message: string) => void;
     }) {
       activeSessionId = options.sessionId;
       savedOnChunk = options.onChunk;
+      savedOnError = options.onError ?? null;
       pcmStagingParts = [];
       pcmStagingBytes = 0;
       totalPcmBytes = 0;
       idbSeq = 0;
       flushChain = Promise.resolve();
+      storageWriteFailed = false;
+      storageWarned = false;
       memoryFallbackChunks = [];
       pendingMic = [];
       pendingSys = [];
@@ -210,6 +216,24 @@ function createWebCaptureController() {
       pauseStartedAt = 0;
       startTime = Date.now();
       lastLevelEmitAt = 0;
+
+      // 申请持久化存储并预检浏览器可用配额
+      if (typeof navigator !== 'undefined' && navigator.storage) {
+        void navigator.storage.persist?.().catch(() => {});
+        try {
+          const est = await navigator.storage.estimate?.();
+          if (est && typeof est.quota === 'number' && typeof est.usage === 'number') {
+            const avail = est.quota - est.usage;
+            if (avail < 50 * 1024 * 1024) {
+              savedOnError?.(
+                `浏览器剩余存储空间仅约 ${(avail / (1024 * 1024)).toFixed(0)}MB，长录音可能写入失败`,
+              );
+            }
+          }
+        } catch {
+          // ignore storage estimate error
+        }
+      }
 
       audioCtx = new AudioContext({ sampleRate: 48000 });
       capturedSampleRate = audioCtx.sampleRate || 48000;
@@ -245,7 +269,10 @@ function createWebCaptureController() {
           }
         }
 
-        vadSegmenter = new DualChannelVadSegmenter({ captureSystem: hasSystemTrack });
+        vadSegmenter = new DualChannelVadSegmenter({
+          captureSystem: hasSystemTrack,
+          echoGateEnabled: options.echoGateEnabled ?? hasSystemTrack,
+        });
 
         const silentGain = audioCtx.createGain();
         silentGain.gain.value = 0;
@@ -279,8 +306,8 @@ function createWebCaptureController() {
         let workletMounted = false;
         if (typeof AudioWorkletNode !== 'undefined' && typeof audioCtx.audioWorklet?.addModule === 'function') {
           try {
-            workletBlobUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: 'application/javascript' }));
-            await audioCtx.audioWorklet.addModule(workletBlobUrl);
+            const workletUrl = new URL('/worklets/audio-capture-processor.js', window.location.href).href;
+            await audioCtx.audioWorklet.addModule(workletUrl);
             workletNode = new AudioWorkletNode(audioCtx, 'voice-kitchen-capture-processor', {
               numberOfInputs: 1,
               numberOfOutputs: 1,
@@ -318,10 +345,6 @@ function createWebCaptureController() {
           workletNode.port.onmessage = null;
           workletNode.disconnect();
           workletNode = null;
-        }
-        if (workletBlobUrl) {
-          URL.revokeObjectURL(workletBlobUrl);
-          workletBlobUrl = null;
         }
         processor?.disconnect();
         processor = null;
@@ -361,10 +384,6 @@ function createWebCaptureController() {
         workletNode.disconnect();
         workletNode = null;
       }
-      if (workletBlobUrl) {
-        URL.revokeObjectURL(workletBlobUrl);
-        workletBlobUrl = null;
-      }
       processor?.disconnect();
       processor = null;
       micStream?.getTracks().forEach((t) => t.stop());
@@ -378,24 +397,28 @@ function createWebCaptureController() {
       await flushChain;
 
       let wavBlob: Blob;
+      const usedIdb = typeof indexedDB !== 'undefined';
       if (totalPcmBytes > 0) {
         const header = buildStereoWavHeader(totalPcmBytes, capturedSampleRate);
-        const storedChunks =
-          typeof indexedDB !== 'undefined'
-            ? await loadAndClearWavChunksFromBrowserDb(activeSessionId)
-            : memoryFallbackChunks;
+        const storedChunks = usedIdb ? await loadWavChunksFromBrowserDb(activeSessionId) : [];
+        const tailParts = memoryFallbackChunks.map(
+          (chunk): BlobPart => (chunk.buffer as ArrayBuffer),
+        );
         const blobParts: BlobPart[] = [
           header.buffer as ArrayBuffer,
-          ...storedChunks.map((chunk): BlobPart =>
-            chunk instanceof Blob ? chunk : (chunk.buffer as ArrayBuffer),
-          ),
+          ...storedChunks,
+          ...tailParts,
         ];
         wavBlob = new Blob(blobParts, { type: 'audio/wav' });
       } else {
         const empty = createPlaceholderWav();
         wavBlob = new Blob([empty.buffer as ArrayBuffer], { type: 'audio/wav' });
       }
+      // 先确保完整 WAV 写入成功，再清理分段表，避免保存失败时丢失原始分块
       await saveWavBlobToBrowserDb(activeSessionId, wavBlob);
+      if (usedIdb) {
+        await clearWavChunksFromBrowserDb(activeSessionId);
+      }
       memoryFallbackChunks = [];
 
       return { wavSizeBytes: wavBlob.size, durationMs };
@@ -474,6 +497,11 @@ export function createWebBridge(): PlatformBridge {
       const wav = await loadWavFromBrowserDb(sessionId);
       if (!wav) return null;
       return downsampleWavTo16kMono(wav);
+    },
+    async readSessionWav16kStereo(sessionId) {
+      const wav = await loadWavFromBrowserDb(sessionId);
+      if (!wav) return null;
+      return decodeWavTo16kStereo(wav);
     },
     async deleteSessionData(sessionId) {
       await deleteWavFromBrowserDb(sessionId);
@@ -559,6 +587,28 @@ export function createWebBridge(): PlatformBridge {
     },
     async getDataDirectory() {
       return 'Browser IndexedDB (Web 沙箱分块存储)';
+    },
+    async getMcpInstallPaths() {
+      return {
+        dataDir: 'Browser IndexedDB (Web 端无需配置本地 MCP)',
+        defaultMcpEntry: 'mcp-server/dist/index.js',
+      };
+    },
+    async openExternalUrl(url) {
+      if (typeof window !== 'undefined') {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    },
+    async recoverOrphanRecordings() {
+      const ids = await listOrphanWavChunkSessionIds();
+      const recovered: Array<{ sessionId: string; wavSizeBytes: number; durationMs: number }> = [];
+      for (const sid of ids) {
+        const res = await recoverOrphanWavSessionFromBrowserDb(sid);
+        if (res) {
+          recovered.push({ sessionId: sid, ...res });
+        }
+      }
+      return recovered;
     },
   };
 }

@@ -143,7 +143,7 @@ Subsystems (independent, graceful degradation):
 - STT: 17 providers, default azure-china (F0 5h/mo free tier). Free-marked providers: azure-china, azure-global, local-whisper (bundled static whisper-cli + quantized model), faster-whisper, groq, iflytek, doubao, tencent, qwen-audio, qwen3-asr, local-command. Paid/custom: openai, xai, elevenlabs, mistral, deepinfra, custom-api.
 - AI: 12 providers, custom OpenAI and Claude formats supported. Audio multimodal direct-pass (16kHz mono <=18MB) supported on openai (gpt-4o-audio-*), gemini, qwen-omni, mistral (voxtral-*). Also supports ollama and claude-code-mcp.
 
-Languages (5): zh-CN, en-US, en-GB, en-IN, it-IT.
+Languages (4): zh-CN, en-US, it-IT, ja-JP.
 
 Builtin Templates (2):
 - general-meeting: 7 sections (core conclusion <=140 chars, basic info, consensus, details, SMART todos, deferred items, other).

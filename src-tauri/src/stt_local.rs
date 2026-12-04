@@ -2,6 +2,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use std::fs;
 use std::path::PathBuf;
+use std::io::Read;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -104,25 +105,57 @@ fn run_command_with_timeout(cmd: &mut Command, timeout: Duration, label: &str) -
         .spawn()
         .map_err(|e| format!("启动 {label} 失败: {e}"))?;
 
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    // 并发排空 stdout / stderr 管道，彻底避免超过 OS 管道缓冲（Windows ~4KB / Unix ~64KB）时子进程阻塞死锁
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
     let started = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                return child
-                    .wait_with_output()
-                    .map_err(|e| format!("读取 {label} 输出失败: {e}"));
-            }
+            Ok(Some(st)) => break st,
             Ok(None) => {
                 if started.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
                     return Err(format!("{label} 执行超时（>{} 秒），已安全中止", timeout.as_secs()));
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(30));
             }
-            Err(e) => return Err(format!("轮询 {label} 状态失败: {e}")),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!("轮询 {label} 状态失败: {e}"));
+            }
         }
-    }
+    };
+
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 fn find_whisper_cli(app: &AppHandle) -> Option<PathBuf> {
@@ -273,6 +306,7 @@ pub async fn run_local_stt(
             wav_str,
             "-l".to_string(),
             language,
+            "-np".to_string(),
             "--no-timestamps".to_string(),
         ];
         if !prompt_hint.trim().is_empty() {
@@ -295,4 +329,39 @@ pub async fn run_local_stt(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_command_with_timeout_does_not_deadlock_on_large_stderr() {
+        #[cfg(target_os = "windows")]
+        let mut cmd = {
+            let mut c = Command::new("powershell");
+            c.args([
+                "-NoProfile",
+                "-Command",
+                "[Console]::Error.Write('e' * 131072); [Console]::Out.Write('ok-done')",
+            ]);
+            c
+        };
+
+        #[cfg(not(target_os = "windows"))]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args([
+                "-c",
+                "head -c 131072 /dev/zero | tr '\\0' 'e' >&2; printf 'ok-done'",
+            ]);
+            c
+        };
+
+        let output = run_command_with_timeout(&mut cmd, Duration::from_secs(10), "large-stderr-test")
+            .expect("should finish without pipe deadlock");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "ok-done");
+        assert!(output.stderr.len() >= 131072);
+    }
 }

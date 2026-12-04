@@ -40,6 +40,7 @@ export function HistoryView() {
 
   const recordingSessionId = useRuntimeStore((s) => s.recordingSessionId);
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
+  const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
 
   const bridge = getPlatformBridge();
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
@@ -122,10 +123,19 @@ export function HistoryView() {
   };
 
   const handleRetranscribe = async (session: RecordingSession) => {
+    if (retranscribingSessionId) return;
+    if (
+      session.segments.length > 0 &&
+      !window.confirm(
+        `确定要重新转写「${session.title}」吗？当前逐字稿（含手工修改与译文）将被覆盖（系统会自动保留一份上一版本供撤销）。`,
+      )
+    ) {
+      return;
+    }
     setRetranscribingId(session.id);
     try {
       const count = await retranscribeSession(session.id);
-      setNotice(`“${session.title}” 重新转写完成，共生成 ${count} 条字幕`);
+      setNotice(`“${session.title}” 双轨重新转写完成，共生成 ${count} 条字幕`);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : '重新转写失败');
     } finally {
@@ -313,7 +323,12 @@ export function HistoryView() {
                   </button>
                   <button
                     type="button"
-                    disabled={isRecordingThis || !caps.sttReady || retranscribingId === session.id}
+                    disabled={
+                      isRecordingThis ||
+                      !caps.sttReady ||
+                      Boolean(retranscribingSessionId) ||
+                      retranscribingId === session.id
+                    }
                     onClick={() => void handleRetranscribe(session)}
                     className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
                     style={{ borderColor: 'var(--vk-border)' }}

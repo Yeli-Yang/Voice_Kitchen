@@ -42,10 +42,13 @@ export function buildMarkdownTranscript(session: RecordingSession): string {
     '',
   ];
 
-  if (session.segments.length === 0) {
+  const exportSegments = session.segments.filter((seg) => seg.speakerId !== 'system');
+  const skippedSystemCount = session.segments.length - exportSegments.length;
+
+  if (exportSegments.length === 0) {
     lines.push('_（本次录音未产生 STT 转写文本）_');
   } else {
-    for (const seg of session.segments) {
+    for (const seg of exportSegments) {
       lines.push(`### [${formatTimestamp(seg.startMs)}] ${seg.speakerLabel}`);
       lines.push(seg.text);
       if (seg.translation) {
@@ -53,6 +56,11 @@ export function buildMarkdownTranscript(session: RecordingSession): string {
       }
       lines.push('');
     }
+  }
+  if (skippedSystemCount > 0) {
+    lines.push(
+      `> _注：实时转写队列繁忙时曾跳过 ${skippedSystemCount} 段音频（已在导出前自动过滤占位提示，可通过「重新转写」补全）。_`,
+    );
   }
 
   return lines.join('\n');
@@ -87,10 +95,11 @@ export async function buildDocxTranscript(session: RecordingSession): Promise<Ui
     }),
   ];
 
-  if (session.segments.length === 0) {
+  const exportSegments = session.segments.filter((seg) => seg.speakerId !== 'system');
+  if (exportSegments.length === 0) {
     children.push(new Paragraph({ text: '（本次录音未包含转写文本）' }));
   } else {
-    for (const seg of session.segments) {
+    for (const seg of exportSegments) {
       children.push(
         new Paragraph({
           children: [

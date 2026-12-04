@@ -19,16 +19,18 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 use vad::{downsample_48k_box_to_16k, DualChannelVad, VadChannel, VadEmittedChunk};
 
+pub const MAX_RECORDING_DURATION_MS: u64 = 2 * 60 * 60 * 1000;
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ChunkPayload {
-    session_id: String,
-    channel: String,
-    mic_i16_base64: String,
-    sys_i16_base64: String,
-    sample_rate: u32,
-    start_ms: u64,
-    end_ms: u64,
+pub struct ChunkPayload {
+    pub session_id: String,
+    pub channel: String,
+    pub mic_i16_base64: String,
+    pub sys_i16_base64: String,
+    pub sample_rate: u32,
+    pub start_ms: u64,
+    pub end_ms: u64,
 }
 
 #[derive(Clone, Serialize)]
@@ -45,6 +47,7 @@ pub struct StopCaptureResult {
     pub wav_path: String,
     pub wav_size_bytes: u64,
     pub duration_ms: u64,
+    pub trailing_chunks: Vec<ChunkPayload>,
 }
 
 pub struct ActiveSessionBuffer {
@@ -65,6 +68,7 @@ pub struct ActiveSessionBuffer {
     pub paused_accum_ms: u64,
     pub pause_started_at: Option<Instant>,
     pub last_chunk_ms: u64,
+    pub limit_reached: bool,
 }
 
 impl ActiveSessionBuffer {
@@ -181,11 +185,15 @@ impl AudioCaptureManager {
             emitted_chunks.extend(buf.vad.flush(duration_ms));
         }
 
-        if let Some(app_handle) = app {
-            for chunk in emitted_chunks {
-                emit_vad_chunk(app_handle, &buf.session_id, chunk);
-            }
-        }
+        // 将尾部片段直接随 invoke 响应返回给前端，避免在解除事件监听瞬间丢失末尾语音
+        let trailing_chunks: Vec<ChunkPayload> = if app.is_some() {
+            emitted_chunks
+                .into_iter()
+                .map(|chunk| vad_chunk_to_payload(&buf.session_id, chunk))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         buf.flush_audio_frames(true)?;
         if buf.frames_written == 0 {
@@ -203,6 +211,7 @@ impl AudioCaptureManager {
             wav_path: wav_path.to_string_lossy().to_string(),
             wav_size_bytes,
             duration_ms,
+            trailing_chunks,
         }))
     }
 }
@@ -248,6 +257,9 @@ pub fn push_captured_samples(
     }
     if let Ok(mut guard) = mgr.buffer.lock() {
         if let Some(buf) = guard.as_mut() {
+            if buf.limit_reached {
+                return;
+            }
             if is_mic {
                 buf.write_mic.extend_from_slice(resampled);
                 buf.pending_mic.extend_from_slice(resampled);
@@ -348,13 +360,13 @@ fn encode_16k_f32_to_i16_base64(samples_16k: &[f32]) -> String {
     STANDARD.encode(bytes)
 }
 
-fn emit_vad_chunk(app: &AppHandle, session_id: &str, chunk: VadEmittedChunk) {
+fn vad_chunk_to_payload(session_id: &str, chunk: VadEmittedChunk) -> ChunkPayload {
     let encoded = encode_16k_f32_to_i16_base64(&chunk.samples_16k);
     let (mic_i16_base64, sys_i16_base64) = match chunk.channel {
         VadChannel::Mic => (encoded, String::new()),
         VadChannel::Sys => (String::new(), encoded),
     };
-    let payload = ChunkPayload {
+    ChunkPayload {
         session_id: session_id.to_string(),
         channel: chunk.channel.as_str().to_string(),
         mic_i16_base64,
@@ -362,7 +374,11 @@ fn emit_vad_chunk(app: &AppHandle, session_id: &str, chunk: VadEmittedChunk) {
         sample_rate: 16000,
         start_ms: chunk.start_ms,
         end_ms: chunk.end_ms,
-    };
+    }
+}
+
+fn emit_vad_chunk(app: &AppHandle, session_id: &str, chunk: VadEmittedChunk) {
+    let payload = vad_chunk_to_payload(session_id, chunk);
     let _ = app.emit("vk-audio-chunk", payload);
 }
 
@@ -381,6 +397,7 @@ pub fn start_audio_capture(
     session_id: String,
     capture_mic: bool,
     capture_system: bool,
+    echo_gate_enabled: Option<bool>,
 ) -> Result<(), String> {
     let mgr = state.audio_manager.clone();
     if mgr.running.load(Ordering::SeqCst) {
@@ -417,11 +434,12 @@ pub fn start_audio_capture(
             last_sys_rms: 0.0,
             capture_mic,
             capture_system,
-            vad: DualChannelVad::new(capture_system),
+            vad: DualChannelVad::new(echo_gate_enabled.unwrap_or(capture_system)),
             started_at: Instant::now(),
             paused_accum_ms: 0,
             pause_started_at: None,
             last_chunk_ms: 0,
+            limit_reached: false,
         });
     }
 
@@ -463,6 +481,7 @@ pub fn start_audio_capture(
     std::thread::spawn(move || {
         let mut last_header_flush = Instant::now();
         let mut was_paused_loop = false;
+        let mut limit_emitted = false;
         while mgr_tick.running.load(Ordering::SeqCst)
             && mgr_tick.generation.load(Ordering::SeqCst) == my_gen
         {
@@ -475,7 +494,17 @@ pub fn start_audio_capture(
                     if let Ok(mut guard) = mgr_tick.buffer.lock() {
                         if let Some(buf) = guard.as_mut() {
                             let dur = buf.active_duration_ms(true);
-                            let chunks = buf.vad.flush(dur);
+                            let mic_take = (buf.pending_mic.len() / 3) * 3;
+                            let sys_take = (buf.pending_sys.len() / 3) * 3;
+                            let mut chunks = Vec::new();
+                            if mic_take > 0 || sys_take > 0 {
+                                let mic_48k: Vec<f32> = buf.pending_mic.drain(..mic_take).collect();
+                                let sys_48k: Vec<f32> = buf.pending_sys.drain(..sys_take).collect();
+                                let mic_16k = downsample_48k_box_to_16k(&mic_48k);
+                                let sys_16k = downsample_48k_box_to_16k(&sys_48k);
+                                chunks.extend(buf.vad.push(&mic_16k, &sys_16k, dur));
+                            }
+                            chunks.extend(buf.vad.flush(dur));
                             if !chunks.is_empty() {
                                 pause_flush = Some((buf.session_id.clone(), chunks));
                             }
@@ -494,6 +523,7 @@ pub fn start_audio_capture(
             let mut maybe_level: Option<LevelPayload> = None;
             let mut vad_chunks: Option<(String, Vec<VadEmittedChunk>)> = None;
             let mut flush_err: Option<String> = None;
+            let mut hit_limit_now = false;
 
             if let Ok(mut guard) = mgr_tick.buffer.lock() {
                 if let Some(buf) = guard.as_mut() {
@@ -507,6 +537,12 @@ pub fn start_audio_capture(
                     }
 
                     let duration_ms = buf.active_duration_ms(false);
+                    if duration_ms >= MAX_RECORDING_DURATION_MS {
+                        buf.limit_reached = true;
+                        if !limit_emitted {
+                            hit_limit_now = true;
+                        }
+                    }
                     if !buf.pending_mic.is_empty() {
                         let tail_mic = &buf.pending_mic[buf.pending_mic.len().saturating_sub(2400)..];
                         buf.last_mic_rms = (compute_rms(tail_mic) * 5.0).min(1.0);
@@ -523,7 +559,7 @@ pub fn start_audio_capture(
                     maybe_level = Some(LevelPayload {
                         mic_level: buf.last_mic_rms,
                         sys_level: buf.last_sys_rms,
-                        duration_ms,
+                        duration_ms: duration_ms.min(MAX_RECORDING_DURATION_MS),
                     });
 
                     let mic_take = (buf.pending_mic.len() / 3) * 3;
@@ -546,6 +582,10 @@ pub fn start_audio_capture(
             }
             if let Some(lvl) = maybe_level {
                 let _ = app.emit("vk-audio-levels", lvl);
+            }
+            if hit_limit_now {
+                limit_emitted = true;
+                let _ = app.emit("vk-audio-limit-reached", MAX_RECORDING_DURATION_MS);
             }
             if let Some((sid, chunks)) = vad_chunks {
                 for chunk in chunks {
@@ -598,4 +638,14 @@ pub async fn stop_audio_capture(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MAX_RECORDING_DURATION_MS;
+
+    #[test]
+    fn max_recording_duration_is_two_hours() {
+        assert_eq!(MAX_RECORDING_DURATION_MS, 7_200_000);
+    }
 }

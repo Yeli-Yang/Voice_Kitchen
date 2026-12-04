@@ -1,79 +1,137 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef } from 'react';
+import { useRuntimeStore } from '../store/runtime-store';
 
 interface WaveformVisualizerProps {
-  micLevel: number;
-  sysLevel: number;
+  micLevel?: number;
+  sysLevel?: number;
   active: boolean;
   compact?: boolean;
+  subscribeRuntime?: boolean;
 }
 
 /**
- * 真实双轨电平条形波形：完全基于真实 micLevel / sysLevel 历史轨迹缩放，不叠加虚假正弦波动；
- * 静音时保持静止底线，帮助用户直观判断麦克风/系统音是否实际收音。
+ * 基于 Canvas + requestAnimationFrame 的真实双轨电平条形波形：
+ * - 当 subscribeRuntime=true 时直接订阅 runtime-store，不经过 React state，彻底避免父组件高频重渲染。
+ * - 静音时保持静止底线，真实反映麦克风与系统音电平变化。
  */
 export function WaveformVisualizer({
-  micLevel,
-  sysLevel,
+  micLevel = 0,
+  sysLevel = 0,
   active,
   compact = false,
+  subscribeRuntime = false,
 }: WaveformVisualizerProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const micRef = useRef(micLevel);
+  const sysRef = useRef(sysLevel);
   const halfCount = compact ? 6 : 14;
-  const [micHistory, setMicHistory] = useState<number[]>(() => Array(halfCount).fill(0));
-  const [sysHistory, setSysHistory] = useState<number[]>(() => Array(halfCount).fill(0));
+  const barWidth = compact ? 3 : 4;
+  const barGap = compact ? 4 : 6;
+  const heightPx = compact ? 20 : 64;
+  const widthPx = halfCount * 2 * barWidth + (halfCount * 2 - 1) * barGap;
 
   useEffect(() => {
+    if (!subscribeRuntime) {
+      micRef.current = micLevel;
+      sysRef.current = sysLevel;
+    }
+  }, [micLevel, sysLevel, subscribeRuntime]);
+
+  useEffect(() => {
+    if (!subscribeRuntime) return;
+    micRef.current = useRuntimeStore.getState().micLevel;
+    sysRef.current = useRuntimeStore.getState().sysLevel;
+    return useRuntimeStore.subscribe((state) => {
+      micRef.current = state.micLevel;
+      sysRef.current = state.sysLevel;
+    });
+  }, [subscribeRuntime]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    canvas.width = widthPx * dpr;
+    canvas.height = heightPx * dpr;
+
+    const micHistory = new Float32Array(halfCount);
+    const sysHistory = new Float32Array(halfCount);
+    let lastSampleAt = 0;
+    let rafId = 0;
+
+    const resolveColors = () => {
+      const style = getComputedStyle(canvas);
+      return {
+        micColor: style.getPropertyValue('--vk-accent').trim() || '#0a84ff',
+        sysColor: style.getPropertyValue('--vk-indigo').trim() || '#5e5ce6',
+      };
+    };
+
+    const draw = () => {
+      const { micColor, sysColor } = resolveColors();
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, widthPx, heightPx);
+
+      const drawBar = (idx: number, lvl: number, color: string) => {
+        const scale = active ? Math.max(0.14, Math.min(1, lvl * 1.15)) : 0.14;
+        const barH = Math.max(3, heightPx * scale);
+        const x = idx * (barWidth + barGap);
+        const y = (heightPx - barH) / 2;
+        const r = barWidth / 2;
+        ctx.globalAlpha = active && lvl > 0.01 ? 0.92 : 0.32;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.roundRect(x, y, barWidth, barH, r);
+        ctx.fill();
+      };
+
+      for (let i = 0; i < halfCount; i++) {
+        drawBar(i, micHistory[i], micColor);
+      }
+      for (let i = 0; i < halfCount; i++) {
+        drawBar(halfCount + i, sysHistory[i], sysColor);
+      }
+      ctx.restore();
+    };
+
     if (!active) {
-      setMicHistory(Array(halfCount).fill(0));
-      setSysHistory(Array(halfCount).fill(0));
+      draw();
       return;
     }
-    setMicHistory((prev) => [...prev.slice(-(halfCount - 1)), micLevel]);
-    setSysHistory((prev) => [sysLevel, ...prev.slice(0, halfCount - 1)]);
-  }, [micLevel, sysLevel, active, halfCount]);
+
+    const tick = (now: number) => {
+      if (now - lastSampleAt >= 48) {
+        lastSampleAt = now;
+        for (let i = 0; i < halfCount - 1; i++) {
+          micHistory[i] = micHistory[i + 1];
+        }
+        micHistory[halfCount - 1] = micRef.current;
+
+        for (let i = halfCount - 1; i > 0; i--) {
+          sysHistory[i] = sysHistory[i - 1];
+        }
+        sysHistory[0] = sysRef.current;
+        draw();
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    draw();
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [active, halfCount, barWidth, barGap, heightPx, widthPx]);
 
   return (
-    <div
-      className={`flex items-center justify-center ${compact ? 'gap-1 h-5' : 'gap-1.5 h-16'}`}
+    <canvas
+      ref={canvasRef}
+      style={{ width: widthPx, height: heightPx }}
       aria-label="双轨音频真实电平波形"
-    >
-      {micHistory.map((lvl, i) => {
-        const scale = active ? Math.max(0.14, Math.min(1, lvl * 1.15)) : 0.14;
-        return (
-          <div
-            key={`mic-${i}`}
-            className="h-full flex items-center"
-            style={{ width: compact ? 3 : 4 }}
-          >
-            <div
-              className="w-full h-full rounded-full transition-transform duration-100 ease-out origin-center"
-              style={{
-                transform: `scaleY(${scale})`,
-                background: 'var(--vk-accent)',
-                opacity: active && lvl > 0.01 ? 0.92 : 0.32,
-              }}
-            />
-          </div>
-        );
-      })}
-      {sysHistory.map((lvl, i) => {
-        const scale = active ? Math.max(0.14, Math.min(1, lvl * 1.15)) : 0.14;
-        return (
-          <div
-            key={`sys-${i}`}
-            className="h-full flex items-center"
-            style={{ width: compact ? 3 : 4 }}
-          >
-            <div
-              className="w-full h-full rounded-full transition-transform duration-100 ease-out origin-center"
-              style={{
-                transform: `scaleY(${scale})`,
-                background: 'var(--vk-indigo)',
-                opacity: active && lvl > 0.01 ? 0.92 : 0.32,
-              }}
-            />
-          </div>
-        );
-      })}
-    </div>
+    />
   );
 }

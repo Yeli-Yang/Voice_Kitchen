@@ -184,14 +184,18 @@ export function floatToInt16(v: number): number {
   return v < 0 ? Math.round(v * 0x8000) : Math.round(v * 0x7fff);
 }
 
-/**
- * 将任意 WAV（支持多声道与任意采样率）混音降采样为 16kHz 16-bit 单声道 WAV，降低多模态总结上传体积。
- */
-export function downsampleWavTo16kMono(wavBytes: Uint8Array): Uint8Array {
-  if (wavBytes.byteLength < 44) return wavBytes;
+interface ParsedWavChannels {
+  sampleRate: number;
+  bitsPerSample: number;
+  channels: number;
+  tracks: Float32Array[];
+}
+
+function parseWavChannels(wavBytes: Uint8Array): ParsedWavChannels | null {
+  if (wavBytes.byteLength < 44) return null;
   const view = new DataView(wavBytes.buffer, wavBytes.byteOffset, wavBytes.byteLength);
   const riff = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
-  if (riff !== 'RIFF') return wavBytes;
+  if (riff !== 'RIFF') return null;
 
   let offset = 12;
   let audioFormat = 1;
@@ -223,18 +227,14 @@ export function downsampleWavTo16kMono(wavBytes: Uint8Array): Uint8Array {
   }
 
   if (dataOffset < 0 || dataSize <= 0 || (audioFormat !== 1 && audioFormat !== 3)) {
-    return wavBytes;
-  }
-  if (channels === 1 && sampleRate === 16000 && bitsPerSample === 16) {
-    return wavBytes;
+    return null;
   }
 
   const bytesPerSample = Math.max(1, bitsPerSample / 8);
   const frameCount = Math.floor(dataSize / (channels * bytesPerSample));
-  const mono = new Float32Array(frameCount);
+  const tracks = Array.from({ length: channels }, () => new Float32Array(frameCount));
 
   for (let i = 0; i < frameCount; i++) {
-    let sum = 0;
     for (let ch = 0; ch < channels; ch++) {
       const pos = dataOffset + (i * channels + ch) * bytesPerSample;
       let sample = 0;
@@ -247,10 +247,54 @@ export function downsampleWavTo16kMono(wavBytes: Uint8Array): Uint8Array {
       } else if (bitsPerSample === 8) {
         sample = (view.getUint8(pos) - 128) / 128;
       }
-      sum += sample;
+      tracks[ch][i] = sample;
     }
-    mono[i] = sum / channels;
   }
 
-  return encodeMono16kWav(mono, sampleRate);
+  return { sampleRate, bitsPerSample, channels, tracks };
+}
+
+/**
+ * 将任意 WAV 解码为独立的 16kHz 左/右声道采样（不混音），供双轨重新转写保留说话人区分。
+ */
+export function decodeWavTo16kStereo(wavBytes: Uint8Array): {
+  micSamples: Float32Array;
+  sysSamples: Float32Array;
+  hasStereo: boolean;
+} | null {
+  const parsed = parseWavChannels(wavBytes);
+  if (!parsed || parsed.tracks.length === 0) return null;
+  const micSamples = resampleLinear(parsed.tracks[0], parsed.sampleRate, 16000);
+  const sysSamples =
+    parsed.channels >= 2
+      ? resampleLinear(parsed.tracks[1], parsed.sampleRate, 16000)
+      : new Float32Array(0);
+  return {
+    micSamples,
+    sysSamples,
+    hasStereo: parsed.channels >= 2,
+  };
+}
+
+/**
+ * 将任意 WAV（支持多声道与任意采样率）混音降采样为 16kHz 16-bit 单声道 WAV，降低多模态总结上传体积。
+ */
+export function downsampleWavTo16kMono(wavBytes: Uint8Array): Uint8Array {
+  const parsed = parseWavChannels(wavBytes);
+  if (!parsed) return wavBytes;
+  if (parsed.channels === 1 && parsed.sampleRate === 16000 && parsed.bitsPerSample === 16) {
+    return wavBytes;
+  }
+
+  const frameCount = parsed.tracks[0]?.length ?? 0;
+  const mono = new Float32Array(frameCount);
+  for (let i = 0; i < frameCount; i++) {
+    let sum = 0;
+    for (let ch = 0; ch < parsed.channels; ch++) {
+      sum += parsed.tracks[ch][i];
+    }
+    mono[i] = sum / parsed.channels;
+  }
+
+  return encodeMono16kWav(mono, parsed.sampleRate);
 }

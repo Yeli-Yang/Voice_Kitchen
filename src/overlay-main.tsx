@@ -4,16 +4,35 @@ import { MotionConfig } from 'motion/react';
 import './styles/apple-tokens.css';
 import { FloatingPill } from './components/FloatingPill';
 
+function resolvePersistedTheme(): 'light' | 'dark' {
+  try {
+    const raw = window.localStorage.getItem('voice-kitchen-storage-v1');
+    if (raw) {
+      const parsed = JSON.parse(raw) as { state?: { settings?: { theme?: string } } };
+      const pref = parsed?.state?.settings?.theme;
+      if (pref === 'light' || pref === 'dark') {
+        return pref;
+      }
+    }
+  } catch {
+    // ignore storage parse failure
+  }
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
 function OverlayRoot() {
   useEffect(() => {
-    const applySystem = () => {
-      const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    const applyTheme = () => {
+      document.documentElement.setAttribute('data-theme', resolvePersistedTheme());
     };
-    applySystem();
+    applyTheme();
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    mq.addEventListener('change', applySystem);
-    return () => mq.removeEventListener('change', applySystem);
+    mq.addEventListener('change', applyTheme);
+    window.addEventListener('storage', applyTheme);
+    return () => {
+      mq.removeEventListener('change', applyTheme);
+      window.removeEventListener('storage', applyTheme);
+    };
   }, []);
 
   return (

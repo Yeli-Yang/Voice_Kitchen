@@ -1,6 +1,12 @@
 import { useAppStore, evaluateCapabilities } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
 import {
+  DualChannelVadSegmenter,
+  VAD_FRAME_MS,
+  VAD_FRAME_SAMPLES,
+  type VadEmittedChunk,
+} from './audio/vad-segmenter';
+import {
   computeRms,
   encodeMono16kWav,
   inferSpeakerRole,
@@ -12,6 +18,28 @@ import { transcribeAudioChunk } from './stt';
 import { translateAudioDirectWithAi, translateTextWithAi } from './ai/ai-client';
 import type { RecordingSession, TranscriptSegment } from '../types/domain';
 
+export const MAX_RECORDING_DURATION_MS = 2 * 60 * 60 * 1000;
+export const RECORDING_LIMIT_WARNING_MS = 115 * 60 * 1000;
+export const RECORDING_LIMIT_APPROACHING_MSG =
+  '录音即将达到 2 小时单次上限（剩余不足 5 分钟），届时将自动停止并保存';
+export const RECORDING_LIMIT_REACHED_MSG =
+  '已达到单次录音 2 小时上限，系统已自动停止录音并保存当前音频与字幕';
+
+export type RecordingLimitDecision = 'none' | 'warn' | 'stop';
+
+export function evaluateRecordingLimit(
+  durationMs: number,
+  flags: { warningShown: boolean; autoStopTriggered: boolean },
+): RecordingLimitDecision {
+  if (durationMs >= MAX_RECORDING_DURATION_MS) {
+    return flags.autoStopTriggered ? 'none' : 'stop';
+  }
+  if (durationMs >= RECORDING_LIMIT_WARNING_MS) {
+    return flags.warningShown ? 'none' : 'warn';
+  }
+  return 'none';
+}
+
 interface TranslateJob {
   sessionId: string;
   segmentId: string;
@@ -21,6 +49,9 @@ interface TranslateJob {
 
 let mcpPollTimer: ReturnType<typeof setInterval> | null = null;
 let startInFlight = false;
+let stopInFlight = false;
+let limitWarningShown = false;
+let autoStopTriggered = false;
 let currentRecordingSessionId: string | null = null;
 
 const chunkQueue: PlatformAudioChunkEvent[] = [];
@@ -150,7 +181,10 @@ function pumpChunkWorkers(): void {
 
 function enqueueTranslateJob(job: TranslateJob): void {
   if (translateQueue.length >= MAX_PENDING_TRANSLATIONS) {
-    translateQueue.shift();
+    const dropped = translateQueue.shift();
+    if (dropped) {
+      useAppStore.getState().clearSegmentPendingTranslation(dropped.sessionId, dropped.segmentId);
+    }
   }
   translateQueue.push(job);
   pumpTranslateWorkers();
@@ -182,6 +216,7 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
     isDesktop: bridge.isDesktop,
   });
   if (!state.settings.liveTranslateEnabled || !caps.aiReady || state.activeAiId === 'claude-code-mcp') {
+    useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
     return;
   }
 
@@ -207,8 +242,11 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
     if (translation) {
       useAppStore.getState().updateSegmentTranslation(job.sessionId, job.segmentId, translation);
       schedulePersistSession(job.sessionId);
+    } else {
+      useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
     }
   } catch (err) {
+    useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
     useRuntimeStore
       .getState()
       .setPipelineStatus(
@@ -228,6 +266,9 @@ export async function startRecordingSession(): Promise<void> {
   const runtime = useRuntimeStore.getState();
   const store = useAppStore.getState();
   if (runtime.recordingStatus !== 'idle' || startInFlight) return;
+  if (runtime.retranscribingSessionId) {
+    throw new Error('正在执行事后重新转写，请等待完成后再开始新录音');
+  }
   startInFlight = true;
 
   const bridge = getPlatformBridge();
@@ -254,6 +295,8 @@ export async function startRecordingSession(): Promise<void> {
   };
 
   currentRecordingSessionId = sessionId;
+  limitWarningShown = false;
+  autoStopTriggered = false;
   store.upsertSession(newSession);
   store.setActiveSessionId(sessionId);
   runtime.setRecordingSessionId(sessionId);
@@ -304,13 +347,32 @@ export async function startRecordingSession(): Promise<void> {
       sessionId,
       captureMic: store.settings.captureMicAudio,
       captureSystem: store.settings.captureSystemAudio,
+      echoGateEnabled: store.settings.captureSystemAudio && !store.settings.usingHeadphones,
       onLevels: (mic, sys, durationMs) => {
         const rt = useRuntimeStore.getState();
+        const clampedDurationMs = Math.min(durationMs, MAX_RECORDING_DURATION_MS);
         rt.setAudioLevels(mic, sys);
-        rt.setRecordingDurationMs(durationMs);
+        rt.setRecordingDurationMs(clampedDurationMs);
+
+        const decision = evaluateRecordingLimit(durationMs, {
+          warningShown: limitWarningShown,
+          autoStopTriggered,
+        });
+        if (decision === 'warn') {
+          limitWarningShown = true;
+          rt.setPipelineStatus(RECORDING_LIMIT_APPROACHING_MSG);
+        } else if (decision === 'stop') {
+          limitWarningShown = true;
+          autoStopTriggered = true;
+          rt.setPipelineStatus('已达到单次录音 2 小时上限，正在自动停止并保存…');
+          void stopRecordingSession({ reason: 'limit-reached' });
+        }
       },
       onChunk: (chunk) => {
         enqueueAudioChunk(chunk);
+      },
+      onError: (msg) => {
+        useRuntimeStore.getState().setPipelineStatus(null, msg);
       },
     });
   } catch (err) {
@@ -318,6 +380,8 @@ export async function startRecordingSession(): Promise<void> {
     chunkQueue.length = 0;
     translateQueue.length = 0;
     currentRecordingSessionId = null;
+    limitWarningShown = false;
+    autoStopTriggered = false;
     try {
       await bridge.setOverlayVisible(false, false);
     } catch {
@@ -352,66 +416,83 @@ export async function resumeRecordingSession(): Promise<void> {
   const runtime = useRuntimeStore.getState();
   if (runtime.recordingStatus !== 'paused') return;
   await getPlatformBridge().resumeCapture();
-  runtime.setPipelineStatus(null);
+  runtime.setPipelineStatus(limitWarningShown ? RECORDING_LIMIT_APPROACHING_MSG : null);
   runtime.setRecordingStatus('recording');
 }
 
-export async function stopRecordingSession(): Promise<void> {
+export async function stopRecordingSession(options?: {
+  reason?: 'user' | 'limit-reached';
+}): Promise<void> {
   const runtime = useRuntimeStore.getState();
-  if (runtime.recordingStatus === 'idle') return;
-  const bridge = getPlatformBridge();
-  const targetSessionId =
-    currentRecordingSessionId || runtime.recordingSessionId || useAppStore.getState().activeSessionId;
-
-  clearMcpPollTimer();
-
-  let captureResult: { wavBytes?: Uint8Array; wavPath?: string; wavSizeBytes?: number; durationMs: number } = {
-    durationMs: runtime.recordingDurationMs,
-  };
+  if (runtime.recordingStatus === 'idle' || stopInFlight) return;
+  stopInFlight = true;
+  if (options?.reason === 'limit-reached') {
+    autoStopTriggered = true;
+  }
 
   try {
-    captureResult = await bridge.stopCapture();
-  } finally {
-    currentRecordingSessionId = null;
-    runtime.setRecordingSessionId(null);
-    runtime.setRecordingStatus('idle');
-    runtime.setAudioLevels(0, 0);
-    if (bridge.isDesktop) {
-      try {
-        await bridge.setOverlayVisible(false, false);
-      } catch {
-        // ignore
+    const bridge = getPlatformBridge();
+    const targetSessionId =
+      currentRecordingSessionId || runtime.recordingSessionId || useAppStore.getState().activeSessionId;
+
+    clearMcpPollTimer();
+
+    let captureResult: { wavBytes?: Uint8Array; wavPath?: string; wavSizeBytes?: number; durationMs: number } = {
+      durationMs: runtime.recordingDurationMs,
+    };
+
+    try {
+      captureResult = await bridge.stopCapture();
+    } finally {
+      currentRecordingSessionId = null;
+      limitWarningShown = false;
+      autoStopTriggered = false;
+      runtime.setRecordingSessionId(null);
+      runtime.setRecordingStatus('idle');
+      runtime.setAudioLevels(0, 0);
+      if (bridge.isDesktop) {
+        try {
+          await bridge.setOverlayVisible(false, false);
+        } catch {
+          // ignore
+        }
       }
     }
-  }
 
-  // 等待已冲刷的最后一段音频及排队中的 STT / 翻译任务完成
-  if (
-    chunkQueue.length > 0 ||
-    activeSttWorkers > 0 ||
-    translateQueue.length > 0 ||
-    activeTranslateWorkers > 0
-  ) {
-    runtime.setPipelineStatus('正在完成最后一段字幕识别与翻译…');
-    await waitForChunkQueueDrain(30000);
-  }
-  runtime.setPipelineStatus(null);
+    // 等待已冲刷的最后一段音频及排队中的 STT / 翻译任务完成
+    if (
+      chunkQueue.length > 0 ||
+      activeSttWorkers > 0 ||
+      translateQueue.length > 0 ||
+      activeTranslateWorkers > 0
+    ) {
+      runtime.setPipelineStatus('正在完成最后一段字幕识别与翻译…');
+      await waitForChunkQueueDrain(30000);
+    }
+    if (options?.reason === 'limit-reached') {
+      runtime.setPipelineStatus(null, RECORDING_LIMIT_REACHED_MSG);
+    } else {
+      runtime.setPipelineStatus(null);
+    }
 
-  if (!targetSessionId) return;
+    if (!targetSessionId) return;
 
-  const latestSession = useAppStore.getState().sessions.find((s) => s.id === targetSessionId);
-  if (latestSession) {
-    const updated: RecordingSession = {
-      ...latestSession,
-      durationMs: Math.max(captureResult.durationMs, latestSession.durationMs),
-      wavPath: captureResult.wavPath ?? latestSession.wavPath,
-      wavSizeBytes:
-        captureResult.wavSizeBytes ??
-        captureResult.wavBytes?.byteLength ??
-        latestSession.wavSizeBytes,
-    };
-    useAppStore.getState().upsertSession(updated);
-    await flushPersistSession(targetSessionId);
+    const latestSession = useAppStore.getState().sessions.find((s) => s.id === targetSessionId);
+    if (latestSession) {
+      const updated: RecordingSession = {
+        ...latestSession,
+        durationMs: Math.max(captureResult.durationMs, latestSession.durationMs),
+        wavPath: captureResult.wavPath ?? latestSession.wavPath,
+        wavSizeBytes:
+          captureResult.wavSizeBytes ??
+          captureResult.wavBytes?.byteLength ??
+          latestSession.wavSizeBytes,
+      };
+      useAppStore.getState().upsertSession(updated);
+      await flushPersistSession(targetSessionId);
+    }
+  } finally {
+    stopInFlight = false;
   }
 }
 
@@ -555,13 +636,40 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
   }
 }
 
+function sliceTrackFallback(
+  channel: 'mic' | 'sys',
+  track: Float32Array,
+): VadEmittedChunk[] {
+  const out: VadEmittedChunk[] = [];
+  const SLICE = 16000 * 15;
+  for (let start = 0; start < track.length; start += SLICE) {
+    const end = Math.min(track.length, start + SLICE);
+    const seg = track.subarray(start, end);
+    if (computeRms(seg) >= 0.002) {
+      out.push({
+        channel,
+        samples: seg,
+        startMs: Math.round((start / 16000) * 1000),
+        endMs: Math.round((end / 16000) * 1000),
+      });
+    }
+  }
+  return out;
+}
+
 /**
- * 事后全量重新转写（B9）：读取会话已落盘的音频，分片为 25s (含 0.5s 重叠) 重新通过当前 STT 转写补全逐字稿。
+ * 事后全量重新转写（B9 + N2 修复）：
+ * 1. 按左右声道独立读取并运行双轨 VAD 按句切分，完整保留我方（麦克风）与对方（系统音）说话人角色；
+ * 2. 若某轨持续响亮未触发停顿切分，回退至无重叠 15s 分片；
+ * 3. 与实时录音互斥、并发执行，且空结果绝不清空现有逐字稿；覆盖前保留一份历史备份。
  */
 export async function retranscribeSession(sessionId: string): Promise<number> {
   const runtime = useRuntimeStore.getState();
   if (runtime.recordingStatus !== 'idle') {
     throw new Error('请先结束当前录音，再执行重新转写');
+  }
+  if (runtime.retranscribingSessionId) {
+    throw new Error('已有会话正在重新转写，请稍候完成');
   }
   const state = useAppStore.getState();
   const bridge = getPlatformBridge();
@@ -583,68 +691,132 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
     throw new Error('未找到目标录音会话');
   }
 
-  runtime.setPipelineStatus('正在读取已保存音频准备重新转写…', null);
+  runtime.setRetranscribingSessionId(sessionId);
+  runtime.setPipelineStatus('正在读取本地双轨音频准备重新转写…', null);
   try {
-    const wav16k = await bridge.readSessionWav16k(sessionId);
-    if (!wav16k || wav16k.byteLength <= 44) {
-      throw new Error('未找到有效的本地录音音频文件');
+    let micTrack: Float32Array = new Float32Array(0);
+    let sysTrack: Float32Array = new Float32Array(0);
+    let hasStereo = false;
+
+    const stereo = await bridge.readSessionWav16kStereo(sessionId).catch(() => null);
+    if (stereo && (stereo.micSamples.length > 0 || stereo.sysSamples.length > 0)) {
+      micTrack = stereo.micSamples;
+      sysTrack = stereo.sysSamples;
+      hasStereo = stereo.hasStereo;
+    } else {
+      const wav16k = await bridge.readSessionWav16k(sessionId);
+      if (!wav16k || wav16k.byteLength <= 44) {
+        throw new Error('未找到有效的本地录音音频文件');
+      }
+      const pcmBytes = wav16k.subarray(44);
+      const totalSamples = Math.floor(pcmBytes.byteLength / 2);
+      const samples = new Float32Array(totalSamples);
+      const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, pcmBytes.byteLength);
+      for (let i = 0; i < totalSamples; i++) {
+        samples[i] = view.getInt16(i * 2, true) / 32768;
+      }
+      micTrack = samples;
     }
 
-    const pcmBytes = wav16k.subarray(44);
-    const totalSamples = Math.floor(pcmBytes.byteLength / 2);
-    const samples = new Float32Array(totalSamples);
-    const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, pcmBytes.byteLength);
-    for (let i = 0; i < totalSamples; i++) {
-      samples[i] = view.getInt16(i * 2, true) / 32768;
+    const totalLen = Math.max(micTrack.length, sysTrack.length);
+    if (totalLen === 0) {
+      throw new Error('本地录音音频内容为空');
     }
 
-    const SLICE_SAMPLES = 16000 * 25; // 25s
-    const OVERLAP_SAMPLES = 8000; // 0.5s
-    const STEP_SAMPLES = SLICE_SAMPLES - OVERLAP_SAMPLES;
-    const totalSlices = Math.max(1, Math.ceil(totalSamples / STEP_SAMPLES));
+    // 使用关闭回声门限的双轨 VAD 独立切句，保留同时说话与完整发言边界
+    const vad = new DualChannelVadSegmenter({ captureSystem: hasStereo, echoGateEnabled: false });
+    const utterances: VadEmittedChunk[] = [];
+    const STEP = VAD_FRAME_SAMPLES * 10; // 300ms 步进喂入
+    for (let off = 0; off < totalLen; off += STEP) {
+      const end = Math.min(totalLen, off + STEP);
+      const micSlice =
+        off < micTrack.length
+          ? micTrack.subarray(off, Math.min(micTrack.length, end))
+          : new Float32Array(0);
+      const sysSlice =
+        off < sysTrack.length
+          ? sysTrack.subarray(off, Math.min(sysTrack.length, end))
+          : new Float32Array(0);
+      const tMs = Math.round((end / 16000) * 1000) + VAD_FRAME_MS;
+      utterances.push(...vad.push(micSlice, sysSlice, tMs));
+    }
+    utterances.push(...vad.flush(Math.round((totalLen / 16000) * 1000) + VAD_FRAME_MS));
 
+    let micChunks = utterances.filter((u) => u.channel === 'mic');
+    let sysChunks = utterances.filter((u) => u.channel === 'sys');
+    if (micChunks.length === 0 && computeRms(micTrack) >= 0.002) {
+      micChunks = sliceTrackFallback('mic', micTrack);
+    }
+    if (hasStereo && sysChunks.length === 0 && computeRms(sysTrack) >= 0.002) {
+      sysChunks = sliceTrackFallback('sys', sysTrack);
+    }
+
+    const allJobs = [...micChunks, ...sysChunks].sort((a, b) => a.startMs - b.startMs);
+    if (allJobs.length === 0) {
+      throw new Error('音频中未检测到有效人声，已保留原有逐字稿');
+    }
+
+    const concurrency = Math.min(2, getSttConcurrency());
     const results: TranscriptSegment[] = [];
-    for (let idx = 0; idx < totalSlices; idx++) {
-      const startSample = idx * STEP_SAMPLES;
-      if (startSample >= totalSamples) break;
-      const endSample = Math.min(totalSamples, startSample + SLICE_SAMPLES);
-      const sliceFloats = samples.subarray(startSample, endSample);
-      if (computeRms(sliceFloats) < 0.002) continue;
+    let nextIdx = 0;
+    let doneCount = 0;
 
-      runtime.setPipelineStatus(`正在事后重新转写 (${idx + 1}/${totalSlices})…`);
-      const sliceWav = encodeMono16kWav(sliceFloats, 16000);
-      const res = await transcribeAudioChunk(
-        {
-          providerId: state.activeSttId,
-          config: state.sttConfigs[state.activeSttId],
+    const worker = async () => {
+      while (nextIdx < allJobs.length) {
+        const myIdx = nextIdx++;
+        const item = allJobs[myIdx];
+        if (computeRms(item.samples) < 0.002) {
+          doneCount += 1;
+          continue;
+        }
+        runtime.setPipelineStatus(`正在双轨重新转写 (${doneCount + 1}/${allJobs.length})…`);
+        const sliceWav = encodeMono16kWav(item.samples, 16000);
+        const res = await transcribeAudioChunk(
+          {
+            providerId: state.activeSttId,
+            config: state.sttConfigs[state.activeSttId],
+            language: session.sourceLanguage,
+            wav16kMono: sliceWav,
+          },
+          bridge,
+        );
+        doneCount += 1;
+        if (!res.text) continue;
+
+        const role: 'me' | 'remote' = item.channel === 'sys' ? 'remote' : 'me';
+        const speakerId = role === 'remote' ? 'remote' : 'me';
+        const defaultLabel = role === 'remote' ? '对方 (系统音)' : '我方 (麦克风)';
+        const baseLabel = session.speakerNames[speakerId] ?? defaultLabel;
+
+        results.push({
+          id: `seg-re-${Date.now()}-${myIdx}`,
+          speakerId: res.speakerId ? `spk-${res.speakerId}` : speakerId,
+          speakerLabel: res.speakerId ? `${baseLabel} · ${res.speakerId}` : baseLabel,
+          speakerRole: role,
+          startMs: item.startMs,
+          endMs: item.endMs,
+          text: res.text,
           language: session.sourceLanguage,
-          wav16kMono: sliceWav,
-        },
-        bridge,
-      );
-      if (!res.text) continue;
+          provider: state.activeSttId,
+        });
+      }
+    };
 
-      const seg: TranscriptSegment = {
-        id: `seg-re-${Date.now()}-${idx}`,
-        speakerId: res.speakerId ? `spk-${res.speakerId}` : 'me',
-        speakerLabel: res.speakerId ? `说话人 ${res.speakerId}` : '录音重转写',
-        speakerRole: 'me',
-        startMs: Math.round((startSample / 16000) * 1000),
-        endMs: Math.round((endSample / 16000) * 1000),
-        text: res.text,
-        language: session.sourceLanguage,
-        provider: state.activeSttId,
-      };
-      results.push(seg);
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+    if (results.length === 0 && session.segments.length > 0) {
+      throw new Error('重新转写未识别出有效文字，已自动保留原有逐字稿');
     }
 
-    useAppStore.getState().replaceSessionSegments(sessionId, results);
+    useAppStore.getState().replaceSessionSegments(sessionId, results, true);
     await flushPersistSession(sessionId);
-    runtime.setPipelineStatus(`重新转写完成，共生成 ${results.length} 条字幕`, null);
+    runtime.setPipelineStatus(`双轨重新转写完成，共生成 ${results.length} 条字幕`, null);
     return results.length;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     runtime.setPipelineStatus(null, `重新转写失败：${msg}`);
     throw err;
+  } finally {
+    useRuntimeStore.getState().setRetranscribingSessionId(null);
   }
 }
