@@ -1,0 +1,117 @@
+name: Release Voice Kitchen
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-desktop:
+    name: Build & Release (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows x64 (NSIS)
+            args: "--bundles nsis"
+            rust_targets: ""
+          - os: macos-latest
+            label: macOS Apple Silicon (DMG)
+            args: "--target aarch64-apple-darwin --bundles dmg"
+            rust_targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+          - os: macos-latest
+            label: macOS Intel (DMG)
+            args: "--target x86_64-apple-darwin --bundles dmg"
+            rust_targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - name: Install frontend & MCP dependencies
+        run: |
+          npm ci
+          npm --prefix mcp-server ci
+          npm run mcp:build
+
+      - name: Fetch lightweight local Whisper model (<200MB budget)
+        run: npm run fetch:whisper
+
+      - name: Build & Upload Tauri Release Assets
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "语音厨房 Voice Kitchen ${{ github.ref_name }}"
+          releaseBody: |
+            ## 语音厨房 · Voice Kitchen ${{ github.ref_name }}
+
+            Apple Design 风格的跨平台双轨录音、实时 STT、AI 翻译与多模态总结应用。
+
+            ### 资产说明
+            - **Windows 安装包 (`*_x64-setup.exe`)**：已内嵌 `ggml-base-q5_1.bin` (~57MB) 本地量化 Whisper 模型，安装包约 ~57 MiB（`<200MB`）。
+            - **macOS 安装包 (`*.dmg`)**：分别提供 Apple Silicon (`aarch64`) 与 Intel (`x86_64`) 原生包。
+            - **Web PWA 静态发布包 (`voice-kitchen-web-*.zip`)**：可直接部署到任意静态站点或本地 HTTP 服务。
+            - **合规本地 MCP Server (`voice-kitchen-mcp-*.zip`)**：兼容官方 Claude Code、Cursor、Codex CLI、Gemini CLI、Hermes、OpenClaw（零 OAuth / 零反代）。
+
+            ### 核心特性
+            - Windows WASAPI Loopback / macOS 系统内录 + 麦克风双轨采集与发言人区分
+            - 17 种内置 STT（默认 **Azure 中国语音**，标注免费额度与 ≤10 字特点说明）+ 自定义 API / 本地命令
+            - 12 种 AI 接入（支持 OpenAI / Claude 双格式自定义 API 与音频多模态直传）
+            - 锁定导出格式：音频 **WAV** · 转写 **MD / DOCX** · 总结 **PDF**
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}
+
+  publish-web-and-mcp:
+    name: Build & Upload Web PWA + MCP Server
+    needs: [publish-desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build Web PWA and MCP Server
+        run: |
+          npm ci
+          npm run build:web
+          npm --prefix mcp-server ci
+          npm run mcp:build
+
+      - name: Package Web & MCP archives
+        run: |
+          TAG="${{ github.ref_name }}"
+          [ -z "$TAG" ] && TAG="v1.0.0"
+          (cd dist && zip -r "../voice-kitchen-web-${TAG}.zip" .)
+          mkdir -p mcp-bundle/mcp-server
+          cp -r mcp-server/dist mcp-bundle/mcp-server/
+          cp mcp-server/package.json mcp-server/package-lock.json mcp-bundle/mcp-server/
+          cp -r skills mcp-bundle/
+          (cd mcp-bundle && zip -r "../voice-kitchen-mcp-${TAG}.zip" .)
+
+      - name: Upload Web & MCP zips to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          [ -z "$TAG" ] && TAG="v1.0.0"
+          gh release upload "$TAG" "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" --clobber

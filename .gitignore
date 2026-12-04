@@ -7,6 +7,7 @@ dist/
 mcp-server/dist/
 src-tauri/target/
 src-tauri/gen/
+release-assets/
 *.tsbuildinfo
 
 # Large local STT weights & sidecar binaries (fetch via npm run fetch:whisper)
