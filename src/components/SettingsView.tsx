@@ -353,7 +353,7 @@ export function SettingsView() {
               )}
               {activeSttMeta.id === 'local-whisper' && (
                 <p className="text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
-                  内嵌轻量量化模型 <code>ggml-base-q5_1</code> (~57MB)。请确认系统 PATH 或安装目录 <code>binaries/</code> 下已有 <code>whisper-cli</code> 可执行文件。
+                  安装包已内置静态编译 <code>whisper-cli</code> 与轻量量化模型 <code>ggml-base-q5_1</code> (~57MB)，开箱即可完全离线识别。若为源码本地开发运行，请确保 <code>whisper-cli</code> 在 <code>binaries/</code> 或系统 PATH 中。
                 </p>
               )}
               {sttTestResult && (

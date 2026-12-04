@@ -105,8 +105,10 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const sessions = useAppStore((s) => s.sessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const setActiveSttId = useAppStore((s) => s.setActiveSttId);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const renameSpeaker = useAppStore((s) => s.renameSpeaker);
+  const updateSegmentText = useAppStore((s) => s.updateSegmentText);
 
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
   const pipelineMessage = useRuntimeStore((s) => s.pipelineMessage);
@@ -117,6 +119,9 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [editingSegmentId, setEditingSegmentId] = useState<string | null>(null);
   const [speakerDraft, setSpeakerDraft] = useState('');
+  const [editingTextSegmentId, setEditingTextSegmentId] = useState<string | null>(null);
+  const [textDraft, setTextDraft] = useState('');
+  const [translationDraft, setTranslationDraft] = useState('');
   const [retranscribing, setRetranscribing] = useState(false);
 
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -388,30 +393,145 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           className="flex-1 overflow-y-auto p-5 space-y-2.5 vk-scroll-fade"
         >
           {!activeSession || activeSession.segments.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto py-12">
-              <div
-                className="w-12 h-12 rounded-2xl flex items-center justify-center mb-3"
-                style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
-              >
-                <Mic className="w-6 h-6" />
-              </div>
-              <h3 className="vk-section-title text-base mb-1">点击下方红色按钮，随时开始录制</h3>
-              <p className="text-xs leading-relaxed" style={{ color: 'var(--vk-text-secondary)' }}>
-                {!caps.sttReady
-                  ? '当前尚未配置语音转写 (STT) 服务，录音将先无损保存为 WAV；配好 STT 后可对已有录音一键「重新转写」。'
-                  : '双轨采集就绪：我方麦克风与对方系统声音自动分离，支持实时字幕、AI 翻译与无损 WAV 保存。'}
-              </p>
-              {!caps.sttReady && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('settings')}
-                  className="vk-pressable mt-3 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white"
-                  style={{ background: 'var(--vk-accent)' }}
+            !settings.onboardingDismissed && !caps.sttReady && !activeSession ? (
+              <div className="h-full flex flex-col items-center justify-center p-4">
+                <div
+                  className="w-full max-w-2xl rounded-2xl border p-5 space-y-4"
+                  style={{ background: 'var(--vk-surface-subtle)', borderColor: 'var(--vk-border)' }}
                 >
-                  去配置 STT（推荐免费 Groq / Azure）
-                </button>
-              )}
-            </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <span
+                        className="inline-block px-2 py-0.5 rounded-full text-xs font-semibold mb-1.5"
+                        style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
+                      >
+                        欢迎使用语音厨房 · 3 步快速就绪
+                      </span>
+                      <h3 className="vk-section-title text-base">
+                        选择最适合你的转写方案，或直接开始无损录音
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => updateSettings({ onboardingDismissed: true })}
+                      className="text-xs underline shrink-0"
+                      style={{ color: 'var(--vk-text-secondary)' }}
+                    >
+                      不再提示
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                    {bridge.isDesktop && (
+                      <div
+                        className="p-3.5 rounded-xl border flex flex-col justify-between gap-3"
+                        style={{ background: 'var(--vk-surface-solid)', borderColor: 'var(--vk-border)' }}
+                      >
+                        <div>
+                          <div className="font-semibold mb-1">1. 完全离线（内置 Whisper）</div>
+                          <p style={{ color: 'var(--vk-text-secondary)' }}>
+                            无需 API Key 与网络，调用内嵌量化模型离线识别中文、英文与意大利语。
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveSttId('local-whisper');
+                            updateSettings({ onboardingDismissed: true });
+                            setStatusNotice('已切换为内置离线 Whisper，现在可直接点击「开始录音」');
+                          }}
+                          className="vk-pressable w-full py-1.5 rounded-lg font-semibold text-white"
+                          style={{ background: 'var(--vk-green)' }}
+                        >
+                          一键启用离线 Whisper
+                        </button>
+                      </div>
+                    )}
+
+                    <div
+                      className="p-3.5 rounded-xl border flex flex-col justify-between gap-3"
+                      style={{ background: 'var(--vk-surface-solid)', borderColor: 'var(--vk-border)' }}
+                    >
+                      <div>
+                        <div className="font-semibold mb-1">
+                          {bridge.isDesktop ? '2. 免费云端高速字幕' : '1. 免费云端高速字幕'}
+                        </div>
+                        <p style={{ color: 'var(--vk-text-secondary)' }}>
+                          推荐 Azure 中国（5h/月免费）或 Groq Whisper 免费层，秒级出字且支持多人分辨。
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSttId('groq');
+                          updateSettings({ onboardingDismissed: true });
+                          setActiveTab('settings');
+                        }}
+                        className="vk-pressable w-full py-1.5 rounded-lg font-semibold text-white"
+                        style={{ background: 'var(--vk-accent)' }}
+                      >
+                        去填免费 STT Key
+                      </button>
+                    </div>
+
+                    <div
+                      className="p-3.5 rounded-xl border flex flex-col justify-between gap-3"
+                      style={{ background: 'var(--vk-surface-solid)', borderColor: 'var(--vk-border)' }}
+                    >
+                      <div>
+                        <div className="font-semibold mb-1">
+                          {bridge.isDesktop ? '3. 先纯录音，录后重转' : '2. 先纯录音，录后重转'}
+                        </div>
+                        <p style={{ color: 'var(--vk-text-secondary)' }}>
+                          先按下方红色按钮无损保存 WAV；后续随时补充 Key 并点击「重新转写」。
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => updateSettings({ onboardingDismissed: true })}
+                        className="vk-pressable w-full py-1.5 rounded-lg font-semibold border"
+                        style={{ borderColor: 'var(--vk-border)' }}
+                      >
+                        我知道了
+                      </button>
+                    </div>
+                  </div>
+
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--vk-text-secondary)' }}>
+                    {bridge.platformName === 'macos'
+                      ? '提示：macOS 采集本机麦克风外，若需同时录制电脑系统内录声，请安装 BlackHole 2ch 并在「音频 MIDI 设置」启用多输出设备。'
+                      : bridge.platformName === 'windows'
+                        ? '提示：Windows 端已原生内置 WASAPI Loopback 系统内录 + 麦克风双轨分离，无需额外虚拟声卡。'
+                        : '提示：Web 端勾选「对方 (系统内录)」后，在浏览器分享弹窗中勾选「同时分享标签页/系统音频」即可捕获对方声音。'}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto py-12">
+                <div
+                  className="w-12 h-12 rounded-2xl flex items-center justify-center mb-3"
+                  style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
+                >
+                  <Mic className="w-6 h-6" />
+                </div>
+                <h3 className="vk-section-title text-base mb-1">点击下方红色按钮，随时开始录制</h3>
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--vk-text-secondary)' }}>
+                  {!caps.sttReady
+                    ? '当前尚未配置语音转写 (STT) 服务，录音将先无损保存为 WAV；配好 STT 后可对已有录音一键「重新转写」。'
+                    : '双轨采集就绪：我方麦克风与对方系统声音自动分离，支持实时字幕、AI 翻译与无损 WAV 保存。'}
+                </p>
+                {!caps.sttReady && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('settings')}
+                    className="vk-pressable mt-3 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white"
+                    style={{ background: 'var(--vk-accent)' }}
+                  >
+                    去配置 STT（推荐免费 Groq / Azure）
+                  </button>
+                )}
+              </div>
+            )
           ) : (
             activeSession.segments.map((seg, idx) => {
               const isRecent = idx >= activeSession.segments.length - 6;
@@ -478,15 +598,98 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                         {formatTimestamp(seg.startMs)}
                       </span>
                     </div>
-                  </div>
-                  <p className="text-sm leading-relaxed">{seg.text}</p>
-                  {seg.translation && (
-                    <p
-                      className="mt-1.5 text-xs leading-relaxed pl-2.5 border-l-2"
-                      style={{ borderColor: 'var(--vk-indigo)', color: 'var(--vk-text-secondary)' }}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingTextSegmentId(seg.id);
+                        setTextDraft(seg.text);
+                        setTranslationDraft(seg.translation ?? '');
+                      }}
+                      className="inline-flex items-center gap-1 text-xs opacity-60 hover:opacity-100"
+                      style={{ color: 'var(--vk-text-secondary)' }}
+                      title="编辑字幕文本或译文"
                     >
-                      {seg.translation}
-                    </p>
+                      <Edit3 className="w-3 h-3" /> 编辑
+                    </button>
+                  </div>
+                  {editingTextSegmentId === seg.id ? (
+                    <form
+                      className="space-y-2 mt-1.5"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const nextText = textDraft.trim();
+                        if (!nextText) return;
+                        const nextTrans = translationDraft.trim();
+                        updateSegmentText(
+                          activeSession.id,
+                          seg.id,
+                          nextText,
+                          seg.translation !== undefined || nextTrans ? nextTrans : undefined,
+                        );
+                        const updated = useAppStore
+                          .getState()
+                          .sessions.find((s) => s.id === activeSession.id);
+                        if (updated) {
+                          void bridge.saveSessionData(
+                            activeSession.id,
+                            JSON.stringify(updated, null, 2),
+                          );
+                        }
+                        setEditingTextSegmentId(null);
+                        setStatusNotice('已保存字幕修改');
+                      }}
+                    >
+                      <textarea
+                        rows={2}
+                        autoFocus
+                        value={textDraft}
+                        onChange={(e) => setTextDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') setEditingTextSegmentId(null);
+                        }}
+                        className="w-full px-2.5 py-1.5 text-sm rounded-lg border bg-white dark:bg-zinc-900"
+                        style={{ borderColor: 'var(--vk-border)' }}
+                      />
+                      {(seg.translation !== undefined || translationDraft) && (
+                        <textarea
+                          rows={2}
+                          value={translationDraft}
+                          onChange={(e) => setTranslationDraft(e.target.value)}
+                          placeholder="可选：编辑对应译文"
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border bg-white dark:bg-zinc-900"
+                          style={{ borderColor: 'var(--vk-border)' }}
+                        />
+                      )}
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingTextSegmentId(null)}
+                          className="text-xs px-2.5 py-1 rounded-lg border"
+                          style={{ borderColor: 'var(--vk-border)' }}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="submit"
+                          className="text-xs px-3 py-1 rounded-lg text-white font-semibold"
+                          style={{ background: 'var(--vk-accent)' }}
+                        >
+                          保存修改
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      <p className="text-sm leading-relaxed">{seg.text}</p>
+                      {seg.translation && (
+                        <p
+                          className="mt-1.5 text-xs leading-relaxed pl-2.5 border-l-2"
+                          style={{ borderColor: 'var(--vk-indigo)', color: 'var(--vk-text-secondary)' }}
+                        >
+                          {seg.translation}
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
               );

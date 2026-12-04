@@ -306,4 +306,46 @@ describe('Voice Kitchen Security & Runtime Resilience', () => {
     useAppStore.getState().deleteSession(oldId);
     useAppStore.getState().deleteSession(activeRecId);
   });
+
+  it('edits transcript segment text/translation cleanly and toggles onboarding flag', () => {
+    const sid = 'rec-inline-edit-test';
+    useAppStore.getState().upsertSession({
+      id: sid,
+      title: '内联编辑测试',
+      createdAt: Date.now(),
+      durationMs: 4000,
+      sourceLanguage: 'zh-CN',
+      targetLanguage: 'en-US',
+      sampleRate: 48000,
+      channels: 2,
+      hasSystemAudio: false,
+      hasMicAudio: true,
+      segments: [
+        {
+          id: 'seg-edit-1',
+          speakerId: 'me',
+          speakerLabel: '我方',
+          speakerRole: 'me',
+          startMs: 0,
+          endMs: 3000,
+          text: '原始错别字文本',
+          translation: 'Original typo',
+          language: 'zh-CN',
+          provider: 'azure-china',
+        },
+      ],
+      speakerNames: { me: '我方', remote: '对方' },
+    });
+
+    useAppStore.getState().updateSegmentText(sid, 'seg-edit-1', '修正后的准确文本', 'Corrected text');
+    const seg = useAppStore.getState().sessions.find((s) => s.id === sid)?.segments[0];
+    expect(seg?.text).toBe('修正后的准确文本');
+    expect(seg?.translation).toBe('Corrected text');
+
+    expect(useAppStore.getState().settings.onboardingDismissed).toBe(false);
+    useAppStore.getState().updateSettings({ onboardingDismissed: true });
+    expect(useAppStore.getState().settings.onboardingDismissed).toBe(true);
+    useAppStore.getState().updateSettings({ onboardingDismissed: false });
+    useAppStore.getState().deleteSession(sid);
+  });
 });

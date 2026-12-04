@@ -60,7 +60,7 @@ npm run build:tauri
 ```
 
 Verify:
-- Confirm installer exists (under 200 MB; bundles `ggml-base-q5_1.bin` SHA256 `422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898`). For offline `local-whisper` execution, ensure `whisper-cli` is in PATH or `binaries/`.
+- Confirm installer exists (under 200 MB; bundles static `whisper-cli` v1.7.6 + `ggml-base-q5_1.bin` SHA256 `422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898` for out-of-the-box offline Whisper).
 - Compare downloaded archive/installer SHA256 with `SHA256SUMS.txt` on Release when available.
 - On macOS, remind user to grant Microphone permissions and install BlackHole 2ch (with Multi-Output Device in Audio MIDI Setup) if capturing system audio.
 - Note on un-notarized/unsigned community binaries: warn user before bypassing macOS Gatekeeper or Windows SmartScreen.
@@ -136,7 +136,7 @@ Verify:
 
 Subsystems (independent, graceful degradation):
 - Recording: works standalone; captures mic (left channel, me) + system audio (right channel, remote).
-- STT: 17 providers, default azure-china (F0 5h/mo free tier). Free-marked providers: azure-china, azure-global, local-whisper (requires whisper-cli binary in PATH or binaries/), faster-whisper, groq, iflytek, doubao, tencent, qwen-audio, qwen3-asr, local-command. Paid/custom: openai, xai, elevenlabs, mistral, deepinfra, custom-api.
+- STT: 17 providers, default azure-china (F0 5h/mo free tier). Free-marked providers: azure-china, azure-global, local-whisper (bundled static whisper-cli + quantized model), faster-whisper, groq, iflytek, doubao, tencent, qwen-audio, qwen3-asr, local-command. Paid/custom: openai, xai, elevenlabs, mistral, deepinfra, custom-api.
 - AI: 12 providers, custom OpenAI and Claude formats supported. Audio multimodal direct-pass (16kHz mono <=18MB) supported on openai (gpt-4o-audio-*), gemini, qwen-omni, mistral (voxtral-*). Also supports ollama and claude-code-mcp.
 
 Languages (5): zh-CN, en-US, en-GB, en-IN, it-IT.

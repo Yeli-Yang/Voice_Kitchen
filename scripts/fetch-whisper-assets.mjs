@@ -56,7 +56,11 @@ async function main() {
     );
   } else {
     const binMb = statSync(cliPath).size / (1024 * 1024);
-    console.log(`whisper-cli found (${binMb.toFixed(2)} MB). Total whisper assets: ${(sizeMb + binMb).toFixed(2)} MB.`);
+    const totalMb = sizeMb + binMb;
+    console.log(`whisper-cli found (${binMb.toFixed(2)} MB). Total whisper assets: ${totalMb.toFixed(2)} MB.`);
+    if (totalMb > 160) {
+      throw new Error(`Combined Whisper assets exceeded budget (${totalMb.toFixed(2)} MB > 160 MB)`);
+    }
   }
   console.log('Whisper asset check passed (leaves plenty of headroom under 200MB total installer).');
 }

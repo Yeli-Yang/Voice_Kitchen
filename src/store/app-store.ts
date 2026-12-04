@@ -221,6 +221,7 @@ interface AppState {
   renameSession: (sessionId: string, title: string) => void;
   replaceSessionSegments: (sessionId: string, segments: TranscriptSegment[]) => void;
   appendSegment: (sessionId: string, segment: TranscriptSegment) => void;
+  updateSegmentText: (sessionId: string, segmentId: string, text: string, translation?: string) => void;
   updateSegmentTranslation: (sessionId: string, segmentId: string, translation: string) => void;
   updateSessionSummary: (sessionId: string, summaryMarkdown: string, templateId: string, mode: RecordingSession['summaryMode']) => void;
   renameSpeaker: (sessionId: string, speakerId: string, newName: string) => void;
@@ -273,6 +274,7 @@ export const useAppStore = create<AppState>()(
         targetLanguage: 'en-US',
         exportDirectory: '',
         sessionOnlyKeys: false,
+        onboardingDismissed: false,
       },
       updateSettings: (patch) =>
         set((state) => ({
@@ -349,6 +351,25 @@ export const useAppStore = create<AppState>()(
               ? {
                   ...s,
                   segments: [...s.segments, segment].sort((a, b) => a.startMs - b.startMs),
+                }
+              : s,
+          ),
+        })),
+      updateSegmentText: (sessionId, segmentId, text, translation) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  segments: s.segments.map((seg) =>
+                    seg.id === segmentId
+                      ? {
+                          ...seg,
+                          text,
+                          ...(translation !== undefined ? { translation } : {}),
+                        }
+                      : seg,
+                  ),
                 }
               : s,
           ),

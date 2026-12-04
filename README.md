@@ -6,7 +6,7 @@
 
 - **双轨采集与发言人区分**：Windows 使用原生 WASAPI Loopback、macOS 使用麦克风 + 虚拟回环声卡（如 BlackHole 2ch / 聚合输入设备），无感同步采集「系统内录（对方）」与「麦克风（我方）」。
 - **三子系统完全解耦**：录音、STT 与 AI 任意缺失均可独立完成相应任务，支持录后随时「重新转写」补全逐字稿。
-- **默认 Azure 中国语音 + 17 种 STT 引擎**：覆盖 Azure 中国（F0 每月 5h 免费）/全球、本地 Whisper（内嵌 `ggml-base-q5_1.bin` 模型 + 需系统 PATH 或 `binaries/` 提供 `whisper-cli`）、faster-whisper、Groq、OpenAI、xAI Grok Voice、ElevenLabs Scribe、Mistral Voxtral、DeepInfra、科大讯飞、豆包语音、腾讯云、Qwen-Audio、Qwen3-ASR、自定义 API 与本地命令。
+- **默认 Azure 中国语音 + 17 种 STT 引擎**：覆盖 Azure 中国（F0 每月 5h 免费）/全球、内置开箱即用 Whisper（发布包内嵌静态编译 `whisper-cli` + `ggml-base-q5_1.bin`，整包 `<200MB`）、faster-whisper、Groq、OpenAI、xAI Grok Voice、ElevenLabs Scribe、Mistral Voxtral、DeepInfra、科大讯飞、豆包语音、腾讯云、Qwen-Audio、Qwen3-ASR、自定义 API 与本地命令；支持字幕内联编辑与录后一键「重新转写」。
 - **多协议 AI 与合规 Claude Code 联动**：支持 OpenAI / Claude 双格式自定义 API 与本地 MCP Server（兼容 Claude Code、Cursor、Codex CLI、Gemini CLI、Hermes、OpenClaw），绝不触碰 OAuth 或反代。
 - **严格锁定导出格式**：音频导出为无损 **WAV**；STT 文本支持 **Markdown (.md)** 与 **Word (.docx)**；AI 总结支持导出 **PDF**。
 - **桌面上层悬浮窗与系统托盘**：支持开机自启、关闭最小化到托盘、全局快捷键 `Ctrl/Cmd + Shift + R`、桌面上层灵动胶囊展开切换实时 STT 字幕与翻译。

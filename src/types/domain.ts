@@ -156,4 +156,5 @@ export interface SystemSettings {
   targetLanguage: SupportedLanguageCode;
   exportDirectory: string;
   sessionOnlyKeys?: boolean;
+  onboardingDismissed?: boolean;
 }
