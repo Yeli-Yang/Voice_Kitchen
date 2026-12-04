@@ -1,0 +1,17 @@
+{
+  "name": "语音厨房 · Voice Kitchen",
+  "short_name": "语音厨房",
+  "description": "Apple Design 风格的双轨录音、实时 STT、AI 实时翻译与智能总结工作台",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f5f7",
+  "theme_color": "#007aff",
+  "icons": [
+    {
+      "src": "/icons/voice-kitchen.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

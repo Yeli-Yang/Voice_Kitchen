@@ -1,0 +1,121 @@
+import { marked } from 'marked';
+import type { RecordingSession } from '../../types/domain';
+import { formatTimestamp } from './text-export';
+
+/**
+ * 构建支持完整中文/英文/意大利语排版与 Apple 字体美学的打印 HTML 并触发矢量 PDF 导出。
+ */
+export function buildSummaryPrintableHtml(session: RecordingSession): string {
+  const markdown = session.summaryMarkdown || '_暂无 AI 总结内容_';
+  const renderedHtml = marked.parse(markdown, { async: false }) as string;
+  const created = new Date(session.createdAt).toLocaleString();
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtml(session.title)} - 语音厨房 AI 总结报告</title>
+  <style>
+    @page { size: A4; margin: 18mm 16mm; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+      color: #1d1d1f;
+      line-height: 1.65;
+      margin: 0;
+      padding: 24px 32px;
+      background: #ffffff;
+    }
+    .header {
+      border-bottom: 1px solid #e5e5ea;
+      padding-bottom: 14px;
+      margin-bottom: 22px;
+    }
+    h1 {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin: 0 0 6px;
+    }
+    .meta {
+      font-size: 12px;
+      color: #6e6e73;
+    }
+    h2 { font-size: 16px; color: #007aff; margin: 20px 0 8px; }
+    h3 { font-size: 14px; color: #1d1d1f; margin: 14px 0 6px; }
+    ul, ol { padding-left: 20px; }
+    li { margin: 4px 0; }
+    blockquote {
+      border-left: 3px solid #007aff;
+      padding-left: 12px;
+      color: #515154;
+      margin: 12px 0;
+    }
+    code {
+      background: #f2f2f7;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 0.9em;
+    }
+    .footer {
+      margin-top: 32px;
+      padding-top: 10px;
+      border-top: 1px solid #e5e5ea;
+      font-size: 11px;
+      color: #86868b;
+      display: flex;
+      justify-content: space-between;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>${escapeHtml(session.title)}</h1>
+    <div class="meta">录制时间：${escapeHtml(created)} · 时长：${formatTimestamp(session.durationMs)} · 模式：${escapeHtml(session.summaryMode ?? 'transcript-text')}</div>
+  </div>
+  <main>${renderedHtml}</main>
+  <div class="footer">
+    <span>由 语音厨房 (Voice Kitchen) 生成</span>
+    <span>无损音频 · 隐私本地优先</span>
+  </div>
+</body>
+</html>`;
+}
+
+export function exportSummaryToPdf(session: RecordingSession): void {
+  const html = buildSummaryPrintableHtml(session);
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentWindow?.document;
+  if (!doc) {
+    document.body.removeChild(iframe);
+    return;
+  }
+  doc.open();
+  doc.write(html);
+  doc.close();
+
+  setTimeout(() => {
+    iframe.contentWindow?.focus();
+    iframe.contentWindow?.print();
+    setTimeout(() => {
+      if (iframe.parentNode) {
+        document.body.removeChild(iframe);
+      }
+    }, 1500);
+  }, 250);
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}

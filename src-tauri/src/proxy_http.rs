@@ -1,0 +1,84 @@
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use reqwest::multipart::{Form, Part};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultipartPayload {
+    pub field_name: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub file_base64: String,
+    pub extra_fields: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyHttpRequest {
+    pub url: String,
+    pub method: String,
+    pub headers: HashMap<String, String>,
+    pub body_base64: Option<String>,
+    pub body_text: Option<String>,
+    pub multipart: Option<MultipartPayload>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyHttpResponse {
+    pub ok: bool,
+    pub status: u16,
+    pub body_text: String,
+}
+
+#[tauri::command]
+pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpResponse, String> {
+    let client = reqwest::Client::new();
+    let method = request
+        .method
+        .parse::<reqwest::Method>()
+        .map_err(|e| format!("无效 HTTP 方法: {e}"))?;
+
+    let mut builder = client.request(method, &request.url);
+    for (k, v) in request.headers {
+        builder = builder.header(&k, &v);
+    }
+
+    if let Some(mp) = request.multipart {
+        let bytes = STANDARD
+            .decode(mp.file_base64)
+            .map_err(|e| format!("解码文件失败: {e}"))?;
+        let part = Part::bytes(bytes)
+            .file_name(mp.filename)
+            .mime_str(&mp.mime_type)
+            .map_err(|e| format!("MIME 类型无效: {e}"))?;
+        let mut form = Form::new().part(mp.field_name, part);
+        for (k, v) in mp.extra_fields {
+            form = form.text(k, v);
+        }
+        builder = builder.multipart(form);
+    } else if let Some(b64) = request.body_base64 {
+        let bytes = STANDARD
+            .decode(b64)
+            .map_err(|e| format!("解码 body 失败: {e}"))?;
+        builder = builder.body(bytes);
+    } else if let Some(text) = request.body_text {
+        builder = builder.body(text);
+    }
+
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| format!("HTTP 请求发送失败: {e}"))?;
+    let status = resp.status().as_u16();
+    let ok = resp.status().is_success();
+    let body_text = resp.text().await.unwrap_or_default();
+
+    Ok(ProxyHttpResponse {
+        ok,
+        status,
+        body_text,
+    })
+}

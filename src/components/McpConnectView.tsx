@@ -1,0 +1,156 @@
+import { useEffect, useState } from 'react';
+import { ShieldCheck, Copy, Check, Terminal, Workflow } from 'lucide-react';
+import { getPlatformBridge } from '../services/platform';
+
+const COMPATIBLE_AGENTS = [
+  'Claude Code (官方 CLI)',
+  'Cursor',
+  'Windsurf',
+  'OpenAI Codex CLI',
+  'Gemini CLI',
+  'Hermes Agent',
+  'OpenClaw',
+];
+
+export function McpConnectView() {
+  const bridge = getPlatformBridge();
+  const [dataDir, setDataDir] = useState('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    void bridge.getDataDirectory().then(setDataDir);
+  }, [bridge]);
+
+  const claudeCliCmd = `claude mcp add voice-kitchen -- node "c:/Antigravity/Voice_Kitchen/mcp-server/dist/index.js"`;
+  const mcpJsonSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        'voice-kitchen': {
+          command: 'node',
+          args: ['c:/Antigravity/Voice_Kitchen/mcp-server/dist/index.js'],
+          env: {
+            VOICE_KITCHEN_DATA_DIR: dataDir || '%APPDATA%/VoiceKitchen',
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const handleCopy = async (key: string, text: string) => {
+    await navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1800);
+  };
+
+  return (
+    <div className="space-y-4 h-full overflow-y-auto pr-1">
+      {/* 合规声明卡片 */}
+      <div
+        className="vk-card p-5 border-l-4"
+        style={{ borderLeftColor: 'var(--vk-green)' }}
+      >
+        <div className="flex items-start gap-3">
+          <div
+            className="p-2.5 rounded-2xl shrink-0"
+            style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
+          >
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="vk-section-title text-base">100% 合规本地 MCP 联动（零 OAuth · 零 API 反代）</h2>
+            <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--vk-text-secondary)' }}>
+              语音厨房绝不读取或复用任何消费级订阅 OAuth Token，也不会后台代理 Claude 订阅接口。所有联动均通过开放的
+              <strong> Model Context Protocol (MCP)</strong> 标准，由你在官方 Claude Code（或其他支持 MCP 的 Agent）中主动发起调用，安全读取本地录音文件与转写结果。
+            </p>
+            <div className="flex flex-wrap gap-1.5 mt-3">
+              {COMPATIBLE_AGENTS.map((agent) => (
+                <span
+                  key={agent}
+                  className="px-2.5 py-1 rounded-full text-[11px] font-medium"
+                  style={{ background: 'var(--vk-surface-subtle)' }}
+                >
+                  {agent}
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 接入步骤 */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="vk-card p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Terminal className="w-4 h-4" style={{ color: 'var(--vk-accent)' }} />
+              <h3 className="vk-section-title text-sm">1. 一键接入官方 Claude Code</h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopy('cli', claudeCliCmd)}
+              className="vk-pressable px-2.5 py-1 rounded-lg text-xs font-medium border inline-flex items-center gap-1"
+              style={{ borderColor: 'var(--vk-border)' }}
+            >
+              {copiedKey === 'cli' ? <Check className="w-3.5 h-3.5 text-green-500" /> : <Copy className="w-3.5 h-3.5" />}
+              复制命令
+            </button>
+          </div>
+          <pre
+            className="p-3 rounded-xl text-xs overflow-x-auto font-mono"
+            style={{ background: 'var(--vk-surface-subtle)' }}
+          >
+            {claudeCliCmd}
+          </pre>
+          <p className="text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
+            共享本地数据目录：<code>{dataDir || '自动定位系统应用数据目录'}</code>
+          </p>
+        </div>
+
+        <div className="vk-card p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Workflow className="w-4 h-4" style={{ color: 'var(--vk-indigo)' }} />
+              <h3 className="vk-section-title text-sm">2. 通用 .mcp.json（跨 Agent 通用）</h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopy('json', mcpJsonSnippet)}
+              className="vk-pressable px-2.5 py-1 rounded-lg text-xs font-medium border inline-flex items-center gap-1"
+              style={{ borderColor: 'var(--vk-border)' }}
+            >
+              {copiedKey === 'json' ? <Check className="w-3.5 h-3.5 text-green-500" /> : <Copy className="w-3.5 h-3.5" />}
+              复制 JSON
+            </button>
+          </div>
+          <pre
+            className="p-3 rounded-xl text-xs overflow-x-auto font-mono"
+            style={{ background: 'var(--vk-surface-subtle)' }}
+          >
+            {mcpJsonSnippet}
+          </pre>
+        </div>
+      </div>
+
+      {/* 暴露的 7 个能力与实时翻译边界说明 */}
+      <div className="vk-card p-4 space-y-2.5">
+        <h3 className="vk-section-title text-sm">内置 7 项本地 MCP 工具与能力边界</h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+          <div className="p-3 rounded-xl" style={{ background: 'var(--vk-surface-subtle)' }}>
+            <div className="font-semibold mb-1">录后深度总结 · <code>/voice-summary</code></div>
+            <p style={{ color: 'var(--vk-text-secondary)' }}>
+              通过 <code>list_recordings</code>、<code>get_transcript</code>、<code>list_templates</code>、<code>save_summary</code> 读取转写与模板，并将 Agent 生成的总结直接写回语音厨房导出 PDF。
+            </p>
+          </div>
+          <div className="p-3 rounded-xl" style={{ background: 'var(--vk-surface-subtle)' }}>
+            <div className="font-semibold mb-1">准实时翻译联动 · <code>/voice-live-translate</code></div>
+            <p style={{ color: 'var(--vk-text-secondary)' }}>
+              在你的官方 Claude Code 终端运行后，Agent 通过 <code>get_pending_segments</code> 增量拉取字幕并用 <code>push_live_translations</code> 写回悬浮窗（约 2–5s 准实时）；若需无感毫秒级后台直译，请使用 AI 配置中的 API/Ollama。
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+mcp-server/node_modules/
+
+# Build outputs
+dist/
+mcp-server/dist/
+src-tauri/target/
+src-tauri/gen/
+*.tsbuildinfo
+
+# Large local STT weights & sidecar binaries (fetch via npm run fetch:whisper)
+src-tauri/resources/models/*.bin
+src-tauri/binaries/
+
+# Env & OS artifacts
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db

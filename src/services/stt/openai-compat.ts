@@ -1,0 +1,110 @@
+import { getLanguageOption } from '../../config/languages';
+import { getSttProviderMeta } from '../../config/stt-providers';
+import { uint8ArrayToBase64 } from '../audio/wav-encoder';
+import type { PlatformBridge } from '../platform/platform-bridge';
+import type { SttTranscribeOptions, SttTranscribeResult } from './types';
+
+/**
+ * 适配所有 OpenAI Multipart 风格、xAI、ElevenLabs Scribe 等 REST STT 接口：
+ * Groq / OpenAI / Mistral Voxtral / DeepInfra / xAI / ElevenLabs / Custom API / faster-whisper HTTP
+ */
+export async function transcribeWithRestMultipart(
+  options: SttTranscribeOptions,
+  bridge: PlatformBridge,
+): Promise<SttTranscribeResult> {
+  const { providerId, config, language, wav16kMono } = options;
+  const meta = getSttProviderMeta(providerId);
+  const lang = getLanguageOption(language);
+  const url = config.endpoint.trim() || meta.defaultEndpoint || '';
+
+  if (!url) {
+    throw new Error(`${meta.name} 缺少 API 端点地址`);
+  }
+
+  if (providerId === 'elevenlabs') {
+    const resp = await bridge.proxyHttp({
+      url,
+      method: 'POST',
+      headers: {
+        'xi-api-key': config.apiKey.trim(),
+      },
+      multipart: {
+        fieldName: 'file',
+        filename: 'chunk.wav',
+        mimeType: 'audio/wav',
+        fileBase64: uint8ArrayToBase64(wav16kMono),
+        extraFields: {
+          model_id: config.model.trim() || 'scribe_v2',
+          language_code: lang.whisperCode,
+          diarize: 'true',
+        },
+      },
+    });
+    if (!resp.ok) {
+      throw new Error(`ElevenLabs Scribe 请求失败 (${resp.status}): ${resp.bodyText.slice(0, 200)}`);
+    }
+    const json = JSON.parse(resp.bodyText) as { text?: string; words?: Array<{ speaker_id?: string }> };
+    return {
+      text: (json.text || '').trim(),
+      speakerId: json.words?.[0]?.speaker_id,
+    };
+  }
+
+  if (providerId === 'xai') {
+    const resp = await bridge.proxyHttp({
+      url,
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.apiKey.trim()}`,
+      },
+      multipart: {
+        fieldName: 'file',
+        filename: 'chunk.wav',
+        mimeType: 'audio/wav',
+        fileBase64: uint8ArrayToBase64(wav16kMono),
+        extraFields: {
+          model: config.model.trim() || 'grok-voice-transcribe-2.0',
+          language: lang.whisperCode,
+        },
+      },
+    });
+    if (!resp.ok) {
+      throw new Error(`xAI Grok Voice 请求失败 (${resp.status}): ${resp.bodyText.slice(0, 200)}`);
+    }
+    const json = JSON.parse(resp.bodyText) as { text?: string };
+    return { text: (json.text || '').trim() };
+  }
+
+  const headers: Record<string, string> = {};
+  if (config.apiKey.trim()) {
+    headers.Authorization = `Bearer ${config.apiKey.trim()}`;
+  }
+
+  const extraFields: Record<string, string> = {
+    model: config.model.trim() || meta.defaultModel || 'whisper-1',
+    language: lang.whisperCode,
+  };
+  if (providerId !== 'mistral') {
+    extraFields.prompt = lang.whisperPromptHint;
+  }
+
+  const resp = await bridge.proxyHttp({
+    url,
+    method: 'POST',
+    headers,
+    multipart: {
+      fieldName: 'file',
+      filename: 'chunk.wav',
+      mimeType: 'audio/wav',
+      fileBase64: uint8ArrayToBase64(wav16kMono),
+      extraFields,
+    },
+  });
+
+  if (!resp.ok) {
+    throw new Error(`${meta.name} 请求失败 (${resp.status}): ${resp.bodyText.slice(0, 200)}`);
+  }
+
+  const json = JSON.parse(resp.bodyText) as { text?: string };
+  return { text: (json.text || '').trim() };
+}

@@ -1,0 +1,157 @@
+export type SupportedLanguageCode = 'zh-CN' | 'en-US' | 'en-GB' | 'en-IN' | 'it-IT';
+
+export type SttProviderId =
+  | 'azure-china'
+  | 'azure-global'
+  | 'local-whisper'
+  | 'faster-whisper'
+  | 'groq'
+  | 'openai'
+  | 'xai'
+  | 'elevenlabs'
+  | 'mistral'
+  | 'deepinfra'
+  | 'iflytek'
+  | 'doubao'
+  | 'tencent'
+  | 'qwen-audio'
+  | 'qwen3-asr'
+  | 'custom-api'
+  | 'local-command';
+
+export type AiProviderId =
+  | 'openai'
+  | 'gemini'
+  | 'claude'
+  | 'deepseek'
+  | 'qwen-omni'
+  | 'groq'
+  | 'xai'
+  | 'mistral'
+  | 'ollama'
+  | 'custom-openai'
+  | 'custom-claude'
+  | 'claude-code-mcp';
+
+export type CustomApiFormat = 'openai' | 'claude';
+
+export interface SttProviderMeta {
+  id: SttProviderId;
+  name: string;
+  shortDesc: string; // 严格 <= 10 字
+  isFree: boolean;
+  category: 'cloud' | 'local' | 'custom';
+  defaultEndpoint?: string;
+  defaultModel?: string;
+  requiresKey: boolean;
+  supportsDiarization: boolean;
+  supportsStreaming: boolean;
+  fields: Array<{
+    key: 'apiKey' | 'appId' | 'apiSecret' | 'region' | 'endpoint' | 'model' | 'command';
+    label: string;
+    placeholder: string;
+    secret?: boolean;
+  }>;
+}
+
+export interface AiProviderMeta {
+  id: AiProviderId;
+  name: string;
+  shortDesc: string; // 严格 <= 10 字
+  isFree: boolean;
+  supportsAudioMultimodal: boolean;
+  format: 'openai' | 'claude' | 'gemini' | 'mcp';
+  defaultEndpoint?: string;
+  defaultModel: string;
+  requiresKey: boolean;
+  allowMultimodalToggle?: boolean;
+}
+
+export interface SttProviderConfig {
+  enabled: boolean;
+  apiKey: string;
+  appId: string;
+  apiSecret: string;
+  region: string;
+  endpoint: string;
+  model: string;
+  command: string;
+}
+
+export interface AiProviderConfig {
+  enabled: boolean;
+  apiKey: string;
+  endpoint: string;
+  model: string;
+  customFormat: CustomApiFormat;
+  supportsAudioMultimodalOverride?: boolean;
+}
+
+export type SpeakerRole = 'me' | 'remote' | 'unknown';
+
+export interface TranscriptSegment {
+  id: string;
+  speakerId: string;
+  speakerLabel: string;
+  speakerRole: SpeakerRole;
+  startMs: number;
+  endMs: number;
+  text: string;
+  translation?: string;
+  language?: SupportedLanguageCode;
+  provider?: string;
+  pendingTranslation?: boolean;
+}
+
+export interface SummaryTemplate {
+  id: string;
+  name: string;
+  description: string;
+  isBuiltin: boolean;
+  systemPrompt: string;
+  userPromptTemplate: string;
+}
+
+export interface RecordingSession {
+  id: string;
+  title: string;
+  createdAt: number;
+  durationMs: number;
+  sourceLanguage: SupportedLanguageCode;
+  targetLanguage: SupportedLanguageCode;
+  sampleRate: number;
+  channels: number;
+  hasSystemAudio: boolean;
+  hasMicAudio: boolean;
+  wavPath?: string;
+  wavSizeBytes?: number;
+  segments: TranscriptSegment[];
+  summaryMarkdown?: string;
+  summaryTemplateId?: string;
+  summaryMode?: 'audio-multimodal' | 'transcript-text' | 'mcp-agent';
+  speakerNames: Record<string, string>;
+}
+
+export interface SystemCapabilities {
+  recordingReady: boolean;
+  sttReady: boolean;
+  aiReady: boolean;
+  aiMultimodal: boolean;
+  claudeMcpEnabled: boolean;
+  modeLabel: string;
+}
+
+export interface SystemSettings {
+  theme: 'system' | 'light' | 'dark';
+  autoStart: boolean;
+  minimizeToTray: boolean;
+  globalShortcut: string;
+  showFloatingPill: boolean;
+  captureSystemAudio: boolean;
+  captureMicAudio: boolean;
+  liveSttEnabled: boolean;
+  liveTranslateEnabled: boolean;
+  sourceLanguage: SupportedLanguageCode;
+  targetLanguage: SupportedLanguageCode;
+  exportDirectory: string;
+}

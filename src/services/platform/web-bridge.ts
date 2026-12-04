@@ -1,0 +1,235 @@
+import {
+  computeRms,
+  encodeStereoWav,
+  inferSpeakerRole,
+  mergeChannelsToMono,
+  resampleLinear,
+  uint8ArrayToBase64,
+} from '../audio/wav-encoder';
+import {
+  createPlaceholderWav,
+  saveWavToBrowserDb,
+  triggerBrowserDownload,
+  type PlatformAudioChunkEvent,
+  type PlatformBridge,
+  type PlatformHttpResponse,
+} from './platform-bridge';
+
+function createWebCaptureController() {
+  let audioCtx: AudioContext | null = null;
+  let micStream: MediaStream | null = null;
+  let sysStream: MediaStream | null = null;
+  let processor: ScriptProcessorNode | null = null;
+  let leftChunks: Float32Array[] = [];
+  let rightChunks: Float32Array[] = [];
+  let startTime = 0;
+  let paused = false;
+  let chunkTimer: ReturnType<typeof setInterval> | null = null;
+  let pendingMic: Float32Array[] = [];
+  let pendingSys: Float32Array[] = [];
+  let lastChunkEndMs = 0;
+
+  return {
+    async start(options: {
+      sessionId: string;
+      captureMic: boolean;
+      captureSystem: boolean;
+      onChunk: (chunk: PlatformAudioChunkEvent) => void;
+      onLevels: (micLevel: number, sysLevel: number, durationMs: number) => void;
+    }) {
+      leftChunks = [];
+      rightChunks = [];
+      pendingMic = [];
+      pendingSys = [];
+      paused = false;
+      startTime = Date.now();
+      lastChunkEndMs = 0;
+
+      audioCtx = new AudioContext({ sampleRate: 48000 });
+      const merger = audioCtx.createChannelMerger(2);
+
+      if (options.captureMic) {
+        micStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        const micSrc = audioCtx.createMediaStreamSource(micStream);
+        micSrc.connect(merger, 0, 0);
+      }
+
+      if (options.captureSystem) {
+        try {
+          sysStream = await navigator.mediaDevices.getDisplayMedia({
+            audio: true,
+            video: true,
+          });
+          // 仅保留系统音轨，立即释放视频轨
+          sysStream.getVideoTracks().forEach((t) => t.stop());
+          if (sysStream.getAudioTracks().length > 0) {
+            const sysSrc = audioCtx.createMediaStreamSource(sysStream);
+            sysSrc.connect(merger, 0, 1);
+          }
+        } catch {
+          // 用户取消或浏览器不支持系统音共享时，自动降级为仅麦克风录音
+        }
+      }
+
+      processor = audioCtx.createScriptProcessor(4096, 2, 2);
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+
+      processor.onaudioprocess = (ev) => {
+        if (paused) return;
+        const left = new Float32Array(ev.inputBuffer.getChannelData(0));
+        const right = new Float32Array(ev.inputBuffer.getChannelData(1));
+        leftChunks.push(left);
+        rightChunks.push(right);
+        pendingMic.push(left);
+        pendingSys.push(right);
+
+        const micRms = computeRms(left);
+        const sysRms = computeRms(right);
+        options.onLevels(Math.min(1, micRms * 5), Math.min(1, sysRms * 5), Date.now() - startTime);
+      };
+
+      merger.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
+
+      // 每 3.5 秒输出一个带说话人判定潜力的双轨切片
+      chunkTimer = setInterval(() => {
+        if (paused || pendingMic.length === 0) return;
+        const micMerged = concatFloat32(pendingMic);
+        const sysMerged = concatFloat32(pendingSys);
+        pendingMic = [];
+        pendingSys = [];
+        const nowMs = Date.now() - startTime;
+        const role = inferSpeakerRole(micMerged, sysMerged);
+        if (role === 'unknown') {
+          lastChunkEndMs = nowMs;
+          return;
+        }
+        options.onChunk({
+          sessionId: options.sessionId,
+          micSamples: micMerged,
+          sysSamples: sysMerged,
+          sampleRate: audioCtx?.sampleRate ?? 48000,
+          startMs: lastChunkEndMs,
+          endMs: nowMs,
+        });
+        lastChunkEndMs = nowMs;
+      }, 3500);
+    },
+    async pause() {
+      paused = true;
+    },
+    async resume() {
+      paused = false;
+    },
+    async stop() {
+      if (chunkTimer) clearInterval(chunkTimer);
+      processor?.disconnect();
+      micStream?.getTracks().forEach((t) => t.stop());
+      sysStream?.getTracks().forEach((t) => t.stop());
+      const sampleRate = audioCtx?.sampleRate ?? 48000;
+      await audioCtx?.close();
+
+      const left = concatFloat32(leftChunks);
+      const right = concatFloat32(rightChunks);
+      const wavBytes =
+        left.length > 0
+          ? encodeStereoWav(
+              resampleLinear(left, sampleRate, 48000),
+              resampleLinear(right, sampleRate, 48000),
+              48000,
+            )
+          : createPlaceholderWav();
+      const durationMs = Math.max(0, Date.now() - startTime);
+      return { wavBytes, durationMs };
+    },
+  };
+}
+
+function concatFloat32(arrays: Float32Array[]): Float32Array {
+  const total = arrays.reduce((acc, a) => acc + a.length, 0);
+  const out = new Float32Array(total);
+  let offset = 0;
+  for (const arr of arrays) {
+    out.set(arr, offset);
+    offset += arr.length;
+  }
+  return out;
+}
+
+export function createWebBridge(): PlatformBridge {
+  const recorder = createWebCaptureController();
+  return {
+    isDesktop: false,
+    platformName: 'web',
+    startCapture: recorder.start,
+    pauseCapture: recorder.pause,
+    resumeCapture: recorder.resume,
+    stopCapture: recorder.stop,
+    async saveSessionData(sessionId, _metadataJson, wavBytes) {
+      if (wavBytes) {
+        await saveWavToBrowserDb(sessionId, wavBytes);
+      }
+      return undefined;
+    },
+    async readSessionLiveQueue() {
+      return [];
+    },
+    async exportWavFile(filename, wavBytes) {
+      return triggerBrowserDownload(filename.endsWith('.wav') ? filename : `${filename}.wav`, wavBytes, 'audio/wav');
+    },
+    async exportBinaryFile(filename, bytes) {
+      return triggerBrowserDownload(
+        filename,
+        bytes,
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      );
+    },
+    async exportTextFile(filename, content) {
+      return triggerBrowserDownload(filename, content, 'text/markdown;charset=utf-8');
+    },
+    async setAutoStart() {},
+    async setMinimizeToTray() {},
+    async updateGlobalShortcut() {},
+    async setOverlayVisible() {},
+    async runLocalStt() {
+      throw new Error('Web 网页端无法直接执行本机 CLI / 内置 Whisper 引擎，请切换到云端 STT 或使用桌面端安装包。');
+    },
+    async proxyHttp(params): Promise<PlatformHttpResponse> {
+      const init: RequestInit = {
+        method: params.method,
+        headers: { ...params.headers },
+      };
+      if (params.multipart) {
+        const fd = new FormData();
+        const bin = Uint8Array.from(atob(params.multipart.fileBase64), (c) => c.charCodeAt(0));
+        fd.append(
+          params.multipart.fieldName,
+          new Blob([bin.buffer], { type: params.multipart.mimeType }),
+          params.multipart.filename,
+        );
+        for (const [k, v] of Object.entries(params.multipart.extraFields)) {
+          fd.append(k, v);
+        }
+        init.body = fd;
+      } else if (params.bodyBase64) {
+        const bin = Uint8Array.from(atob(params.bodyBase64), (c) => c.charCodeAt(0));
+        init.body = bin.buffer;
+      } else if (params.bodyText !== undefined) {
+        init.body = params.bodyText;
+      }
+
+      const response = await fetch(params.url, init);
+      const bodyText = await response.text();
+      return { ok: response.ok, status: response.status, bodyText };
+    },
+    async getDataDirectory() {
+      return 'Browser IndexedDB (Web 沙箱本地存储)';
+    },
+  };
+}
+
+export { mergeChannelsToMono, uint8ArrayToBase64 };

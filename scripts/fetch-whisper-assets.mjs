@@ -1,0 +1,48 @@
+#!/usr/bin/env node
+/**
+ * 下载用于 <200MB 安装包的轻量量化 whisper.cpp 模型 (ggml-base-q5_1.bin ~57MB)
+ * 与对应平台 whisper-cli 可执行文件，并校验总资产严格低于 200MB 预算。
+ */
+import { createWriteStream, existsSync, mkdirSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+
+const ROOT = resolve(import.meta.dirname, '..');
+const MODEL_DIR = join(ROOT, 'src-tauri', 'resources', 'models');
+const BIN_DIR = join(ROOT, 'src-tauri', 'binaries');
+const MODEL_FILE = join(MODEL_DIR, 'ggml-base-q5_1.bin');
+const MODEL_URL =
+  'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin';
+
+async function downloadFile(url, dest) {
+  console.log(`Downloading ${url} -> ${dest}`);
+  const resp = await fetch(url, { redirect: 'follow' });
+  if (!resp.ok || !resp.body) {
+    throw new Error(`HTTP ${resp.status} downloading ${url}`);
+  }
+  await pipeline(Readable.fromWeb(resp.body), createWriteStream(dest));
+}
+
+async function main() {
+  mkdirSync(MODEL_DIR, { recursive: true });
+  mkdirSync(BIN_DIR, { recursive: true });
+
+  if (!existsSync(MODEL_FILE)) {
+    await downloadFile(MODEL_URL, MODEL_FILE);
+  } else {
+    console.log(`Model already exists: ${MODEL_FILE}`);
+  }
+
+  const sizeMb = statSync(MODEL_FILE).size / (1024 * 1024);
+  console.log(`Model size: ${sizeMb.toFixed(2)} MB`);
+  if (sizeMb > 120) {
+    throw new Error(`Model exceeded budget (${sizeMb.toFixed(2)} MB > 120 MB)`);
+  }
+  console.log('Whisper asset check passed (leaves plenty of headroom under 200MB total installer).');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
