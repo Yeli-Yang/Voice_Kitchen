@@ -21,15 +21,20 @@ export function McpConnectView() {
     void bridge.getDataDirectory().then(setDataDir);
   }, [bridge]);
 
-  const claudeCliCmd = `claude mcp add voice-kitchen -- node "c:/Antigravity/Voice_Kitchen/mcp-server/dist/index.js"`;
+  const defaultMcpPath =
+    bridge.platformName === 'windows'
+      ? '%USERPROFILE%\\Voice_Kitchen\\mcp-server\\dist\\index.js'
+      : '~/Voice_Kitchen/mcp-server/dist/index.js';
+  const claudeCliCmd = `claude mcp add voice-kitchen -- node "${defaultMcpPath}"`;
   const mcpJsonSnippet = JSON.stringify(
     {
       mcpServers: {
         'voice-kitchen': {
           command: 'node',
-          args: ['c:/Antigravity/Voice_Kitchen/mcp-server/dist/index.js'],
+          args: [defaultMcpPath],
           env: {
-            VOICE_KITCHEN_DATA_DIR: dataDir || '%APPDATA%/VoiceKitchen',
+            VOICE_KITCHEN_DATA_DIR:
+              dataDir || (bridge.platformName === 'windows' ? '%APPDATA%\\VoiceKitchen' : '~/Library/Application Support/VoiceKitchen'),
           },
         },
       },

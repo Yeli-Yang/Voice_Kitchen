@@ -155,4 +155,5 @@ export interface SystemSettings {
   sourceLanguage: SupportedLanguageCode;
   targetLanguage: SupportedLanguageCode;
   exportDirectory: string;
+  sessionOnlyKeys?: boolean;
 }

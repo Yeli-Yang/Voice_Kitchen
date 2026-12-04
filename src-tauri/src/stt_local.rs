@@ -2,8 +2,9 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 static STT_CHUNK_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -13,6 +14,114 @@ struct TempFileGuard(PathBuf);
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn validate_language_arg(language: &str) -> Result<(), String> {
+    let l = language.trim();
+    let ok = (2..=16).contains(&l.len())
+        && !l.starts_with('-')
+        && l.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !ok {
+        return Err(format!("非法的语言参数: {language}"));
+    }
+    Ok(())
+}
+
+fn validate_model_name(model: &str) -> Result<String, String> {
+    let m = model.trim();
+    if m.is_empty() {
+        return Ok(String::new());
+    }
+    let ok = m.len() <= 64
+        && !m.starts_with('-')
+        && !m.contains("..")
+        && !m.contains('/')
+        && !m.contains('\\')
+        && m.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_');
+    if !ok {
+        return Err(format!("非法的模型标识: {model}"));
+    }
+    Ok(m.to_string())
+}
+
+/// 不经过系统 Shell（sh -c / cmd /C），将用户命令模板拆分为安全参数数组，防止命令注入与路径空格截断。
+pub fn parse_command_args(template: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut has_token = false;
+
+    for ch in template.chars() {
+        match quote {
+            Some(q) if ch == q => {
+                quote = None;
+            }
+            Some(_) => {
+                current.push(ch);
+                has_token = true;
+            }
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                has_token = true;
+            }
+            None if ch.is_whitespace() => {
+                if has_token {
+                    args.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            None => {
+                current.push(ch);
+                has_token = true;
+            }
+        }
+    }
+    if quote.is_some() {
+        return Err("本地命令模板存在未闭合的引号".into());
+    }
+    if has_token {
+        args.push(current);
+    }
+    if args.is_empty() {
+        return Err("未配置有效的可执行命令".into());
+    }
+    Ok(args)
+}
+
+fn run_command_with_timeout(cmd: &mut Command, timeout: Duration, label: &str) -> Result<Output, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 {label} 失败: {e}"))?;
+
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return child
+                    .wait_with_output()
+                    .map_err(|e| format!("读取 {label} 输出失败: {e}"));
+            }
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{label} 执行超时（>{} 秒），已安全中止", timeout.as_secs()));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("轮询 {label} 状态失败: {e}")),
+        }
     }
 }
 
@@ -62,6 +171,9 @@ pub async fn run_local_stt(
     prompt_hint: String,
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
+        validate_language_arg(&language)?;
+        let safe_model = validate_model_name(&model)?;
+
         let wav_bytes = STANDARD.decode(wav_base64).map_err(|e| e.to_string())?;
         let temp_dir = std::env::temp_dir().join("voice_kitchen_stt");
         fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
@@ -73,20 +185,23 @@ pub async fn run_local_stt(
         let wav_str = wav_file.to_string_lossy().to_string();
 
         if provider == "local-command" {
-            // 安全修复：仅读取磁盘上用户显式保存确认后的命令模板，不直接执行来自渲染层参数的命令
             let saved_cmd = crate::storage::load_local_stt_command_from_disk()?;
             if saved_cmd.trim().is_empty() {
-                return Err("未配置本地命令模板，请先在「配置」页面保存".into());
+                return Err("未配置本地命令模板，请先在「配置」页面确认保存".into());
             }
-            let expanded = saved_cmd
-                .replace("{input_wav}", &wav_str)
-                .replace("{language}", &language);
-            let output = if cfg!(target_os = "windows") {
-                Command::new("cmd").args(["/C", &expanded]).output()
-            } else {
-                Command::new("sh").args(["-c", &expanded]).output()
-            }
-            .map_err(|e| format!("执行本地命令失败: {e}"))?;
+            let raw_args = parse_command_args(&saved_cmd)?;
+            let exe = raw_args[0].clone();
+            let rest: Vec<String> = raw_args[1..]
+                .iter()
+                .map(|arg| {
+                    arg.replace("{input_wav}", &wav_str)
+                        .replace("{language}", &language)
+                })
+                .collect();
+
+            let mut cmd = Command::new(&exe);
+            cmd.args(&rest);
+            let output = run_command_with_timeout(&mut cmd, Duration::from_secs(60), "本地 STT 命令")?;
 
             if !output.status.success() {
                 return Err(String::from_utf8_lossy(&output.stderr).to_string());
@@ -96,18 +211,17 @@ pub async fn run_local_stt(
 
         if provider == "faster-whisper" {
             let py_script = "import sys; from faster_whisper import WhisperModel; m = WhisperModel(sys.argv[1], compute_type='int8'); segs, _ = m.transcribe(sys.argv[2], language=sys.argv[3]); print(''.join(s.text for s in segs))";
-            let model_arg = if model.trim().is_empty() {
+            let model_arg = if safe_model.is_empty() {
                 "base".to_string()
             } else {
-                model.trim().to_string()
+                safe_model
             };
 
             let mut last_err = String::new();
             for py_bin in ["python3", "python"] {
-                match Command::new(py_bin)
-                    .args(["-c", py_script, &model_arg, &wav_str, &language])
-                    .output()
-                {
+                let mut cmd = Command::new(py_bin);
+                cmd.args(["-c", py_script, &model_arg, &wav_str, &language]);
+                match run_command_with_timeout(&mut cmd, Duration::from_secs(60), "faster-whisper") {
                     Ok(output) => {
                         if !output.status.success() {
                             return Err(format!(
@@ -117,12 +231,10 @@ pub async fn run_local_stt(
                         }
                         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        last_err = format!("未找到 Python 解释器 ({py_bin})");
+                    Err(err) if err.contains("启动 faster-whisper 失败") => {
+                        last_err = format!("未找到或无法执行 ({py_bin}): {err}");
                     }
-                    Err(e) => {
-                        return Err(format!("调用 faster-whisper ({py_bin}) 失败: {e}"));
-                    }
+                    Err(err) => return Err(err),
                 }
             }
             return Err(format!("调用 faster-whisper 失败: {last_err}，请确认已安装 Python 3"));
@@ -133,10 +245,15 @@ pub async fn run_local_stt(
             .path()
             .resource_dir()
             .map_err(|e| format!("无法获取资源目录: {e}"))?;
-        let model_name = if model.ends_with(".bin") {
-            model
+        let raw_model = if safe_model.is_empty() {
+            "ggml-base-q5_1".to_string()
         } else {
-            format!("{model}.bin")
+            safe_model
+        };
+        let model_name = if raw_model.ends_with(".bin") {
+            raw_model
+        } else {
+            format!("{raw_model}.bin")
         };
         let model_path = resource_dir.join("resources").join("models").join(&model_name);
         if !model_path.exists() {
@@ -163,10 +280,11 @@ pub async fn run_local_stt(
             args.push(prompt_hint);
         }
 
-        let output = Command::new(&cli_path).args(&args).output().map_err(|e| {
+        let mut cmd = Command::new(&cli_path);
+        cmd.args(&args);
+        let output = run_command_with_timeout(&mut cmd, Duration::from_secs(60), "whisper-cli").map_err(|e| {
             format!(
-                "调用 whisper-cli ({}) 失败: {e}（请运行 npm run fetch:whisper 或将 whisper-cli 加入系统 PATH）",
-                cli_path.display()
+                "{e}（当前版本需在 PATH 中提供 whisper-cli 或将其置于安装目录 binaries/ 下）"
             )
         })?;
 

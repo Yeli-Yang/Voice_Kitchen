@@ -37,6 +37,8 @@ interface OverlaySyncedState {
   liveSttEnabled: boolean;
   liveTranslateEnabled: boolean;
   recentSegments: TranscriptSegment[];
+  pipelineError?: string | null;
+  theme?: 'light' | 'dark';
 }
 
 /**
@@ -69,6 +71,9 @@ export function FloatingPill({
     void import('@tauri-apps/api/event').then(async ({ listen }) => {
       unlisten = await listen<OverlaySyncedState>('vk-overlay-state', (ev) => {
         setSyncedState(ev.payload);
+        if (ev.payload.theme) {
+          document.documentElement.setAttribute('data-theme', ev.payload.theme);
+        }
       });
     });
     return () => unlisten?.();
@@ -89,6 +94,10 @@ export function FloatingPill({
   const liveTranslateEnabled = isRemoteOverlay
     ? (syncedState?.liveTranslateEnabled ?? settings.liveTranslateEnabled)
     : settings.liveTranslateEnabled;
+  const displayPipelineError = isRemoteOverlay
+    ? (syncedState?.pipelineError ?? null)
+    : localPipelineError;
+
   const recentSegments = isRemoteOverlay
     ? (syncedState?.recentSegments ?? [])
     : (activeSession?.segments.slice(-5) ?? []);
@@ -256,12 +265,12 @@ export function FloatingPill({
               </button>
             </div>
 
-            {!isRemoteOverlay && localPipelineError && (
+            {displayPipelineError && (
               <div
                 className="mb-2 px-2.5 py-1.5 rounded-lg text-[11px]"
                 style={{ background: 'var(--vk-red-soft)', color: 'var(--vk-red)' }}
               >
-                {localPipelineError}
+                {displayPipelineError}
               </div>
             )}
 

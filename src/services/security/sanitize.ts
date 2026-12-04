@@ -23,7 +23,13 @@ function getPurifier(): PurifyLike | null {
   if (cachedPurifier && !hooksRegistered && typeof cachedPurifier.addHook === 'function') {
     hooksRegistered = true;
     cachedPurifier.addHook('afterSanitizeAttributes', (node) => {
-      if (node.tagName === 'A') {
+      if (node.tagName === 'IMG') {
+        const src = node.getAttribute('src') || '';
+        if (/^https?:\/\//i.test(src) || /^\s*javascript:/i.test(src)) {
+          node.removeAttribute('src');
+          node.setAttribute('alt', '[已拦截外部图片以防数据外泄]');
+        }
+      } else if (node.tagName === 'A') {
         const href = node.getAttribute('href') || '';
         if (/^https?:\/\//i.test(href)) {
           node.setAttribute('target', '_blank');

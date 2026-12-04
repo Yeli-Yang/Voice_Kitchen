@@ -327,7 +327,7 @@ async function transcribeWithIflytekWs(params: {
 
       sendNext();
       if (frames.length > 1) {
-        frameTimer = setInterval(sendNext, 40);
+        frameTimer = setInterval(sendNext, 10);
       }
     };
 

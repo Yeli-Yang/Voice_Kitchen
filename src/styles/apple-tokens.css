@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
   --vk-bg: #f5f5f7;
@@ -12,13 +13,13 @@
 
   --vk-text-primary: #1d1d1f;
   --vk-text-secondary: #515154;
-  --vk-text-tertiary: #86868b;
+  --vk-text-tertiary: #6e6e73;
 
   --vk-accent: #007aff;
   --vk-accent-hover: #0066d6;
   --vk-accent-soft: rgba(0, 122, 255, 0.12);
 
-  --vk-green: #28a745;
+  --vk-green: #34c759;
   --vk-green-soft: rgba(52, 199, 89, 0.14);
   --vk-red: #ff3b30;
   --vk-red-soft: rgba(255, 59, 48, 0.12);
@@ -59,7 +60,7 @@
 
   --vk-text-primary: #f5f5f7;
   --vk-text-secondary: #b0b0b5;
-  --vk-text-tertiary: #7d7d82;
+  --vk-text-tertiary: #98989d;
 
   --vk-accent: #0a84ff;
   --vk-accent-hover: #409cff;
@@ -125,10 +126,106 @@ body.overlay-body #overlay-root {
 }
 
 .vk-sidebar-material {
-  background: var(--vk-surface-sidebar);
-  backdrop-filter: blur(28px) saturate(190%);
-  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  background: var(--vk-surface-solid);
   border-right: 1px solid var(--vk-border);
+}
+
+select option {
+  background-color: var(--vk-surface-solid);
+  color: var(--vk-text-primary);
+}
+
+/* Markdown Summary Typography (.vk-prose) */
+.vk-prose {
+  font-size: 0.92rem;
+  line-height: 1.72;
+  color: var(--vk-text-primary);
+}
+.vk-prose h1 {
+  font-size: 1.35rem;
+  font-weight: 700;
+  margin: 0.9rem 0 0.55rem;
+  letter-spacing: -0.02em;
+}
+.vk-prose h2 {
+  font-size: 1.12rem;
+  font-weight: 600;
+  color: var(--vk-accent);
+  margin: 1.15rem 0 0.45rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid var(--vk-border);
+}
+.vk-prose h3 {
+  font-size: 0.98rem;
+  font-weight: 600;
+  margin: 0.85rem 0 0.35rem;
+}
+.vk-prose p {
+  margin: 0.45rem 0;
+}
+.vk-prose ul,
+.vk-prose ol {
+  margin: 0.45rem 0;
+  padding-left: 1.35rem;
+}
+.vk-prose ul {
+  list-style-type: disc;
+}
+.vk-prose ol {
+  list-style-type: decimal;
+}
+.vk-prose li {
+  margin: 0.25rem 0;
+}
+.vk-prose blockquote {
+  margin: 0.65rem 0;
+  padding: 0.35rem 0.85rem;
+  border-left: 3px solid var(--vk-accent);
+  background: var(--vk-surface-subtle);
+  border-radius: 0 8px 8px 0;
+  color: var(--vk-text-secondary);
+}
+.vk-prose code {
+  font-size: 0.84em;
+  padding: 0.12rem 0.38rem;
+  border-radius: 6px;
+  background: var(--vk-surface-subtle);
+}
+.vk-prose pre {
+  margin: 0.65rem 0;
+  padding: 0.75rem 0.9rem;
+  border-radius: 10px;
+  background: var(--vk-surface-subtle);
+  overflow-x: auto;
+}
+.vk-prose pre code {
+  padding: 0;
+  background: transparent;
+}
+.vk-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.85rem;
+}
+.vk-prose th,
+.vk-prose td {
+  border: 1px solid var(--vk-border);
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+.vk-prose th {
+  background: var(--vk-surface-subtle);
+  font-weight: 600;
+}
+.vk-prose hr {
+  border: none;
+  border-top: 1px solid var(--vk-border);
+  margin: 0.9rem 0;
+}
+.vk-prose a {
+  color: var(--vk-accent);
+  text-decoration: underline;
 }
 
 .vk-card {

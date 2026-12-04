@@ -3,6 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: https://asset.localhost asset:; connect-src 'self' ipc: http://ipc.localhost ws: wss: http://127.0.0.1:* http://localhost:* https:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'self';"
+    />
     <meta name="theme-color" content="#007aff" />
     <meta name="description" content="语音厨房 Voice Kitchen — 双轨录音、实时语音转写、AI实时翻译与多模态总结" />
     <link rel="icon" type="image/svg+xml" href="/icons/voice-kitchen.svg" />

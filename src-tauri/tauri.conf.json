@@ -41,7 +41,7 @@
       "csp": "default-src 'self' ipc: http://ipc.localhost https://asset.localhost asset:; img-src 'self' data: blob: https://asset.localhost asset:; media-src 'self' blob: https://asset.localhost asset:; connect-src 'self' ipc: http://ipc.localhost ws: wss: http://127.0.0.1:* http://localhost:* https:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPDATA/VoiceKitchen/**"]
+        "scope": ["$DATA/VoiceKitchen/**", "$APPDATA/VoiceKitchen/**"]
       }
     }
   },

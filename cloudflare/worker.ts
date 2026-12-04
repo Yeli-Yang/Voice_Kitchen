@@ -4,7 +4,10 @@ interface WorkerEnv {
   };
   ALLOWED_ORIGINS?: string;
   EXTRA_ALLOWED_HOSTS?: string;
+  ALLOW_NO_ORIGIN?: string;
 }
+
+const MAX_PROXY_BODY_BYTES = 25 * 1024 * 1024;
 
 interface ProxyRequestBody {
   url: string;
@@ -38,9 +41,12 @@ const DEFAULT_ALLOWED_EXACT_HOSTS = new Set([
   'api.groq.com',
   'api.x.ai',
   'dashscope.aliyuncs.com',
+  'nls-gateway-cn-shanghai.aliyuncs.com',
+  'nls-gateway-cn-beijing.aliyuncs.com',
   'api.mistral.ai',
   'api.assemblyai.com',
   'api.deepgram.com',
+  'api.deepinfra.com',
   'api.gladia.io',
   'api.elevenlabs.io',
   'api.rev.ai',
@@ -59,7 +65,6 @@ const DEFAULT_ALLOWED_HOST_SUFFIXES = [
   '.cognitiveservices.azure.com',
   '.openai.azure.com',
   '.speechmatics.com',
-  '.aliyuncs.com',
   '.xfyun.cn',
 ];
 
@@ -107,7 +112,7 @@ export default {
       }
 
       const secFetchSite = request.headers.get('sec-fetch-site');
-      if (secFetchSite === 'cross-site') {
+      if (secFetchSite && secFetchSite !== 'same-origin') {
         return Response.json(
           { ok: false, status: 403, bodyText: '拒绝跨站请求代理接口' },
           { status: 403 },
@@ -115,6 +120,13 @@ export default {
       }
 
       const origin = request.headers.get('origin');
+      if (!origin && env.ALLOW_NO_ORIGIN !== 'true') {
+        return Response.json(
+          { ok: false, status: 403, bodyText: '缺少 Origin 头，代理仅限同源浏览器前端调用' },
+          { status: 403 },
+        );
+      }
+
       if (origin) {
         let originHostOk = false;
         try {
@@ -137,8 +149,23 @@ export default {
         }
       }
 
+      const contentLengthHeader = Number(request.headers.get('content-length') || '0');
+      if (Number.isFinite(contentLengthHeader) && contentLengthHeader > MAX_PROXY_BODY_BYTES) {
+        return Response.json(
+          { ok: false, status: 413, bodyText: '代理请求体超过 25MB 安全上限' },
+          { status: 413 },
+        );
+      }
+
       try {
-        const payload = (await request.json()) as ProxyRequestBody;
+        const rawBody = await request.text();
+        if (rawBody.length > MAX_PROXY_BODY_BYTES) {
+          return Response.json(
+            { ok: false, status: 413, bodyText: '代理请求体超过 25MB 安全上限' },
+            { status: 413 },
+          );
+        }
+        const payload = JSON.parse(rawBody) as ProxyRequestBody;
         const target = new URL(payload.url);
 
         if (target.protocol !== 'https:' || isBlockedHostname(target.hostname)) {
@@ -169,6 +196,7 @@ export default {
         const init: RequestInit = {
           method: (payload.method || 'POST').toUpperCase(),
           headers,
+          redirect: 'manual',
         };
 
         if (payload.multipart) {

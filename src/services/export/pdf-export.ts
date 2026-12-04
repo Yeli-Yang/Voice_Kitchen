@@ -101,14 +101,17 @@ export function exportSummaryToPdf(session: RecordingSession): void {
   doc.write(html);
   doc.close();
 
+  const cleanup = () => {
+    if (iframe.parentNode) {
+      document.body.removeChild(iframe);
+    }
+  };
+  iframe.contentWindow?.addEventListener('afterprint', cleanup, { once: true });
+
   setTimeout(() => {
     iframe.contentWindow?.focus();
     iframe.contentWindow?.print();
-    setTimeout(() => {
-      if (iframe.parentNode) {
-        document.body.removeChild(iframe);
-      }
-    }, 1500);
+    setTimeout(cleanup, 15000);
   }, 250);
 }
 

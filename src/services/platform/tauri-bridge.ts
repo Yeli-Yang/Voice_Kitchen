@@ -3,16 +3,15 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import { disable as disableAutostart, enable as enableAutostart } from '@tauri-apps/plugin-autostart';
+import type { RecordingSession } from '../../types/domain';
 import { base64ToUint8Array, uint8ArrayToBase64 } from '../audio/wav-encoder';
-import {
-  type PlatformBridge,
-  type PlatformHttpResponse,
-} from './platform-bridge';
+import { sanitizeFilename } from '../export/text-export';
+import type { PlatformBridge, PlatformHttpResponse } from './platform-bridge';
 
 interface NativeChunkPayload {
   sessionId: string;
-  micBase64: string;
-  sysBase64: string;
+  micI16Base64: string;
+  sysI16Base64: string;
   sampleRate: number;
   startMs: number;
   endMs: number;
@@ -24,10 +23,16 @@ interface NativeLevelPayload {
   durationMs: number;
 }
 
-function decodeF32Base64(b64: string): Float32Array {
+function decodeI16Base64ToFloat32(b64: string): Float32Array {
   if (!b64) return new Float32Array(0);
   const bytes = base64ToUint8Array(b64);
-  return new Float32Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 4));
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const count = Math.floor(bytes.byteLength / 2);
+  const out = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    out[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  return out;
 }
 
 export function createTauriBridge(): PlatformBridge {
@@ -35,20 +40,26 @@ export function createTauriBridge(): PlatformBridge {
   let unlistenLevel: UnlistenFn | null = null;
   const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 
+  const cleanupListeners = () => {
+    unlistenChunk?.();
+    unlistenLevel?.();
+    unlistenChunk = null;
+    unlistenLevel = null;
+  };
+
   return {
     isDesktop: true,
     platformName: isMac ? 'macos' : 'windows',
 
     async startCapture(options) {
-      unlistenChunk?.();
-      unlistenLevel?.();
+      cleanupListeners();
 
       unlistenChunk = await listen<NativeChunkPayload>('vk-audio-chunk', (ev) => {
         options.onChunk({
           sessionId: ev.payload.sessionId,
-          micSamples: decodeF32Base64(ev.payload.micBase64),
-          sysSamples: decodeF32Base64(ev.payload.sysBase64),
-          sampleRate: ev.payload.sampleRate,
+          micSamples: decodeI16Base64ToFloat32(ev.payload.micI16Base64),
+          sysSamples: decodeI16Base64ToFloat32(ev.payload.sysI16Base64),
+          sampleRate: ev.payload.sampleRate || 16000,
           startMs: ev.payload.startMs,
           endMs: ev.payload.endMs,
         });
@@ -58,11 +69,16 @@ export function createTauriBridge(): PlatformBridge {
         options.onLevels(ev.payload.micLevel, ev.payload.sysLevel, ev.payload.durationMs);
       });
 
-      await invoke('start_audio_capture', {
-        sessionId: options.sessionId,
-        captureMic: options.captureMic,
-        captureSystem: options.captureSystem,
-      });
+      try {
+        await invoke('start_audio_capture', {
+          sessionId: options.sessionId,
+          captureMic: options.captureMic,
+          captureSystem: options.captureSystem,
+        });
+      } catch (err) {
+        cleanupListeners();
+        throw err;
+      }
     },
 
     async pauseCapture() {
@@ -74,17 +90,20 @@ export function createTauriBridge(): PlatformBridge {
     },
 
     async stopCapture() {
-      unlistenChunk?.();
-      unlistenLevel?.();
-      unlistenChunk = null;
-      unlistenLevel = null;
+      try {
+        const res = await invoke<{ wavPath: string; wavSizeBytes: number; durationMs: number }>('stop_audio_capture');
+        return {
+          wavPath: res.wavPath,
+          wavSizeBytes: res.wavSizeBytes,
+          durationMs: res.durationMs,
+        };
+      } finally {
+        cleanupListeners();
+      }
+    },
 
-      const res = await invoke<{ wavPath: string; wavSizeBytes: number; durationMs: number }>('stop_audio_capture');
-      return {
-        wavPath: res.wavPath,
-        wavSizeBytes: res.wavSizeBytes,
-        durationMs: res.durationMs,
-      };
+    async loadSessions() {
+      return await invoke<RecordingSession[]>('list_sessions_from_disk');
     },
 
     async saveSessionData(sessionId, metadataJson, wavBytes) {
@@ -108,8 +127,9 @@ export function createTauriBridge(): PlatformBridge {
     },
 
     async exportWavFile(filename, wavBytes) {
+      const safeName = sanitizeFilename(filename.replace(/\.wav$/i, '')) + '.wav';
       const target = await save({
-        defaultPath: filename.endsWith('.wav') ? filename : `${filename}.wav`,
+        defaultPath: safeName,
         filters: [{ name: '无损 WAV 音频', extensions: ['wav'] }],
       });
       if (!target) return false;
@@ -118,13 +138,10 @@ export function createTauriBridge(): PlatformBridge {
     },
 
     async exportSessionWav(sessionId, filename) {
-      const target = await save({
-        defaultPath: filename.endsWith('.wav') ? filename : `${filename}.wav`,
-        filters: [{ name: '无损 WAV 音频', extensions: ['wav'] }],
+      return await invoke<boolean>('export_session_wav', {
+        sessionId,
+        suggestedName: sanitizeFilename(filename),
       });
-      if (!target) return false;
-      await invoke('export_session_wav', { sessionId, destPath: target });
-      return true;
     },
 
     async getPlaybackAudioUrl(sessionId, wavPath) {
@@ -150,18 +167,18 @@ export function createTauriBridge(): PlatformBridge {
     },
 
     async saveLocalSttCommand(command) {
-      await invoke('save_local_stt_command', { command });
+      return await invoke<boolean>('save_local_stt_command', { command });
     },
 
     async exportBinaryFile(filename, bytes, filters) {
-      const target = await save({ defaultPath: filename, filters });
+      const target = await save({ defaultPath: sanitizeFilename(filename), filters });
       if (!target) return false;
       await writeFile(target, bytes);
       return true;
     },
 
     async exportTextFile(filename, content, filters) {
-      const target = await save({ defaultPath: filename, filters });
+      const target = await save({ defaultPath: sanitizeFilename(filename), filters });
       if (!target) return false;
       await writeTextFile(target, content);
       return true;

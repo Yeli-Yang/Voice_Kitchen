@@ -12,8 +12,68 @@ import type {
 import { DEFAULT_STT_PROVIDER, STT_PROVIDERS, getSttProviderMeta } from '../config/stt-providers';
 import { AI_PROVIDERS, DEFAULT_AI_PROVIDER, getAiProviderMeta, resolveAiAudioMultimodal } from '../config/ai-providers';
 import { BUILTIN_TEMPLATES } from '../config/templates';
+import { isTauriEnvironment } from '../services/platform/platform-bridge';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+
+const SESSION_SECRETS_KEY = 'voice-kitchen-session-secrets-v1';
+
+function readSessionSecrets(): {
+  stt?: Record<string, { apiKey?: string; apiSecret?: string }>;
+  ai?: Record<string, { apiKey?: string }>;
+} {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return {};
+    const raw = window.sessionStorage.getItem(SESSION_SECRETS_KEY);
+    return raw ? (JSON.parse(raw) as ReturnType<typeof readSessionSecrets>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSessionSecrets(
+  sttConfigs: Record<SttProviderId, SttProviderConfig>,
+  aiConfigs: Record<AiProviderId, AiProviderConfig>,
+): void {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    const stt: Record<string, { apiKey: string; apiSecret: string }> = {};
+    for (const [k, v] of Object.entries(sttConfigs)) {
+      if (v.apiKey || v.apiSecret) {
+        stt[k] = { apiKey: v.apiKey, apiSecret: v.apiSecret };
+      }
+    }
+    const ai: Record<string, { apiKey: string }> = {};
+    for (const [k, v] of Object.entries(aiConfigs)) {
+      if (v.apiKey) {
+        ai[k] = { apiKey: v.apiKey };
+      }
+    }
+    window.sessionStorage.setItem(SESSION_SECRETS_KEY, JSON.stringify({ stt, ai }));
+  } catch {
+    // ignore sessionStorage failure
+  }
+}
+
+function redactSttConfigs(
+  sttConfigs: Record<SttProviderId, SttProviderConfig>,
+): Record<SttProviderId, SttProviderConfig> {
+  const out = {} as Record<SttProviderId, SttProviderConfig>;
+  for (const [k, v] of Object.entries(sttConfigs) as Array<[SttProviderId, SttProviderConfig]>) {
+    out[k] = { ...v, apiKey: '', apiSecret: '' };
+  }
+  return out;
+}
+
+function redactAiConfigs(
+  aiConfigs: Record<AiProviderId, AiProviderConfig>,
+): Record<AiProviderId, AiProviderConfig> {
+  const out = {} as Record<AiProviderId, AiProviderConfig>;
+  for (const [k, v] of Object.entries(aiConfigs) as Array<[AiProviderId, AiProviderConfig]>) {
+    out[k] = { ...v, apiKey: '' };
+  }
+  return out;
+}
 
 function createInitialSttConfigs(): Record<SttProviderId, SttProviderConfig> {
   const result = {} as Record<SttProviderId, SttProviderConfig>;
@@ -69,8 +129,15 @@ export function evaluateCapabilities(params: {
     } else if (sttMeta.id === 'local-command') {
       sttReady = params.isDesktop && Boolean(params.sttConfig.command.trim());
     } else if (sttMeta.id === 'custom-api') {
-      sttReady = Boolean(params.sttConfig.endpoint.trim());
-    } else if (sttMeta.id === 'iflytek' || sttMeta.id === 'tencent') {
+      const ep = params.sttConfig.endpoint.trim();
+      sttReady = Boolean(ep) && ep !== 'https://your-stt-endpoint/v1/audio/transcriptions';
+    } else if (sttMeta.id === 'iflytek') {
+      sttReady = Boolean(
+        params.sttConfig.appId.trim() &&
+          params.sttConfig.apiKey.trim() &&
+          params.sttConfig.apiSecret.trim(),
+      );
+    } else if (sttMeta.id === 'tencent') {
       sttReady = Boolean(params.sttConfig.appId.trim() && params.sttConfig.apiSecret.trim());
     } else if (sttMeta.id === 'doubao') {
       sttReady = Boolean(params.sttConfig.appId.trim() && params.sttConfig.apiKey.trim());
@@ -149,7 +216,10 @@ interface AppState {
   sessions: RecordingSession[];
   activeSessionId: string | null;
   setActiveSessionId: (id: string | null) => void;
+  setSessions: (sessions: RecordingSession[]) => void;
   upsertSession: (session: RecordingSession) => void;
+  renameSession: (sessionId: string, title: string) => void;
+  replaceSessionSegments: (sessionId: string, segments: TranscriptSegment[]) => void;
   appendSegment: (sessionId: string, segment: TranscriptSegment) => void;
   updateSegmentTranslation: (sessionId: string, segmentId: string, translation: string) => void;
   updateSessionSummary: (sessionId: string, summaryMarkdown: string, templateId: string, mode: RecordingSession['summaryMode']) => void;
@@ -202,6 +272,7 @@ export const useAppStore = create<AppState>()(
         sourceLanguage: 'zh-CN',
         targetLanguage: 'en-US',
         exportDirectory: '',
+        sessionOnlyKeys: false,
       },
       updateSettings: (patch) =>
         set((state) => ({
@@ -237,6 +308,17 @@ export const useAppStore = create<AppState>()(
       sessions: [],
       activeSessionId: null,
       setActiveSessionId: (activeSessionId) => set({ activeSessionId }),
+      setSessions: (incoming) =>
+        set((state) => {
+          const map = new Map<string, RecordingSession>();
+          for (const s of incoming) map.set(s.id, s);
+          for (const s of state.sessions) map.set(s.id, s);
+          const merged = Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
+          return {
+            sessions: merged,
+            activeSessionId: state.activeSessionId ?? merged[0]?.id ?? null,
+          };
+        }),
       upsertSession: (session) =>
         set((state) => {
           const exists = state.sessions.some((s) => s.id === session.id);
@@ -246,6 +328,20 @@ export const useAppStore = create<AppState>()(
               : [session, ...state.sessions],
           };
         }),
+      renameSession: (sessionId, title) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId ? { ...s, title: title.trim() || s.title } : s,
+          ),
+        })),
+      replaceSessionSegments: (sessionId, segments) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId
+              ? { ...s, segments: [...segments].sort((a, b) => a.startMs - b.startMs) }
+              : s,
+          ),
+        })),
       appendSegment: (sessionId, segment) =>
         set((state) => ({
           sessions: state.sessions.map((s) =>
@@ -300,18 +396,30 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'voice-kitchen-storage-v1',
-      partialize: (state) => ({
-        sttEnabled: state.sttEnabled,
-        activeSttId: state.activeSttId,
-        sttConfigs: state.sttConfigs,
-        aiEnabled: state.aiEnabled,
-        activeAiId: state.activeAiId,
-        aiConfigs: state.aiConfigs,
-        settings: state.settings,
-        templates: state.templates,
-        selectedTemplateId: state.selectedTemplateId,
-        sessions: state.sessions,
-      }),
+      version: 2,
+      partialize: (state) => {
+        const useSessionOnly = !isTauriEnvironment() && Boolean(state.settings.sessionOnlyKeys);
+        if (useSessionOnly) {
+          writeSessionSecrets(state.sttConfigs, state.aiConfigs);
+        } else if (typeof window !== 'undefined' && window.sessionStorage) {
+          try {
+            window.sessionStorage.removeItem(SESSION_SECRETS_KEY);
+          } catch {
+            // ignore
+          }
+        }
+        return {
+          sttEnabled: state.sttEnabled,
+          activeSttId: state.activeSttId,
+          sttConfigs: useSessionOnly ? redactSttConfigs(state.sttConfigs) : state.sttConfigs,
+          aiEnabled: state.aiEnabled,
+          activeAiId: state.activeAiId,
+          aiConfigs: useSessionOnly ? redactAiConfigs(state.aiConfigs) : state.aiConfigs,
+          settings: state.settings,
+          templates: state.templates,
+          selectedTemplateId: state.selectedTemplateId,
+        };
+      },
       merge: (persistedState, currentState) => {
         const persisted = (persistedState as Partial<AppState>) ?? {};
         const customTemplates = (persisted.templates ?? []).filter((t) => !t.isBuiltin);
@@ -320,20 +428,67 @@ export const useAppStore = create<AppState>()(
           ? persisted.selectedTemplateId!
           : BUILTIN_TEMPLATES[0].id;
 
-        const mergedSttConfigs = { ...currentState.sttConfigs, ...(persisted.sttConfigs ?? {}) };
+        const mergedSettings: SystemSettings = {
+          ...currentState.settings,
+          ...(persisted.settings ?? {}),
+        };
+
+        const mergedSttConfigs = { ...currentState.sttConfigs };
+        for (const p of STT_PROVIDERS) {
+          if (persisted.sttConfigs?.[p.id]) {
+            mergedSttConfigs[p.id] = { ...mergedSttConfigs[p.id], ...persisted.sttConfigs[p.id] };
+          }
+        }
         if (mergedSttConfigs['azure-china']?.endpoint === 'https://chinaeast2.stt.speech.azure.cn') {
           mergedSttConfigs['azure-china'] = { ...mergedSttConfigs['azure-china'], endpoint: '' };
         }
         if (mergedSttConfigs['azure-global']?.endpoint === 'https://eastus.stt.speech.microsoft.com') {
           mergedSttConfigs['azure-global'] = { ...mergedSttConfigs['azure-global'], endpoint: '' };
         }
+        if (mergedSttConfigs['custom-api']?.endpoint === 'https://your-stt-endpoint/v1/audio/transcriptions') {
+          mergedSttConfigs['custom-api'] = { ...mergedSttConfigs['custom-api'], endpoint: '' };
+        }
+
+        const mergedAiConfigs = { ...currentState.aiConfigs };
+        for (const p of AI_PROVIDERS) {
+          if (persisted.aiConfigs?.[p.id]) {
+            mergedAiConfigs[p.id] = { ...mergedAiConfigs[p.id], ...persisted.aiConfigs[p.id] };
+          }
+        }
+
+        if (!isTauriEnvironment() && mergedSettings.sessionOnlyKeys) {
+          const secrets = readSessionSecrets();
+          for (const [k, s] of Object.entries(secrets.stt ?? {})) {
+            const id = k as SttProviderId;
+            if (mergedSttConfigs[id]) {
+              mergedSttConfigs[id] = {
+                ...mergedSttConfigs[id],
+                apiKey: s.apiKey ?? mergedSttConfigs[id].apiKey,
+                apiSecret: s.apiSecret ?? mergedSttConfigs[id].apiSecret,
+              };
+            }
+          }
+          for (const [k, a] of Object.entries(secrets.ai ?? {})) {
+            const id = k as AiProviderId;
+            if (mergedAiConfigs[id]) {
+              mergedAiConfigs[id] = {
+                ...mergedAiConfigs[id],
+                apiKey: a.apiKey ?? mergedAiConfigs[id].apiKey,
+              };
+            }
+          }
+        }
 
         return {
           ...currentState,
           ...persisted,
+          settings: mergedSettings,
           sttConfigs: mergedSttConfigs,
+          aiConfigs: mergedAiConfigs,
           templates: mergedTemplates,
           selectedTemplateId: validSelected,
+          // 会话与逐字稿改由磁盘 / IndexedDB 独立管理，不从 localStorage 膨胀读取
+          sessions: currentState.sessions,
         };
       },
     },

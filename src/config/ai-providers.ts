@@ -20,7 +20,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     supportsAudioMultimodal: true,
     format: 'openai',
     defaultEndpoint: 'https://api.openai.com/v1/chat/completions',
-    defaultModel: 'gpt-4o-audio-preview',
+    defaultModel: 'gpt-4o-mini',
     requiresKey: true,
     multimodalModelHint: '仅 audio 系列模型（如 gpt-4o-audio-preview / gpt-4o-mini-audio-preview）支持直传 WAV 音频；gpt-4o / gpt-4.1 为纯文本。',
   },

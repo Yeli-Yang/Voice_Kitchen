@@ -88,19 +88,34 @@ export function DraggablePillShell({ children, className = '' }: DraggablePillSh
     };
   };
 
+  const getViewportBounds = () => {
+    const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const h = typeof window !== 'undefined' ? window.innerHeight : 800;
+    return {
+      minX: -Math.max(120, w - 340),
+      maxX: 24,
+      minY: -Math.max(120, h - 180),
+      maxY: 72,
+    };
+  };
+
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragState.current) return;
     const rawX = dragState.current.originX + (e.clientX - dragState.current.startX);
     const rawY = dragState.current.originY + (e.clientY - dragState.current.startY);
-    const maxBound = 360;
+    const b = getViewportBounds();
     const boundedX =
-      Math.abs(rawX) > maxBound
-        ? Math.sign(rawX) * (maxBound + rubberband(Math.abs(rawX) - maxBound, 160))
-        : rawX;
+      rawX < b.minX
+        ? b.minX - rubberband(b.minX - rawX, 160)
+        : rawX > b.maxX
+          ? b.maxX + rubberband(rawX - b.maxX, 160)
+          : rawX;
     const boundedY =
-      Math.abs(rawY) > maxBound
-        ? Math.sign(rawY) * (maxBound + rubberband(Math.abs(rawY) - maxBound, 160))
-        : rawY;
+      rawY < b.minY
+        ? b.minY - rubberband(b.minY - rawY, 160)
+        : rawY > b.maxY
+          ? b.maxY + rubberband(rawY - b.maxY, 160)
+          : rawY;
     x.set(boundedX);
     y.set(boundedY);
     dragState.current.history.push({ x: e.clientX, y: e.clientY, t: performance.now() });
@@ -119,8 +134,9 @@ export function DraggablePillShell({ children, className = '' }: DraggablePillSh
       vx = (last.x - first.x) / dt;
       vy = (last.y - first.y) / dt;
     }
-    const targetX = Math.max(-280, Math.min(280, x.get() + projectMomentum(vx, 0.99) * 0.25));
-    const targetY = Math.max(-260, Math.min(260, y.get() + projectMomentum(vy, 0.99) * 0.25));
+    const b = getViewportBounds();
+    const targetX = Math.max(b.minX, Math.min(b.maxX, x.get() + projectMomentum(vx, 0.99) * 0.25));
+    const targetY = Math.max(b.minY, Math.min(b.maxY, y.get() + projectMomentum(vy, 0.99) * 0.25));
     animate(x, targetX, { ...APPLE_SPRING_MOMENTUM, velocity: vx });
     animate(y, targetY, { ...APPLE_SPRING_MOMENTUM, velocity: vy });
     dragState.current = null;

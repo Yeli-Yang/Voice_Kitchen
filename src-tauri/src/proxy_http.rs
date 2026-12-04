@@ -7,15 +7,50 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+const MAX_RESPONSE_BYTES: usize = 20 * 1024 * 1024;
 
 fn get_shared_client() -> &'static reqwest::Client {
     SHARED_HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(60))
+            .timeout(Duration::from_secs(180))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    let bare = h.trim_start_matches('[').trim_end_matches(']');
+    bare == "localhost" || bare == "127.0.0.1" || bare == "::1"
+}
+
+fn validate_upstream_url(raw: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|e| format!("无效的目标 URL: {e}"))?;
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+
+    // 拦截云元数据与链路本地地址，避免 SSRF 探针
+    if bare.starts_with("169.254.")
+        || bare.starts_with("fe80:")
+        || bare.starts_with("::ffff:169.254.")
+        || bare == "metadata.google.internal"
+        || bare == "metadata"
+    {
+        return Err("安全策略已拦截云元数据与链路本地地址请求".into());
+    }
+
+    match url.scheme() {
+        "https" => Ok(url),
+        "http" => {
+            if is_loopback_host(&host) {
+                Ok(url)
+            } else {
+                Err("为防止 API 密钥明文传输，除本机回环服务 (localhost/127.0.0.1) 外仅允许 HTTPS".into())
+            }
+        }
+        _ => Err("仅支持 HTTPS 或本机回环 HTTP 协议请求".into()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -49,18 +84,14 @@ pub struct ProxyHttpResponse {
 
 #[tauri::command]
 pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpResponse, String> {
-    let trimmed_url = request.url.trim();
-    if !trimmed_url.starts_with("https://") && !trimmed_url.starts_with("http://") {
-        return Err("仅支持 HTTP/HTTPS 协议请求".into());
-    }
-
+    let parsed_url = validate_upstream_url(&request.url)?;
     let client = get_shared_client();
     let method = request
         .method
         .parse::<reqwest::Method>()
         .map_err(|e| format!("无效 HTTP 方法: {e}"))?;
 
-    let mut builder = client.request(method, trimmed_url);
+    let mut builder = client.request(method, parsed_url);
     for (k, v) in request.headers {
         builder = builder.header(&k, &v);
     }
@@ -93,7 +124,14 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
         .map_err(|e| format!("HTTP 请求发送失败: {e}"))?;
     let status = resp.status().as_u16();
     let ok = resp.status().is_success();
-    let body_text = resp.text().await.unwrap_or_default();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取 HTTP 响应体失败: {e}"))?;
+    if bytes.len() > MAX_RESPONSE_BYTES {
+        return Err("上游响应体积超过 20MB 安全上限，已中止读取".into());
+    }
+    let body_text = String::from_utf8_lossy(&bytes).into_owned();
 
     Ok(ProxyHttpResponse {
         ok,

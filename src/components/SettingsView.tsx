@@ -19,6 +19,7 @@ export function SettingsView() {
   const [sttTestResult, setSttTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingStt, setTestingStt] = useState(false);
   const [savedNotice, setSavedNotice] = useState<'stt' | 'ai' | 'system' | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const visibleSttProviders = bridge.isDesktop
     ? STT_PROVIDERS
@@ -70,25 +71,41 @@ export function SettingsView() {
   const isAiDirty = JSON.stringify(aiDraft) !== JSON.stringify(activeAiConfig);
   const isSysDirty = JSON.stringify(sysDraft) !== JSON.stringify(store.settings);
 
-  const handleSaveStt = () => {
-    store.updateSttConfig(activeSttMeta.id, sttDraft);
-    if (activeSttMeta.id === 'local-command') {
-      void bridge.saveLocalSttCommand(sttDraft.command);
+  const handleSaveStt = async () => {
+    setSaveError(null);
+    if (activeSttMeta.id === 'local-command' && bridge.isDesktop) {
+      try {
+        const ok = await bridge.saveLocalSttCommand(sttDraft.command);
+        if (!ok) {
+          setSaveError('已取消保存本地命令（出于安全考虑需在系统弹窗中确认后生效）。');
+          return;
+        }
+      } catch (err) {
+        setSaveError(err instanceof Error ? err.message : String(err));
+        return;
+      }
     }
+    store.updateSttConfig(activeSttMeta.id, sttDraft);
     setSavedNotice('stt');
   };
 
   const handleSaveAi = () => {
+    setSaveError(null);
     store.updateAiConfig(activeAiMeta.id, aiDraft);
     setSavedNotice('ai');
   };
 
-  const handleSaveSystem = () => {
+  const handleSaveSystem = async () => {
+    setSaveError(null);
     store.updateSettings(sysDraft);
-    void bridge.setAutoStart(sysDraft.autoStart);
-    void bridge.setMinimizeToTray(sysDraft.minimizeToTray);
-    void bridge.updateGlobalShortcut(sysDraft.globalShortcut);
-    setSavedNotice('system');
+    try {
+      await bridge.setAutoStart(sysDraft.autoStart);
+      await bridge.setMinimizeToTray(sysDraft.minimizeToTray);
+      await bridge.updateGlobalShortcut(sysDraft.globalShortcut);
+      setSavedNotice('system');
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleTestStt = async () => {
@@ -147,7 +164,17 @@ export function SettingsView() {
                 key={tab.id}
                 type="button"
                 onClick={() => {
+                  if (
+                    (subTab === 'stt' && isSttDirty) ||
+                    (subTab === 'ai' && isAiDirty) ||
+                    (subTab === 'system' && isSysDirty)
+                  ) {
+                    if (!window.confirm('当前标签页有尚未确认保存的修改，确定放弃修改并切换吗？')) {
+                      return;
+                    }
+                  }
                   setSubTab(tab.id);
+                  setSaveError(null);
                   setTestResult(null);
                   setSttTestResult(null);
                 }}
@@ -183,6 +210,28 @@ export function SettingsView() {
               />
             </div>
 
+            {!bridge.isDesktop && (
+              <div
+                className="vk-card p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs border"
+                style={{ borderColor: 'var(--vk-border)' }}
+              >
+                <div>
+                  <div className="font-semibold">Web 端密钥安全存储选项</div>
+                  <div style={{ color: 'var(--vk-text-secondary)' }}>
+                    默认保存至本机浏览器 localStorage（请勿在公共电脑使用）。勾选右侧开关后密钥仅暂存于 sessionStorage，关闭标签页自动清除。
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-1.5 font-medium cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(store.settings.sessionOnlyKeys)}
+                    onChange={(e) => store.updateSettings({ sessionOnlyKeys: e.target.checked })}
+                  />
+                  仅当前会话保存密钥
+                </label>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
               {visibleSttProviders.map((p) => {
                 const selected = p.id === store.activeSttId;
@@ -191,7 +240,12 @@ export function SettingsView() {
                     key={p.id}
                     type="button"
                     onClick={() => {
+                      if (selected) return;
+                      if (isSttDirty && !window.confirm('当前 STT 服务商修改尚未保存，确定放弃并切换吗？')) {
+                        return;
+                      }
                       store.setActiveSttId(p.id);
+                      setSaveError(null);
                       setSttTestResult(null);
                     }}
                     className="vk-pressable text-left p-3.5 rounded-2xl border transition-colors"
@@ -251,7 +305,7 @@ export function SettingsView() {
                   </button>
                   <button
                     type="button"
-                    onClick={handleSaveStt}
+                    onClick={() => void handleSaveStt()}
                     className="vk-pressable px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1"
                     style={{ background: isSttDirty ? 'var(--vk-accent)' : 'var(--vk-green)' }}
                   >
@@ -281,6 +335,14 @@ export function SettingsView() {
                   </label>
                 ))}
               </div>
+              {saveError && subTab === 'stt' && (
+                <div
+                  className="px-3 py-2 rounded-xl text-xs font-medium"
+                  style={{ background: 'var(--vk-red-soft)', color: 'var(--vk-red)' }}
+                >
+                  {saveError}
+                </div>
+              )}
               {savedNotice === 'stt' && !isSttDirty && (
                 <div
                   className="px-3 py-2 rounded-xl text-xs font-medium"
@@ -291,7 +353,7 @@ export function SettingsView() {
               )}
               {activeSttMeta.id === 'local-whisper' && (
                 <p className="text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
-                  内置轻量量化版 <code>ggml-base-q5_1</code> (~57MB)，桌面全量安装包严格控制在 200MB 以内。构建桌面端前运行 <code>npm run fetch:whisper</code> 即可内嵌模型。
+                  内嵌轻量量化模型 <code>ggml-base-q5_1</code> (~57MB)。请确认系统 PATH 或安装目录 <code>binaries/</code> 下已有 <code>whisper-cli</code> 可执行文件。
                 </p>
               )}
               {sttTestResult && (
@@ -335,7 +397,12 @@ export function SettingsView() {
                     key={p.id}
                     type="button"
                     onClick={() => {
+                      if (selected) return;
+                      if (isAiDirty && !window.confirm('当前 AI 服务商修改尚未保存，确定放弃并切换吗？')) {
+                        return;
+                      }
                       store.setActiveAiId(p.id);
+                      setSaveError(null);
                       setTestResult(null);
                     }}
                     className="vk-pressable text-left p-3.5 rounded-2xl border transition-colors"
@@ -533,7 +600,7 @@ export function SettingsView() {
               </div>
               <button
                 type="button"
-                onClick={handleSaveSystem}
+                onClick={() => void handleSaveSystem()}
                 className="vk-pressable px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1"
                 style={{ background: isSysDirty ? 'var(--vk-accent)' : 'var(--vk-green)' }}
               >
@@ -616,12 +683,20 @@ export function SettingsView() {
                   className="w-full px-2.5 py-1.5 rounded-lg border bg-transparent"
                   style={{ borderColor: 'var(--vk-border)' }}
                 >
-                  <option value="system" className="text-black">跟随系统（自动浅色/深色）</option>
-                  <option value="light" className="text-black">浅色 Apple 玻璃质感</option>
-                  <option value="dark" className="text-black">深色 Pro 工作室</option>
+                  <option value="system">跟随系统（自动浅色/深色）</option>
+                  <option value="light">浅色 Apple 玻璃质感</option>
+                  <option value="dark">深色 Pro 工作室</option>
                 </select>
               </label>
             </div>
+            {saveError && subTab === 'system' && (
+              <div
+                className="px-3 py-2 rounded-xl text-xs font-medium"
+                style={{ background: 'var(--vk-red-soft)', color: 'var(--vk-red)' }}
+              >
+                {saveError}
+              </div>
+            )}
             {savedNotice === 'system' && !isSysDirty && (
               <div
                 className="px-3 py-2 rounded-xl text-xs font-medium"

@@ -2,6 +2,15 @@ import { Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
 import { getLanguageOption } from '../../config/languages';
 import type { RecordingSession } from '../../types/domain';
 
+export function sanitizeFilename(name: string): string {
+  const cleaned = name
+    .replace(/[\\/:*?"<>|]+/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+|\.+$/g, '');
+  return cleaned || 'voice-kitchen-export';
+}
+
 export function formatTimestamp(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(totalSec / 3600);

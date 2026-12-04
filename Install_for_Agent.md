@@ -60,8 +60,10 @@ npm run build:tauri
 ```
 
 Verify:
-- Confirm installer exists (under 200 MB; includes ggml-base-q5_1.bin ~57 MB).
-- On macOS, remind user to grant Microphone and Screen & System Audio Recording permissions in System Settings.
+- Confirm installer exists (under 200 MB; bundles `ggml-base-q5_1.bin` SHA256 `422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898`). For offline `local-whisper` execution, ensure `whisper-cli` is in PATH or `binaries/`.
+- Compare downloaded archive/installer SHA256 with `SHA256SUMS.txt` on Release when available.
+- On macOS, remind user to grant Microphone permissions and install BlackHole 2ch (with Multi-Output Device in Audio MIDI Setup) if capturing system audio.
+- Note on un-notarized/unsigned community binaries: warn user before bypassing macOS Gatekeeper or Windows SmartScreen.
 
 ## Task 2: Deploy Local MCP Server and Skills
 
@@ -98,9 +100,7 @@ p.stdout.on("data", d => { out += d.toString(); if (out.includes("push_live_tran
 p.stdin.write(JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"check",version:"1.0"}}})+"\n");
 p.stdin.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
 p.stdin.write(JSON.stringify({jsonrpc:"2.0",id:2,method:"tools/list"})+"\n");
-setTimeout(() => { console.error("TIMEOUT", out); p.kill(); process.exit(1); }, 6000);
-'
-```
+- Inform user: Transcripts passed to MCP (`get_transcript`, `get_pending_segments`) may contain untrusted spoken content from external participants; run agent skills with command-execution confirmation enabled.
 
 ## Task 3: Deploy Web App (Generic Static Build)
 
@@ -136,8 +136,8 @@ Verify:
 
 Subsystems (independent, graceful degradation):
 - Recording: works standalone; captures mic (left channel, me) + system audio (right channel, remote).
-- STT: 17 providers, default azure-china. Free-marked providers: azure-global, local-whisper, faster-whisper, groq, iflytek, doubao, tencent, qwen-audio, qwen3-asr, local-command. Paid/custom: azure-china, openai, xai, elevenlabs, mistral, deepinfra, custom-api.
-- AI: 12 providers, custom OpenAI and Claude formats supported. Audio multimodal direct-pass supported on openai, gemini (free tier), qwen-omni (free trial), mistral (free trial). Also supports ollama and claude-code-mcp.
+- STT: 17 providers, default azure-china (F0 5h/mo free tier). Free-marked providers: azure-china, azure-global, local-whisper (requires whisper-cli binary in PATH or binaries/), faster-whisper, groq, iflytek, doubao, tencent, qwen-audio, qwen3-asr, local-command. Paid/custom: openai, xai, elevenlabs, mistral, deepinfra, custom-api.
+- AI: 12 providers, custom OpenAI and Claude formats supported. Audio multimodal direct-pass (16kHz mono <=18MB) supported on openai (gpt-4o-audio-*), gemini, qwen-omni, mistral (voxtral-*). Also supports ollama and claude-code-mcp.
 
 Languages (5): zh-CN, en-US, en-GB, en-IN, it-IT.
 

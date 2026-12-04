@@ -1,17 +1,24 @@
+import type { RecordingSession } from '../../types/domain';
 import {
+  buildStereoWavHeader,
   computeRms,
   downsampleWavTo16kMono,
-  encodeStereoWav,
   inferSpeakerRole,
   mergeChannelsToMono,
-  resampleLinear,
   uint8ArrayToBase64,
 } from '../audio/wav-encoder';
+import { sanitizeFilename } from '../export/text-export';
 import {
   createPlaceholderWav,
+  deleteSessionMetaFromBrowserDb,
   deleteWavFromBrowserDb,
+  loadAllSessionsFromBrowserDb,
+  loadAndClearWavChunksFromBrowserDb,
+  loadWavBlobFromBrowserDb,
   loadWavFromBrowserDb,
-  saveWavToBrowserDb,
+  putWavChunkToBrowserDb,
+  saveSessionMetaToBrowserDb,
+  saveWavBlobToBrowserDb,
   triggerBrowserDownload,
   type PlatformAudioChunkEvent,
   type PlatformBridge,
@@ -33,6 +40,31 @@ class VoiceKitchenCaptureProcessor extends AudioWorkletProcessor {
 registerProcessor('voice-kitchen-capture-processor', VoiceKitchenCaptureProcessor);
 `;
 
+const CHUNK_FLUSH_THRESHOLD_BYTES = 1_536_000; // ~8s of 48kHz stereo Int16
+
+function interleaveToStereoInt16(left: Float32Array, right: Float32Array): Uint8Array {
+  const frames = Math.max(left.length, right.length);
+  const out = new ArrayBuffer(frames * 4);
+  const view = new DataView(out);
+  for (let i = 0; i < frames; i++) {
+    const l = Math.max(-1, Math.min(1, i < left.length ? left[i] : 0));
+    const r = Math.max(-1, Math.min(1, i < right.length ? right[i] : 0));
+    view.setInt16(i * 4, l < 0 ? Math.round(l * 0x8000) : Math.round(l * 0x7fff), true);
+    view.setInt16(i * 4 + 2, r < 0 ? Math.round(r * 0x8000) : Math.round(r * 0x7fff), true);
+  }
+  return new Uint8Array(out);
+}
+
+function isLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+  } catch {
+    return false;
+  }
+}
+
 function createWebCaptureController() {
   let audioCtx: AudioContext | null = null;
   let micStream: MediaStream | null = null;
@@ -40,8 +72,15 @@ function createWebCaptureController() {
   let processor: ScriptProcessorNode | null = null;
   let workletNode: AudioWorkletNode | null = null;
   let workletBlobUrl: string | null = null;
-  let leftChunks: Float32Array[] = [];
-  let rightChunks: Float32Array[] = [];
+
+  let activeSessionId = '';
+  let pcmStagingParts: Uint8Array[] = [];
+  let pcmStagingBytes = 0;
+  let totalPcmBytes = 0;
+  let idbSeq = 0;
+  let flushChain: Promise<void> = Promise.resolve();
+  let memoryFallbackChunks: Uint8Array[] = [];
+
   let startTime = 0;
   let paused = false;
   let pausedAccumMs = 0;
@@ -50,11 +89,53 @@ function createWebCaptureController() {
   let pendingMic: Float32Array[] = [];
   let pendingSys: Float32Array[] = [];
   let lastChunkEndMs = 0;
+  let lastLevelEmitAt = 0;
+  let capturedSampleRate = 48000;
+  let savedOnChunk: ((chunk: PlatformAudioChunkEvent) => void) | null = null;
 
   const getActiveDurationMs = () => {
     if (!startTime) return 0;
     const extraPause = paused && pauseStartedAt > 0 ? Date.now() - pauseStartedAt : 0;
     return Math.max(0, Date.now() - startTime - pausedAccumMs - extraPause);
+  };
+
+  const flushStagedPcmToDb = (force: boolean) => {
+    if (pcmStagingBytes === 0 || (!force && pcmStagingBytes < CHUNK_FLUSH_THRESHOLD_BYTES)) {
+      return;
+    }
+    const merged = concatUint8(pcmStagingParts);
+    pcmStagingParts = [];
+    pcmStagingBytes = 0;
+    const seq = idbSeq++;
+    const sid = activeSessionId;
+    if (typeof indexedDB !== 'undefined') {
+      flushChain = flushChain.then(() => putWavChunkToBrowserDb(sid, seq, merged));
+    } else {
+      memoryFallbackChunks.push(merged);
+    }
+  };
+
+  const emitPendingSttChunk = () => {
+    if (!savedOnChunk || (pendingMic.length === 0 && pendingSys.length === 0)) return;
+    const micMerged = concatFloat32(pendingMic);
+    const sysMerged = concatFloat32(pendingSys);
+    pendingMic = [];
+    pendingSys = [];
+    const nowMs = getActiveDurationMs();
+    const role = inferSpeakerRole(micMerged, sysMerged);
+    if (role === 'unknown') {
+      lastChunkEndMs = nowMs;
+      return;
+    }
+    savedOnChunk({
+      sessionId: activeSessionId,
+      micSamples: micMerged,
+      sysSamples: sysMerged,
+      sampleRate: capturedSampleRate,
+      startMs: lastChunkEndMs,
+      endMs: nowMs,
+    });
+    lastChunkEndMs = nowMs;
   };
 
   return {
@@ -65,8 +146,14 @@ function createWebCaptureController() {
       onChunk: (chunk: PlatformAudioChunkEvent) => void;
       onLevels: (micLevel: number, sysLevel: number, durationMs: number) => void;
     }) {
-      leftChunks = [];
-      rightChunks = [];
+      activeSessionId = options.sessionId;
+      savedOnChunk = options.onChunk;
+      pcmStagingParts = [];
+      pcmStagingBytes = 0;
+      totalPcmBytes = 0;
+      idbSeq = 0;
+      flushChain = Promise.resolve();
+      memoryFallbackChunks = [];
       pendingMic = [];
       pendingSys = [];
       paused = false;
@@ -74,8 +161,10 @@ function createWebCaptureController() {
       pauseStartedAt = 0;
       startTime = Date.now();
       lastChunkEndMs = 0;
+      lastLevelEmitAt = 0;
 
       audioCtx = new AudioContext({ sampleRate: 48000 });
+      capturedSampleRate = audioCtx.sampleRate || 48000;
       try {
         if (audioCtx.state === 'suspended') {
           await audioCtx.resume();
@@ -96,7 +185,6 @@ function createWebCaptureController() {
               audio: true,
               video: true,
             });
-            // 仅保留系统音轨，立即释放视频轨
             sysStream.getVideoTracks().forEach((t) => t.stop());
             if (sysStream.getAudioTracks().length > 0) {
               const sysSrc = audioCtx.createMediaStreamSource(sysStream);
@@ -111,14 +199,22 @@ function createWebCaptureController() {
         silentGain.gain.value = 0;
         const pushSamples = (left: Float32Array, right: Float32Array) => {
           if (paused) return;
-          leftChunks.push(left);
-          rightChunks.push(right);
+          const pcmBytes = interleaveToStereoInt16(left, right);
+          pcmStagingParts.push(pcmBytes);
+          pcmStagingBytes += pcmBytes.byteLength;
+          totalPcmBytes += pcmBytes.byteLength;
+          flushStagedPcmToDb(false);
+
           pendingMic.push(left);
           pendingSys.push(right);
 
-          const micRms = computeRms(left);
-          const sysRms = computeRms(right);
-          options.onLevels(Math.min(1, micRms * 5), Math.min(1, sysRms * 5), getActiveDurationMs());
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          if (now - lastLevelEmitAt >= 50) {
+            lastLevelEmitAt = now;
+            const micRms = computeRms(left);
+            const sysRms = computeRms(right);
+            options.onLevels(Math.min(1, micRms * 5), Math.min(1, sysRms * 5), getActiveDurationMs());
+          }
         };
 
         let workletMounted = false;
@@ -158,28 +254,11 @@ function createWebCaptureController() {
 
         silentGain.connect(audioCtx.destination);
 
-        // 每 3.5 秒输出一个带说话人判定潜力的双轨切片
+        // 每 3.5 秒输出一个双轨切片
         chunkTimer = setInterval(() => {
-          if (paused || pendingMic.length === 0) return;
-          const micMerged = concatFloat32(pendingMic);
-          const sysMerged = concatFloat32(pendingSys);
-          pendingMic = [];
-          pendingSys = [];
-          const nowMs = getActiveDurationMs();
-          const role = inferSpeakerRole(micMerged, sysMerged);
-          if (role === 'unknown') {
-            lastChunkEndMs = nowMs;
-            return;
+          if (!paused) {
+            emitPendingSttChunk();
           }
-          options.onChunk({
-            sessionId: options.sessionId,
-            micSamples: micMerged,
-            sysSamples: sysMerged,
-            sampleRate: audioCtx?.sampleRate ?? 48000,
-            startMs: lastChunkEndMs,
-            endMs: nowMs,
-          });
-          lastChunkEndMs = nowMs;
         }, 3500);
       } catch (err) {
         if (chunkTimer) {
@@ -201,6 +280,7 @@ function createWebCaptureController() {
         sysStream?.getTracks().forEach((t) => t.stop());
         micStream = null;
         sysStream = null;
+        startTime = 0;
         await audioCtx?.close().catch(() => {});
         audioCtx = null;
         throw err;
@@ -222,7 +302,11 @@ function createWebCaptureController() {
       }
     },
     async stop() {
+      // 结束前先冲刷最后一段未满 3.5 秒的待转写语音，避免结尾丢字幕
+      emitPendingSttChunk();
+
       if (chunkTimer) clearInterval(chunkTimer);
+      chunkTimer = null;
       if (workletNode) {
         workletNode.port.onmessage = null;
         workletNode.disconnect();
@@ -237,20 +321,35 @@ function createWebCaptureController() {
       micStream?.getTracks().forEach((t) => t.stop());
       sysStream?.getTracks().forEach((t) => t.stop());
       const durationMs = getActiveDurationMs();
-      const sampleRate = audioCtx?.sampleRate ?? 48000;
-      await audioCtx?.close();
+      startTime = 0;
+      await audioCtx?.close().catch(() => {});
+      audioCtx = null;
 
-      const left = concatFloat32(leftChunks);
-      const right = concatFloat32(rightChunks);
-      const wavBytes =
-        left.length > 0
-          ? encodeStereoWav(
-              resampleLinear(left, sampleRate, 48000),
-              resampleLinear(right, sampleRate, 48000),
-              48000,
-            )
-          : createPlaceholderWav();
-      return { wavBytes, durationMs };
+      flushStagedPcmToDb(true);
+      await flushChain;
+
+      let wavBlob: Blob;
+      if (totalPcmBytes > 0) {
+        const header = buildStereoWavHeader(totalPcmBytes, capturedSampleRate);
+        const storedChunks =
+          typeof indexedDB !== 'undefined'
+            ? await loadAndClearWavChunksFromBrowserDb(activeSessionId)
+            : memoryFallbackChunks;
+        const blobParts: BlobPart[] = [
+          header.buffer as ArrayBuffer,
+          ...storedChunks.map((chunk): BlobPart =>
+            chunk instanceof Blob ? chunk : (chunk.buffer as ArrayBuffer),
+          ),
+        ];
+        wavBlob = new Blob(blobParts, { type: 'audio/wav' });
+      } else {
+        const empty = createPlaceholderWav();
+        wavBlob = new Blob([empty.buffer as ArrayBuffer], { type: 'audio/wav' });
+      }
+      await saveWavBlobToBrowserDb(activeSessionId, wavBlob);
+      memoryFallbackChunks = [];
+
+      return { wavSizeBytes: wavBlob.size, durationMs };
     },
   };
 }
@@ -258,6 +357,17 @@ function createWebCaptureController() {
 function concatFloat32(arrays: Float32Array[]): Float32Array {
   const total = arrays.reduce((acc, a) => acc + a.length, 0);
   const out = new Float32Array(total);
+  let offset = 0;
+  for (const arr of arrays) {
+    out.set(arr, offset);
+    offset += arr.length;
+  }
+  return out;
+}
+
+function concatUint8(arrays: Uint8Array[]): Uint8Array {
+  const total = arrays.reduce((acc, a) => acc + a.length, 0);
+  const out = new Uint8Array(total);
   let offset = 0;
   for (const arr of arrays) {
     out.set(arr, offset);
@@ -275,9 +385,18 @@ export function createWebBridge(): PlatformBridge {
     pauseCapture: recorder.pause,
     resumeCapture: recorder.resume,
     stopCapture: recorder.stop,
-    async saveSessionData(sessionId, _metadataJson, wavBytes) {
+    async loadSessions() {
+      return await loadAllSessionsFromBrowserDb();
+    },
+    async saveSessionData(sessionId, metadataJson, wavBytes) {
+      try {
+        const parsed = JSON.parse(metadataJson) as RecordingSession;
+        await saveSessionMetaToBrowserDb(parsed);
+      } catch {
+        // ignore invalid metadata
+      }
       if (wavBytes) {
-        await saveWavToBrowserDb(sessionId, wavBytes);
+        await saveWavBlobToBrowserDb(sessionId, wavBytes);
       }
       return undefined;
     },
@@ -288,17 +407,19 @@ export function createWebBridge(): PlatformBridge {
       return null;
     },
     async exportWavFile(filename, wavBytes) {
-      return triggerBrowserDownload(filename.endsWith('.wav') ? filename : `${filename}.wav`, wavBytes, 'audio/wav');
+      const safeName = sanitizeFilename(filename.replace(/\.wav$/i, '')) + '.wav';
+      return triggerBrowserDownload(safeName, wavBytes, 'audio/wav');
     },
     async exportSessionWav(sessionId, filename) {
-      const wav = await loadWavFromBrowserDb(sessionId);
-      if (!wav) return false;
-      return triggerBrowserDownload(filename.endsWith('.wav') ? filename : `${filename}.wav`, wav, 'audio/wav');
+      const blob = await loadWavBlobFromBrowserDb(sessionId);
+      if (!blob) return false;
+      const safeName = sanitizeFilename(filename.replace(/\.wav$/i, '')) + '.wav';
+      return triggerBrowserDownload(safeName, blob, 'audio/wav');
     },
     async getPlaybackAudioUrl(sessionId) {
-      const wav = await loadWavFromBrowserDb(sessionId);
-      if (!wav) return null;
-      return URL.createObjectURL(new Blob([new Uint8Array(wav).buffer], { type: 'audio/wav' }));
+      const blob = await loadWavBlobFromBrowserDb(sessionId);
+      if (!blob) return null;
+      return URL.createObjectURL(blob);
     },
     async readSessionWav16k(sessionId) {
       const wav = await loadWavFromBrowserDb(sessionId);
@@ -307,18 +428,21 @@ export function createWebBridge(): PlatformBridge {
     },
     async deleteSessionData(sessionId) {
       await deleteWavFromBrowserDb(sessionId);
+      await deleteSessionMetaFromBrowserDb(sessionId);
     },
     async saveTemplatesToDisk() {},
-    async saveLocalSttCommand() {},
+    async saveLocalSttCommand() {
+      return false;
+    },
     async exportBinaryFile(filename, bytes) {
       return triggerBrowserDownload(
-        filename,
+        sanitizeFilename(filename),
         bytes,
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       );
     },
     async exportTextFile(filename, content) {
-      return triggerBrowserDownload(filename, content, 'text/markdown;charset=utf-8');
+      return triggerBrowserDownload(sanitizeFilename(filename), content, 'text/markdown;charset=utf-8');
     },
     async setAutoStart() {},
     async setMinimizeToTray() {},
@@ -328,22 +452,29 @@ export function createWebBridge(): PlatformBridge {
       throw new Error('Web 网页端无法直接执行本机 CLI / 内置 Whisper 引擎，请切换到云端 STT 或使用桌面端安装包。');
     },
     async proxyHttp(params): Promise<PlatformHttpResponse> {
-      // 1. 优先尝试 Cloudflare Workers 同源无状态代理 (/api/proxy)，解决 Azure/国内云 CORS 限制
-      try {
-        const proxyResp = await fetch('/api/proxy', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(params),
-        });
-        const contentType = proxyResp.headers.get('content-type') ?? '';
-        if (proxyResp.status !== 404 && proxyResp.status !== 405 && contentType.includes('application/json')) {
-          return (await proxyResp.json()) as PlatformHttpResponse;
+      // 1. 回环地址（如本地 Ollama / faster-whisper HTTP）直接由浏览器请求，不经过远程 Workers 代理
+      if (!isLoopbackUrl(params.url)) {
+        try {
+          const proxyResp = await fetch('/api/proxy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(params),
+          });
+          const contentType = proxyResp.headers.get('content-type') ?? '';
+          if (
+            proxyResp.status !== 403 &&
+            proxyResp.status !== 404 &&
+            proxyResp.status !== 405 &&
+            contentType.includes('application/json')
+          ) {
+            return (await proxyResp.json()) as PlatformHttpResponse;
+          }
+        } catch {
+          // 无同源代理或被代理策略拒收时回退浏览器直连尝试
         }
-      } catch {
-        // 无同源代理时回退浏览器直连
       }
 
-      // 2. 回退浏览器直接请求
+      // 2. 浏览器直连
       const init: RequestInit = {
         method: params.method,
         headers: { ...params.headers },
@@ -373,12 +504,12 @@ export function createWebBridge(): PlatformBridge {
         return { ok: response.ok, status: response.status, bodyText };
       } catch (err) {
         throw new Error(
-          `浏览器跨域 (CORS) 或网络请求被拦截，无法直连 ${new URL(params.url).hostname}。请使用带 /api/proxy 的 Cloudflare Workers 部署或桌面端客户端。(${err instanceof Error ? err.message : String(err)})`,
+          `浏览器跨域 (CORS) 或网络请求被拦截，无法直连 ${new URL(params.url).hostname}。若使用自建网关，请在 Cloudflare Workers EXTRA_ALLOWED_HOSTS 中放行，或使用桌面端。(${err instanceof Error ? err.message : String(err)})`,
         );
       }
     },
     async getDataDirectory() {
-      return 'Browser IndexedDB (Web 沙箱本地存储)';
+      return 'Browser IndexedDB (Web 沙箱分块存储)';
     },
   };
 }

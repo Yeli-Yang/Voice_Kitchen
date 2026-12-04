@@ -1,6 +1,34 @@
 import type { SpeakerRole } from '../../types/domain';
 
 /**
+ * 生成标准 44 字节立体声 16-bit PCM WAV 头（便于流式分块组合为 Blob 而无需在内存重建整段数组）。
+ */
+export function buildStereoWavHeader(dataByteLength: number, sampleRate = 48000): Uint8Array {
+  const numChannels = 2;
+  const bitsPerSample = 16;
+  const bytesPerSample = bitsPerSample / 8;
+  const blockAlign = numChannels * bytesPerSample;
+  const byteRate = sampleRate * blockAlign;
+  const buffer = new ArrayBuffer(44);
+  const view = new DataView(buffer);
+
+  writeAscii(view, 0, 'RIFF');
+  view.setUint32(4, 36 + dataByteLength, true);
+  writeAscii(view, 8, 'WAVE');
+  writeAscii(view, 12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeAscii(view, 36, 'data');
+  view.setUint32(40, dataByteLength, true);
+  return new Uint8Array(buffer);
+}
+
+/**
  * 将左右声道（左=我方麦克风，右=对方系统内录）编码为无损 16-bit PCM WAV 字节流。
  * 音频导出格式严格锁定为 WAV。
  */

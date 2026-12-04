@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { Sparkles, Plus, Trash2, FileDown, AudioLines, FileText, Copy, Eye } from 'lucide-react';
+import { Sparkles, Plus, Trash2, FileDown, AudioLines, FileText, Copy, Check, Eye, Pencil } from 'lucide-react';
 import { renderSafeMarkdown } from '../services/security/sanitize';
 import { getAiProviderMeta } from '../config/ai-providers';
 import { summarizeSessionWithAi } from '../services/ai/ai-client';
@@ -18,6 +18,8 @@ export function SummaryView() {
 
   const [showNewTpl, setShowNewTpl] = useState(false);
   const [showTplPreview, setShowTplPreview] = useState(false);
+  const [editingTplId, setEditingTplId] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
   const [newTplName, setNewTplName] = useState('');
   const [newTplDesc, setNewTplDesc] = useState('');
   const [newTplPrompt, setNewTplPrompt] = useState(
@@ -96,12 +98,21 @@ export function SummaryView() {
   const handleCreateTemplate = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTplName.trim()) return;
-    store.addCustomTemplate({
-      name: newTplName.trim(),
-      description: newTplDesc.trim() || '自定义总结模板',
-      systemPrompt: '你是专业语音记录整理助手，请输出结构化、人类阅读友好的 Markdown 总结。',
-      userPromptTemplate: newTplPrompt,
-    });
+    if (editingTplId) {
+      store.updateCustomTemplate(editingTplId, {
+        name: newTplName.trim(),
+        description: newTplDesc.trim() || '自定义总结模板',
+        userPromptTemplate: newTplPrompt,
+      });
+    } else {
+      store.addCustomTemplate({
+        name: newTplName.trim(),
+        description: newTplDesc.trim() || '自定义总结模板',
+        systemPrompt: '你是专业语音记录整理助手，请输出结构化、人类阅读友好的 Markdown 总结。',
+        userPromptTemplate: newTplPrompt,
+      });
+    }
+    setEditingTplId(null);
     setNewTplName('');
     setNewTplDesc('');
     setShowNewTpl(false);
@@ -253,17 +264,40 @@ export function SummaryView() {
                     </span>
                   </div>
                   {!tpl.isBuiltin && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        store.deleteCustomTemplate(tpl.id);
-                      }}
-                      className="p-1 rounded-lg hover:bg-red-500/10 text-red-500"
-                      title="删除自定义模板"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingTplId(tpl.id);
+                          setNewTplName(tpl.name);
+                          setNewTplDesc(tpl.description);
+                          setNewTplPrompt(tpl.userPromptTemplate);
+                          setShowNewTpl(true);
+                        }}
+                        className="p-1 rounded-lg hover:bg-blue-500/10"
+                        style={{ color: 'var(--vk-accent)' }}
+                        aria-label="编辑自定义模板"
+                        title="编辑自定义模板"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (window.confirm(`确定要删除自定义模板“${tpl.name}”吗？`)) {
+                            store.deleteCustomTemplate(tpl.id);
+                          }
+                        }}
+                        className="p-1 rounded-lg hover:bg-red-500/10"
+                        style={{ color: 'var(--vk-red)' }}
+                        aria-label="删除自定义模板"
+                        title="删除自定义模板"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   )}
                 </div>
                 <p className="text-xs mt-1" style={{ color: 'var(--vk-text-secondary)' }}>
@@ -292,7 +326,7 @@ export function SummaryView() {
               {willUseAudioMultimodal ? (
                 <>
                   <AudioLines className="w-3.5 h-3.5" style={{ color: 'var(--vk-indigo)' }} />
-                  当前将直接向 {aiMeta.name} 传递原始无损 WAV 音频进行多模态总结
+                  当前将向 {aiMeta.name} 直传 16kHz 单声道 WAV 音频（建议 ≤9 分钟）进行多模态总结
                 </>
               ) : (
                 <>
@@ -311,9 +345,26 @@ export function SummaryView() {
                   checked={preferMultimodal}
                   onChange={(e) => setPreferMultimodal(e.target.checked)}
                 />
-                直传原始音频
+                音频直传 (≤9min)
               </label>
             )}
+
+            <button
+              type="button"
+              disabled={!activeSession?.summaryMarkdown}
+              onClick={() => {
+                if (!activeSession?.summaryMarkdown) return;
+                void navigator.clipboard.writeText(activeSession.summaryMarkdown).then(() => {
+                  setCopiedSummary(true);
+                  setTimeout(() => setCopiedSummary(false), 1800);
+                });
+              }}
+              className="vk-pressable px-3 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1.5 disabled:opacity-40"
+              style={{ borderColor: 'var(--vk-border)' }}
+            >
+              {copiedSummary ? <Check className="w-3.5 h-3.5" style={{ color: 'var(--vk-green)' }} /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedSummary ? '已复制' : '复制'}
+            </button>
 
             <button
               type="button"
@@ -366,7 +417,7 @@ export function SummaryView() {
             </div>
           ) : (
             <article
-              className="prose prose-sm max-w-none leading-relaxed"
+              className="vk-prose max-w-none"
               dangerouslySetInnerHTML={{
                 __html: renderSafeMarkdown(activeSession.summaryMarkdown),
               }}

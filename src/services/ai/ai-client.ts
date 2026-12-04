@@ -17,6 +17,17 @@ export interface AiRunOptions {
   bridge: PlatformBridge;
 }
 
+function formatUpstreamError(providerName: string, status: number, bodyText: string): string {
+  const snippet = bodyText.slice(0, 220);
+  if (status === 401 || status === 403) {
+    return `${providerName} 鉴权失败 (${status})：API Key 无效、已过期或权限不足。${snippet}`;
+  }
+  if (status === 429) {
+    return `${providerName} 请求受限 (${status})：已触发速率限制或免费额度耗尽，请稍后重试。${snippet}`;
+  }
+  return `${providerName} 请求失败 (${status}): ${snippet}`;
+}
+
 export async function runAiTextCompletion(
   opts: AiRunOptions,
   systemPrompt: string,
@@ -50,7 +61,7 @@ export async function runAiTextCompletion(
       }),
     });
     if (!resp.ok) {
-      throw new Error(`${meta.name} 请求失败 (${resp.status}): ${resp.bodyText.slice(0, 220)}`);
+      throw new Error(formatUpstreamError(meta.name, resp.status, resp.bodyText));
     }
     const json = JSON.parse(resp.bodyText) as { content?: Array<{ type: string; text?: string }> };
     return (json.content?.find((c) => c.type === 'text')?.text ?? '').trim();
@@ -73,7 +84,7 @@ export async function runAiTextCompletion(
       }),
     });
     if (!resp.ok) {
-      throw new Error(`Gemini 请求失败 (${resp.status}): ${resp.bodyText.slice(0, 220)}`);
+      throw new Error(formatUpstreamError('Gemini', resp.status, resp.bodyText));
     }
     const json = JSON.parse(resp.bodyText) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
@@ -103,7 +114,7 @@ export async function runAiTextCompletion(
     }),
   });
   if (!resp.ok) {
-    throw new Error(`${meta.name} 请求失败 (${resp.status}): ${resp.bodyText.slice(0, 220)}`);
+    throw new Error(formatUpstreamError(meta.name, resp.status, resp.bodyText));
   }
   const json = JSON.parse(resp.bodyText) as {
     choices?: Array<{ message?: { content?: string } }>;
@@ -125,6 +136,9 @@ export async function runAiAudioCompletion(
     opts.providerId === 'custom-openai' || opts.providerId === 'custom-claude'
       ? opts.config.customFormat
       : meta.format;
+  if (format === 'claude' || format === 'mcp') {
+    throw new Error(`${meta.name}（Claude Messages / MCP 格式）暂不支持直接接收音频多模态载荷，请取消勾选音频直传并先转写后总结。`);
+  }
   const audioBase64 = uint8ArrayToBase64(wavBytes);
 
   if (format === 'gemini') {
@@ -242,13 +256,21 @@ export async function translateTextWithAi(
   text: string,
   sourceLang: SupportedLanguageCode,
   targetLang: SupportedLanguageCode,
+  recentContext?: Array<{ text: string; translation?: string }>,
 ): Promise<string> {
   const src = getLanguageOption(sourceLang).name;
   const tgt = getLanguageOption(targetLang).name;
+  const ctxLines =
+    recentContext && recentContext.length > 0
+      ? `最近上下文（仅作术语与指代参考，请勿重复输出上下文）：\n${recentContext
+          .slice(-4)
+          .map((c) => `- ${c.text}${c.translation ? ` => ${c.translation}` : ''}`)
+          .join('\n')}\n\n`
+      : '';
   return await runAiTextCompletion(
     opts,
-    '你是实时同声传译译员。仅输出自然流畅的目标语言译文，不要解释或加引号。',
-    `请将以下${src}语音内容精准翻译成${tgt}：\n${text}`,
+    '你是实时同声传译译员。仅输出当前句自然流畅的目标语言译文，不要解释、不加引号、不重复上下文。',
+    `${ctxLines}请将以下${src}语音内容精准翻译成${tgt}：\n${text}`,
   );
 }
 
@@ -278,6 +300,8 @@ export async function translateAudioDirectWithAi(
   }
 }
 
+const MAX_INLINE_AUDIO_BYTES = 18 * 1024 * 1024; // ~9.5 min 16kHz mono WAV，保留 base64 膨胀余量
+
 export async function summarizeSessionWithAi(params: {
   opts: AiRunOptions;
   template: SummaryTemplate;
@@ -295,22 +319,30 @@ export async function summarizeSessionWithAi(params: {
     .join('\n');
 
   if (params.preferMultimodalAudio && params.wavBytes && params.wavBytes.byteLength > 44) {
-    const prompt = params.template.userPromptTemplate
-      .replaceAll('{{sourceLanguage}}', src)
-      .replaceAll('{{targetLanguage}}', tgt)
-      .replaceAll(
-        '{{content}}',
-        transcriptText
-          ? `（请结合原始双轨录音音频与以下辅助转写稿进行总结）\n${transcriptText}`
-          : '（请直接根据随附原始录音音频生成完整总结，并尽可能区分说话人）',
+    if (params.wavBytes.byteLength > MAX_INLINE_AUDIO_BYTES) {
+      if (!transcriptText.trim()) {
+        throw new Error(
+          `当前录音 16kHz 音频体积约 ${(params.wavBytes.byteLength / (1024 * 1024)).toFixed(1)}MB（超过 18MB 内联多模态上限），请先在「录音室」或「历史记录」点击「重新转写」生成逐字稿后再总结。`,
+        );
+      }
+    } else {
+      const prompt = params.template.userPromptTemplate
+        .replaceAll('{{sourceLanguage}}', src)
+        .replaceAll('{{targetLanguage}}', tgt)
+        .replaceAll(
+          '{{content}}',
+          transcriptText
+            ? `（请结合原始双轨录音音频与以下辅助转写稿进行总结）\n${transcriptText}`
+            : '（请直接根据随附原始录音音频生成完整总结，并尽可能区分说话人）',
+        );
+      const markdown = await runAiAudioCompletion(
+        params.opts,
+        params.template.systemPrompt,
+        prompt,
+        params.wavBytes,
       );
-    const markdown = await runAiAudioCompletion(
-      params.opts,
-      params.template.systemPrompt,
-      prompt,
-      params.wavBytes,
-    );
-    return { markdown, mode: 'audio-multimodal' };
+      return { markdown, mode: 'audio-multimodal' };
+    }
   }
 
   if (!transcriptText.trim()) {

@@ -42,20 +42,48 @@ fn update_global_shortcut(
     shortcut: String,
 ) -> Result<(), String> {
     let gsm = app.global_shortcut();
-    let _ = gsm.unregister_all();
-    if shortcut.trim().is_empty() {
+    let prev_shortcut = state
+        .current_shortcut
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    let next_trimmed = shortcut.trim().to_string();
+    if next_trimmed == prev_shortcut {
         return Ok(());
     }
+
+    if !prev_shortcut.is_empty() {
+        let _ = gsm.unregister(prev_shortcut.as_str());
+    }
+
+    if next_trimmed.is_empty() {
+        if let Ok(mut guard) = state.current_shortcut.lock() {
+            *guard = String::new();
+        }
+        return Ok(());
+    }
+
     let handle = app.clone();
-    gsm.on_shortcut(shortcut.as_str(), move |_app, _shortcut, event| {
+    if let Err(err) = gsm.on_shortcut(next_trimmed.as_str(), move |_app, _shortcut, event| {
         if event.state() == ShortcutState::Pressed {
             let _ = handle.emit("vk-toggle-recording-shortcut", ());
         }
-    })
-    .map_err(|e| format!("注册全局快捷键失败: {e}"))?;
+    }) {
+        // 注册新快捷键失败时恢复旧快捷键，避免快捷键彻底丢失
+        if !prev_shortcut.is_empty() {
+            let rollback_handle = app.clone();
+            let _ = gsm.on_shortcut(prev_shortcut.as_str(), move |_app, _shortcut, event| {
+                if event.state() == ShortcutState::Pressed {
+                    let _ = rollback_handle.emit("vk-toggle-recording-shortcut", ());
+                }
+            });
+        }
+        return Err(format!("注册全局快捷键失败: {err}"));
+    }
 
     if let Ok(mut guard) = state.current_shortcut.lock() {
-        *guard = shortcut;
+        *guard = next_trimmed;
     }
     Ok(())
 }
@@ -107,6 +135,10 @@ pub fn run() {
                         }
                     }
                     "quit" => {
+                        let _ = app
+                            .state::<AppRuntimeState>()
+                            .audio_manager
+                            .finalize_active_capture_sync(None);
                         app.exit(0);
                     }
                     _ => {}
@@ -133,6 +165,13 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon);
             }
             tray_builder.build(app)?;
+
+            // 自启传参 --minimized 时隐藏主窗口直接驻留系统托盘
+            if std::env::args().any(|arg| arg == "--minimized") {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
 
             // 注册默认全局快捷键 CommandOrControl+Shift+R
             let app_handle = app.handle().clone();
@@ -173,6 +212,7 @@ pub fn run() {
             audio::resume_audio_capture,
             audio::stop_audio_capture,
             storage::get_data_directory,
+            storage::list_sessions_from_disk,
             storage::save_session_data,
             storage::read_session_live_queue,
             storage::read_session_summary,

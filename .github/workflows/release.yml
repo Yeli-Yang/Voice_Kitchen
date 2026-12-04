@@ -48,6 +48,22 @@ jobs:
           npm --prefix mcp-server ci
           npm run mcp:build
 
+      - name: Run typecheck & unit tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            echo "name=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            VER=$(node -p "require('./package.json').version")
+            echo "name=v${VER}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Fetch lightweight local Whisper model (<200MB budget)
         run: npm run fetch:whisper
 
@@ -56,24 +72,25 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "语音厨房 Voice Kitchen ${{ github.ref_name }}"
+          tagName: ${{ steps.tag.outputs.name }}
+          releaseName: "语音厨房 Voice Kitchen ${{ steps.tag.outputs.name }}"
           releaseBody: |
-            ## 语音厨房 · Voice Kitchen ${{ github.ref_name }}
+            ## 语音厨房 · Voice Kitchen ${{ steps.tag.outputs.name }}
 
             Apple Design 风格的跨平台双轨录音、实时 STT、AI 翻译与多模态总结应用。
 
             ### 资产说明
-            - **Windows 安装包 (`VoiceKitchen_*_x64-setup.exe`)**：已内嵌 `ggml-base-q5_1.bin` (~57MB) 本地量化 Whisper 模型，安装包约 ~57 MiB（`<200MB`）。
-            - **macOS 安装包 (`VoiceKitchen_*.dmg`)**：分别提供 Apple Silicon (`aarch64`) 与 Intel (`x86_64`) 原生包。
-            - **Web PWA 静态发布包 (`voice-kitchen-web-*.zip`)**：可直接部署到任意静态站点或本地 HTTP 服务。
+            - **Windows 安装包 (`VoiceKitchen_*_x64-setup.exe`)**：已内嵌 `ggml-base-q5_1.bin` (~57MB) 本地量化 Whisper 模型，安装包约 `<200MB`；如需内置 `whisper.cpp` 离线转写，请在系统 `PATH` 或安装目录 `binaries/` 放置 `whisper-cli.exe`。
+            - **macOS 安装包 (`VoiceKitchen_*.dmg`)**：分别提供 Apple Silicon (`aarch64`) 与 Intel (`x86_64`) 原生包。系统内录需安装 BlackHole 等虚拟回环声卡，并在「音频 MIDI 设置」启用多输出设备。
+            - **Web PWA 静态发布包 (`voice-kitchen-web-*.zip`)**：可直接部署到 Cloudflare Workers / 任意静态站点。
             - **合规本地 MCP Server (`voice-kitchen-mcp-*.zip`)**：兼容官方 Claude Code、Cursor、Codex CLI、Gemini CLI、Hermes、OpenClaw（零 OAuth / 零反代）。
+            - **校验文件 (`SHA256SUMS.txt`)**：包含 Web、MCP 与各平台分发包校验摘要。
 
             ### 核心特性
-            - Windows WASAPI Loopback / macOS 系统内录 + 麦克风双轨采集与发言人区分
-            - 17 种内置 STT（默认 **Azure 中国语音**，标注免费额度与 ≤10 字特点说明）+ 自定义 API / 本地命令
+            - Windows WASAPI Loopback / macOS 虚拟回环 + 麦克风双轨采集与发言人区分
+            - 17 种内置 STT（默认 **Azure 中国语音**，含每月 5 小时免费 F0 额度）+ 自定义 API / 本地命令 + 录后「重新转写」
             - 12 种 AI 接入（支持 OpenAI / Claude 双格式自定义 API 与音频多模态直传）
-            - 内置 **通用会议模板**（140字核心结论 + SMART 待办）与 **技术支持模板**（客户沟通小结格式），支持自定义模板
+            - 内置 **通用会议模板** 与 **技术支持模板**，支持自定义与编辑模板
             - 锁定导出格式：音频 **WAV** · 转写 **MD / DOCX** · 总结 **PDF**
           releaseDraft: false
           prerelease: false
@@ -98,21 +115,28 @@ jobs:
           npm --prefix mcp-server ci
           npm run mcp:build
 
-      - name: Package Web & MCP archives
+      - name: Package Web, MCP archives & SHA256SUMS
         run: |
-          TAG="${{ github.ref_name }}"
-          [ -z "$TAG" ] && TAG="v1.0.0"
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v$(node -p "require('./package.json').version")"
+          fi
           (cd dist && zip -r "../voice-kitchen-web-${TAG}.zip" .)
           mkdir -p mcp-bundle/mcp-server
           cp -r mcp-server/dist mcp-bundle/mcp-server/
           cp mcp-server/package.json mcp-server/package-lock.json mcp-bundle/mcp-server/
           cp -r skills mcp-bundle/
           (cd mcp-bundle && zip -r "../voice-kitchen-mcp-${TAG}.zip" .)
+          sha256sum "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" > SHA256SUMS.txt
 
-      - name: Upload Web & MCP zips to Release
+      - name: Upload Web, MCP & checksums to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ github.ref_name }}"
-          [ -z "$TAG" ] && TAG="v1.0.0"
-          gh release upload "$TAG" "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" --clobber
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v$(node -p "require('./package.json').version")"
+          fi
+          gh release upload "$TAG" "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" SHA256SUMS.txt --clobber

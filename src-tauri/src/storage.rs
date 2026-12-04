@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 pub fn validate_session_id(session_id: &str) -> Result<(), String> {
     let ok = session_id.len() >= 3
@@ -16,6 +18,23 @@ pub fn validate_session_id(session_id: &str) -> Result<(), String> {
         return Err(format!("无效的会话 ID: {session_id}"));
     }
     Ok(())
+}
+
+pub fn sanitize_file_stem(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            _ if c.is_control() => '-',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "voice-kitchen-audio".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 pub fn data_root_dir() -> PathBuf {
@@ -59,6 +78,58 @@ pub fn get_data_directory() -> String {
     let root = data_root_dir();
     let _ = fs::create_dir_all(root.join("sessions"));
     root.to_string_lossy().to_string()
+}
+
+#[tauri::command]
+pub async fn list_sessions_from_disk() -> Result<Vec<serde_json::Value>, String> {
+    tokio::task::spawn_blocking(move || {
+        let root = sessions_dir();
+        if !root.exists() {
+            return Ok(Vec::new());
+        }
+        let mut list = Vec::new();
+        let Ok(entries) = fs::read_dir(&root) else {
+            return Ok(Vec::new());
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let session_file = path.join("session.json");
+            let Ok(raw) = fs::read_to_string(&session_file) else {
+                continue;
+            };
+            let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            let wav_file = path.join("audio.wav");
+            if wav_file.exists() {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "wavPath".to_string(),
+                        serde_json::Value::String(wav_file.to_string_lossy().to_string()),
+                    );
+                    if let Ok(meta) = fs::metadata(&wav_file) {
+                        obj.insert(
+                            "wavSizeBytes".to_string(),
+                            serde_json::Value::Number(serde_json::Number::from(meta.len())),
+                        );
+                    }
+                }
+            }
+            list.push(val);
+        }
+
+        list.sort_by(|a, b| {
+            let ca = a.get("createdAt").and_then(|v| v.as_u64()).unwrap_or(0);
+            let cb = b.get("createdAt").and_then(|v| v.as_u64()).unwrap_or(0);
+            cb.cmp(&ca)
+        });
+        Ok(list)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -189,15 +260,39 @@ pub async fn read_session_summary(session_id: String) -> Result<Option<SessionSu
 }
 
 #[tauri::command]
-pub async fn export_session_wav(session_id: String, dest_path: String) -> Result<(), String> {
+pub async fn export_session_wav(
+    app: AppHandle,
+    session_id: String,
+    suggested_name: String,
+) -> Result<bool, String> {
+    let wav_path = session_dir_checked(&session_id)?.join("audio.wav");
+    if !wav_path.exists() {
+        return Err("本地会话音频文件 audio.wav 不存在".into());
+    }
+
+    let safe_stem = sanitize_file_stem(suggested_name.trim_end_matches(".wav"));
+    let default_name = format!("{safe_stem}.wav");
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&default_name)
+        .add_filter("无损 WAV 音频", &["wav"])
+        .save_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+
+    let picked = rx.await.map_err(|_| "保存对话框通信已取消".to_string())?;
+    let Some(file_path) = picked else {
+        return Ok(false);
+    };
+    let dest_path = file_path
+        .into_path()
+        .map_err(|e| format!("所选保存路径不可写: {e}"))?;
+
     tokio::task::spawn_blocking(move || {
-        let wav_path = session_dir_checked(&session_id)?.join("audio.wav");
-        if !wav_path.exists() {
-            return Err("本地会话音频文件 audio.wav 不存在".into());
-        }
-        fs::copy(&wav_path, PathBuf::from(&dest_path))
-            .map_err(|e| format!("导出 WAV 文件失败: {e}"))?;
-        Ok(())
+        fs::copy(&wav_path, &dest_path).map_err(|e| format!("导出 WAV 文件失败: {e}"))?;
+        Ok(true)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -274,7 +369,13 @@ pub async fn read_session_wav_16k_base64(session_id: String) -> Result<String, S
 }
 
 #[tauri::command]
-pub async fn delete_session_data(session_id: String) -> Result<(), String> {
+pub async fn delete_session_data(
+    state: State<'_, crate::AppRuntimeState>,
+    session_id: String,
+) -> Result<(), String> {
+    if state.audio_manager.active_session_id().as_deref() == Some(session_id.as_str()) {
+        return Err("当前会话正在录制中，请先结束录音再删除".into());
+    }
     tokio::task::spawn_blocking(move || {
         let dir = session_dir_checked(&session_id)?;
         if dir.exists() {
@@ -309,13 +410,31 @@ struct LocalSttCommandFile {
 }
 
 #[tauri::command]
-pub async fn save_local_stt_command(command: String) -> Result<(), String> {
+pub async fn save_local_stt_command(app: AppHandle, command: String) -> Result<bool, String> {
+    if !command.trim().is_empty() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .message(format!(
+                "即将授权并保存本地 STT 执行命令（不含 Shell，仅支持参数列表调用）：\n\n{command}\n\n请确认该命令来源可信。"
+            ))
+            .title("安全确认 · 保存本地 STT 命令")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancel)
+            .show(move |confirmed| {
+                let _ = tx.send(confirmed);
+            });
+        let confirmed = rx.await.unwrap_or(false);
+        if !confirmed {
+            return Ok(false);
+        }
+    }
+
     tokio::task::spawn_blocking(move || {
         let path = data_root_dir().join("local_stt.json");
         let payload = serde_json::to_string_pretty(&LocalSttCommandFile { command })
             .map_err(|e| e.to_string())?;
         atomic_write_bytes(&path, payload.as_bytes())?;
-        Ok(())
+        Ok(true)
     })
     .await
     .map_err(|e| e.to_string())?

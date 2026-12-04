@@ -251,7 +251,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     shortDesc: '兼容 OpenAI 协议，自由接入端点',
     isFree: false,
     category: 'custom',
-    defaultEndpoint: 'https://your-stt-endpoint/v1/audio/transcriptions',
+    defaultEndpoint: '',
     defaultModel: 'whisper-1',
     requiresKey: false,
     supportsDiarization: false,
