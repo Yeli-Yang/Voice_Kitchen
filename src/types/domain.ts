@@ -35,6 +35,32 @@ export type AiProviderId =
 
 export type CustomApiFormat = 'openai' | 'claude';
 
+export type WebSearchMode = 'auto' | 'native-only' | 'external-only';
+export type ExternalSearchProviderId = 'tavily' | 'bocha' | 'brave' | 'searxng';
+
+export interface WebSearchSettings {
+  mode: WebSearchMode;
+  externalProvider: ExternalSearchProviderId;
+  apiKey: string;
+  endpoint: string;
+  maxResults: number;
+}
+
+export interface WebSearchCitation {
+  title: string;
+  url: string;
+  snippet?: string;
+}
+
+export type AiMultimodalSource = 'endpoint' | 'probe' | 'override' | 'rule';
+
+export interface AiDiscoveredModel {
+  id: string;
+  label?: string;
+  supportsAudio?: boolean | null;
+  source?: 'endpoint' | 'rule';
+}
+
 export interface SttProviderMeta {
   id: SttProviderId;
   name: string;
@@ -86,6 +112,10 @@ export interface AiProviderConfig {
   model: string;
   customFormat: CustomApiFormat;
   supportsAudioMultimodalOverride?: boolean;
+  detectedAudioMultimodal?: boolean;
+  detectedAudioMultimodalModel?: string;
+  detectedAudioMultimodalSource?: 'endpoint' | 'probe';
+  cachedModels?: AiDiscoveredModel[];
 }
 
 export type SpeakerRole = 'me' | 'remote' | 'unknown';
@@ -130,6 +160,11 @@ export interface RecordingSession {
   summaryMarkdown?: string;
   summaryTemplateId?: string;
   summaryMode?: 'audio-multimodal' | 'transcript-text' | 'mcp-agent';
+  summaryTargetLanguage?: SupportedLanguageCode;
+  summaryUpdatedAt?: number;
+  summaryWebSearchUsed?: boolean;
+  summaryWebSearchMode?: 'native' | 'external';
+  summaryCitations?: WebSearchCitation[];
   speakerNames: Record<string, string>;
 }
 
@@ -157,4 +192,5 @@ export interface SystemSettings {
   exportDirectory: string;
   sessionOnlyKeys?: boolean;
   onboardingDismissed?: boolean;
+  webSearch: WebSearchSettings;
 }

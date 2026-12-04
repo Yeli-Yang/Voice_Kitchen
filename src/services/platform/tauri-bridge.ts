@@ -10,6 +10,7 @@ import type { PlatformBridge, PlatformHttpResponse } from './platform-bridge';
 
 interface NativeChunkPayload {
   sessionId: string;
+  channel?: 'mic' | 'sys' | 'mixed';
   micI16Base64: string;
   sysI16Base64: string;
   sampleRate: number;
@@ -57,6 +58,7 @@ export function createTauriBridge(): PlatformBridge {
       unlistenChunk = await listen<NativeChunkPayload>('vk-audio-chunk', (ev) => {
         options.onChunk({
           sessionId: ev.payload.sessionId,
+          channel: ev.payload.channel,
           micSamples: decodeI16Base64ToFloat32(ev.payload.micI16Base64),
           sysSamples: decodeI16Base64ToFloat32(ev.payload.sysI16Base64),
           sampleRate: ev.payload.sampleRate || 16000,

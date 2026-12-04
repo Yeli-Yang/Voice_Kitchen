@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { SupportedLanguageCode } from '../types/domain';
 
 export type RecordingStatus = 'idle' | 'recording' | 'paused';
 
@@ -15,11 +16,23 @@ interface RuntimeState {
   pipelineMessage: string | null;
   pipelineError: string | null;
   setPipelineStatus: (message: string | null, error?: string | null) => void;
+  summarizingSessionId: string | null;
+  summarizingTemplateId: string | null;
+  summarizingTargetLanguage: SupportedLanguageCode | null;
+  summarizingWebSearch: boolean;
+  summarizingError: string | null;
+  setSummarizingState: (patch: {
+    sessionId: string | null;
+    templateId?: string | null;
+    targetLanguage?: SupportedLanguageCode | null;
+    webSearch?: boolean;
+    error?: string | null;
+  }) => void;
   resetRuntime: () => void;
 }
 
 /**
- * 非持久化高频运行时状态 Store：承载 20fps 波形电平、正在录制的会话 ID 与流水线提示，避免触发持久化序列化。
+ * 非持久化高频运行时状态 Store：承载 20fps 波形电平、正在录制的会话 ID、正在执行总结的会话与流水线提示，避免触发持久化序列化。
  */
 export const useRuntimeStore = create<RuntimeState>()((set) => ({
   recordingStatus: 'idle',
@@ -37,6 +50,34 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
     set((state) => ({
       pipelineMessage,
       pipelineError: pipelineError === undefined ? state.pipelineError : pipelineError,
+    })),
+  summarizingSessionId: null,
+  summarizingTemplateId: null,
+  summarizingTargetLanguage: null,
+  summarizingWebSearch: false,
+  summarizingError: null,
+  setSummarizingState: (patch) =>
+    set((state) => ({
+      summarizingSessionId: patch.sessionId,
+      summarizingTemplateId:
+        patch.templateId === undefined
+          ? patch.sessionId === null
+            ? null
+            : state.summarizingTemplateId
+          : patch.templateId,
+      summarizingTargetLanguage:
+        patch.targetLanguage === undefined
+          ? patch.sessionId === null
+            ? null
+            : state.summarizingTargetLanguage
+          : patch.targetLanguage,
+      summarizingWebSearch:
+        patch.webSearch === undefined
+          ? patch.sessionId === null
+            ? false
+            : state.summarizingWebSearch
+          : patch.webSearch,
+      summarizingError: patch.error === undefined ? state.summarizingError : patch.error,
     })),
   resetRuntime: () =>
     set({

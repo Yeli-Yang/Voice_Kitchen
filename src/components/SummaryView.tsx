@@ -1,35 +1,53 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { Sparkles, Plus, Trash2, FileDown, AudioLines, FileText, Copy, Check, Eye, Pencil } from 'lucide-react';
-import { renderSafeMarkdown } from '../services/security/sanitize';
-import { getAiProviderMeta } from '../config/ai-providers';
-import { summarizeSessionWithAi } from '../services/ai/ai-client';
+import {
+  AudioLines,
+  Check,
+  Clock,
+  Copy,
+  FileDown,
+  FileText,
+  Globe,
+  Languages,
+  LayoutTemplate,
+  Loader2,
+  RefreshCw,
+  Search,
+  Sparkles,
+} from 'lucide-react';
+import { getAiProviderMeta, supportsNativeWebSearch } from '../config/ai-providers';
+import { getLanguageOption, SUPPORTED_LANGUAGES } from '../config/languages';
+import { getExternalSearchProviderMeta, isExternalSearchReady } from '../services/ai/web-search';
 import { exportSummaryToPdf } from '../services/export/pdf-export';
+import { formatTimestamp } from '../services/export/text-export';
 import { getPlatformBridge } from '../services/platform';
+import { renderSafeMarkdown } from '../services/security/sanitize';
+import { runSessionSummary } from '../services/summary-controller';
 import { evaluateCapabilities, useAppStore } from '../store/app-store';
+import { useRuntimeStore } from '../store/runtime-store';
+import type { SupportedLanguageCode } from '../types/domain';
 import { APPLE_SPRING_CRISP, MultimodalBadge } from './SpringPrimitives';
 
 export function SummaryView() {
   const store = useAppStore();
+  const runtime = useRuntimeStore();
   const bridge = getPlatformBridge();
-  const [generating, setGenerating] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [sessionSearch, setSessionSearch] = useState('');
   const [preferMultimodal, setPreferMultimodal] = useState(true);
-
-  const [showNewTpl, setShowNewTpl] = useState(false);
-  const [showTplPreview, setShowTplPreview] = useState(false);
-  const [editingTplId, setEditingTplId] = useState<string | null>(null);
-  const [copiedSummary, setCopiedSummary] = useState(false);
-  const [newTplName, setNewTplName] = useState('');
-  const [newTplDesc, setNewTplDesc] = useState('');
-  const [newTplPrompt, setNewTplPrompt] = useState(
-    '请以 {{targetLanguage}} 生成结构化总结，保留关键决定与待办：\n\n{{content}}',
+  const [enableWebSearch, setEnableWebSearch] = useState(false);
+  const [targetLanguage, setTargetLanguage] = useState<SupportedLanguageCode>(
+    store.settings.targetLanguage,
   );
+  const [copiedSummary, setCopiedSummary] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
 
-  const activeSession = store.sessions.find((s) => s.id === store.activeSessionId) ?? store.sessions[0];
+  const activeSession =
+    store.sessions.find((s) => s.id === store.activeSessionId) ?? store.sessions[0];
   const activeTemplate =
     store.templates.find((t) => t.id === store.selectedTemplateId) ?? store.templates[0];
   const aiMeta = getAiProviderMeta(store.activeAiId);
+
   const caps = evaluateCapabilities({
     sttEnabled: store.sttEnabled,
     activeSttId: store.activeSttId,
@@ -41,6 +59,19 @@ export function SummaryView() {
   });
 
   const willUseAudioMultimodal = caps.aiMultimodal && preferMultimodal;
+
+  // 切换选中会话时，自动同步该会话上次总结的模板与目标语言（若无则使用全局默认目标语言）
+  useEffect(() => {
+    if (!activeSession) return;
+    setTargetLanguage(activeSession.summaryTargetLanguage ?? store.settings.targetLanguage);
+    if (
+      activeSession.summaryTemplateId &&
+      store.templates.some((t) => t.id === activeSession.summaryTemplateId)
+    ) {
+      store.setSelectedTemplateId(activeSession.summaryTemplateId);
+    }
+    setLocalError(null);
+  }, [activeSession?.id]);
 
   // 桌面端挂载时从磁盘同步 MCP / Agent 写回的 summaryMarkdown
   useEffect(() => {
@@ -57,362 +88,464 @@ export function SummaryView() {
     });
   }, [bridge, activeSession?.id]);
 
+  const summarizingSession = runtime.summarizingSessionId
+    ? store.sessions.find((s) => s.id === runtime.summarizingSessionId)
+    : undefined;
+  const summarizingTemplate = runtime.summarizingTemplateId
+    ? store.templates.find((t) => t.id === runtime.summarizingTemplateId)
+    : undefined;
+  const isCurrentSummarizing = Boolean(
+    activeSession && runtime.summarizingSessionId === activeSession.id,
+  );
+  const isBusyAny = Boolean(runtime.summarizingSessionId);
+
+  const filteredSessions = store.sessions.filter((s) => {
+    const q = sessionSearch.trim().toLowerCase();
+    if (!q) return true;
+    return s.title.toLowerCase().includes(q);
+  });
+
   const handleGenerate = async () => {
-    if (!activeSession) return;
-    setGenerating(true);
-    setErrorMsg(null);
+    if (!activeSession || !activeTemplate) return;
+    setLocalError(null);
     try {
-      const wavBytes = willUseAudioMultimodal
-        ? (await bridge.readSessionWav16k(activeSession.id)) ?? undefined
-        : undefined;
-      const result = await summarizeSessionWithAi({
-        opts: {
-          providerId: store.activeAiId,
-          config: store.aiConfigs[store.activeAiId],
-          bridge,
-        },
-        template: activeTemplate,
-        sourceLang: activeSession.sourceLanguage,
-        targetLang: store.settings.targetLanguage,
-        segments: activeSession.segments,
-        wavBytes,
-        preferMultimodalAudio: willUseAudioMultimodal,
+      await runSessionSummary({
+        sessionId: activeSession.id,
+        templateId: activeTemplate.id,
+        targetLanguage,
+        preferMultimodal: willUseAudioMultimodal,
+        enableWebSearch,
       });
-      store.updateSessionSummary(
-        activeSession.id,
-        result.markdown,
-        activeTemplate.id,
-        result.mode,
-      );
-      const updated = useAppStore.getState().sessions.find((s) => s.id === activeSession.id);
-      if (updated) {
-        await bridge.saveSessionData(activeSession.id, JSON.stringify(updated, null, 2));
-      }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '生成总结失败');
-    } finally {
-      setGenerating(false);
+      setLocalError(err instanceof Error ? err.message : '生成总结失败');
     }
   };
 
-  const handleCreateTemplate = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newTplName.trim()) return;
-    if (editingTplId) {
-      store.updateCustomTemplate(editingTplId, {
-        name: newTplName.trim(),
-        description: newTplDesc.trim() || '自定义总结模板',
-        userPromptTemplate: newTplPrompt,
-      });
-    } else {
-      store.addCustomTemplate({
-        name: newTplName.trim(),
-        description: newTplDesc.trim() || '自定义总结模板',
-        systemPrompt: '你是专业语音记录整理助手，请输出结构化、人类阅读友好的 Markdown 总结。',
-        userPromptTemplate: newTplPrompt,
-      });
-    }
-    setEditingTplId(null);
-    setNewTplName('');
-    setNewTplDesc('');
-    setShowNewTpl(false);
-  };
+  const webSearchSettings = store.settings.webSearch;
+  const nativeSearchCap = supportsNativeWebSearch(
+    store.activeAiId,
+    store.aiConfigs[store.activeAiId]?.model,
+  );
+  const externalSearchReady = isExternalSearchReady(webSearchSettings);
+  const externalSearchMeta = getExternalSearchProviderMeta(
+    webSearchSettings?.externalProvider ?? 'tavily',
+  );
+  const willUseExternal =
+    webSearchSettings?.mode === 'external-only' ||
+    (webSearchSettings?.mode !== 'native-only' && !nativeSearchCap.supported);
+  const webSearchAvailable =
+    webSearchSettings?.mode === 'external-only'
+      ? externalSearchReady
+      : webSearchSettings?.mode === 'native-only'
+        ? nativeSearchCap.supported
+        : nativeSearchCap.supported || externalSearchReady;
+
+  const activeUsedTemplateName = activeSession?.summaryTemplateId
+    ? store.templates.find((t) => t.id === activeSession.summaryTemplateId)?.name ??
+      activeSession.summaryTemplateId
+    : null;
+  const displayError = localError || runtime.summarizingError;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full min-h-0">
-      {/* 左侧模板库 */}
+      {/* 左侧会话框：当前正在执行总结的录音 + 全部历史会话 */}
       <div className="lg:col-span-4 vk-card p-4 flex flex-col min-h-0">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
-            <h2 className="vk-section-title text-base">模板库</h2>
+            <h2 className="vk-section-title text-base">录音会话</h2>
             <span
               className="px-2 py-0.5 rounded-full text-[11px] font-medium"
               style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-secondary)' }}
             >
-              {store.templates.length} 套
+              {store.sessions.length} 条
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowTplPreview((v) => !v)}
-              className="vk-pressable inline-flex items-center gap-1 px-2 py-1.5 rounded-xl text-xs font-medium border"
-              style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
-              title="预览当前模板结构"
-            >
-              <Eye className="w-3.5 h-3.5" />
-              结构
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowNewTpl((v) => !v)}
-              className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium"
-              style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              新建
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => store.setActiveTab('templates')}
+            className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border"
+            style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            模板管理
+          </button>
         </div>
 
-        {showTplPreview && (
-          <motion.div
+        {/* 正在执行总结的实时状态条 */}
+        {runtime.summarizingSessionId && (
+          <motion.button
+            type="button"
             initial={{ opacity: 0, y: -4 }}
             animate={{ opacity: 1, y: 0 }}
             transition={APPLE_SPRING_CRISP}
-            className="mb-3 p-3 rounded-xl border text-[11px] space-y-1.5"
-            style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
+            onClick={() => store.setActiveSessionId(runtime.summarizingSessionId!)}
+            className="vk-pressable mb-3 p-3 rounded-xl border text-left space-y-1 w-full"
+            style={{
+              borderColor: 'var(--vk-indigo)',
+              background: 'var(--vk-indigo-soft)',
+            }}
           >
-            <div className="flex items-center justify-between">
-              <span className="font-semibold">当前模板规范：{activeTemplate.name}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setNewTplName(`${activeTemplate.name}（自定义）`);
-                  setNewTplDesc(activeTemplate.description);
-                  setNewTplPrompt(activeTemplate.userPromptTemplate);
-                  setShowNewTpl(true);
-                  setShowTplPreview(false);
-                }}
-                className="inline-flex items-center gap-1 text-[11px] font-medium"
-                style={{ color: 'var(--vk-accent)' }}
-              >
-                <Copy className="w-3 h-3" />
-                复制并修改
-              </button>
+            <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--vk-indigo)' }}>
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <span>正在执行总结</span>
             </div>
-            <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap font-sans leading-relaxed opacity-85">
-              {activeTemplate.userPromptTemplate}
-            </pre>
-          </motion.div>
+            <div className="text-xs font-medium truncate">
+              {summarizingSession?.title ?? runtime.summarizingSessionId}
+            </div>
+            <div className="text-[11px] truncate" style={{ color: 'var(--vk-text-secondary)' }}>
+              模板：{summarizingTemplate?.name ?? '默认模板'} · 目标语言：
+              {getLanguageOption(runtime.summarizingTargetLanguage ?? targetLanguage).name}
+              {runtime.summarizingWebSearch ? ' · 联网校对中' : ''}
+            </div>
+          </motion.button>
         )}
 
-        {showNewTpl && (
-          <motion.form
-            initial={{ opacity: 0, y: -6 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={APPLE_SPRING_CRISP}
-            onSubmit={handleCreateTemplate}
-            className="mb-3 p-3 rounded-xl border space-y-2"
-            style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
-          >
-            <input
-              required
-              value={newTplName}
-              onChange={(e) => setNewTplName(e.target.value)}
-              placeholder="模板名称（如：产品周会）"
-              className="w-full px-2.5 py-1.5 rounded-lg text-xs border bg-transparent"
-              style={{ borderColor: 'var(--vk-border)' }}
-            />
-            <input
-              value={newTplDesc}
-              onChange={(e) => setNewTplDesc(e.target.value)}
-              placeholder="简短用途说明"
-              className="w-full px-2.5 py-1.5 rounded-lg text-xs border bg-transparent"
-              style={{ borderColor: 'var(--vk-border)' }}
-            />
-            <textarea
-              rows={3}
-              value={newTplPrompt}
-              onChange={(e) => setNewTplPrompt(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-lg text-xs border bg-transparent font-mono"
-              style={{ borderColor: 'var(--vk-border)' }}
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowNewTpl(false)}
-                className="text-xs px-2.5 py-1 rounded-lg opacity-70"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                className="vk-pressable text-xs px-3 py-1 rounded-lg text-white font-medium"
-                style={{ background: 'var(--vk-accent)' }}
-              >
-                保存模板
-              </button>
-            </div>
-          </motion.form>
-        )}
+        <label
+          className="flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs mb-3"
+          style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
+        >
+          <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-text-tertiary)' }} />
+          <input
+            type="search"
+            value={sessionSearch}
+            onChange={(e) => setSessionSearch(e.target.value)}
+            placeholder="搜索录音标题…"
+            className="w-full bg-transparent outline-none"
+          />
+        </label>
 
         <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-          {store.templates.map((tpl) => {
-            const selected = tpl.id === activeTemplate.id;
-            return (
-              <div
-                key={tpl.id}
-                onClick={() => store.setSelectedTemplateId(tpl.id)}
-                className="vk-pressable p-3 rounded-xl border cursor-pointer transition-colors"
-                style={{
-                  borderColor: selected ? 'var(--vk-accent)' : 'var(--vk-border)',
-                  background: selected ? 'var(--vk-accent-soft)' : 'transparent',
-                }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-sm font-semibold truncate">{tpl.name}</span>
-                    <span
-                      className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
-                      style={{
-                        background: tpl.isBuiltin ? 'var(--vk-surface-subtle)' : 'var(--vk-indigo-soft)',
-                        color: tpl.isBuiltin ? 'var(--vk-text-tertiary)' : 'var(--vk-indigo)',
-                      }}
-                    >
-                      {tpl.isBuiltin ? '内置' : '自定义'}
-                    </span>
+          {filteredSessions.length === 0 ? (
+            <div className="text-center py-8 text-xs" style={{ color: 'var(--vk-text-tertiary)' }}>
+              {store.sessions.length === 0 ? '暂无录音，请先在「录音室」开始录制。' : '未找到匹配的录音会话'}
+            </div>
+          ) : (
+            filteredSessions.map((session) => {
+              const selected = session.id === activeSession?.id;
+              const isRunningThis = runtime.summarizingSessionId === session.id;
+              const isRecordingThis =
+                runtime.recordingStatus !== 'idle' && runtime.recordingSessionId === session.id;
+              const usedTpl = session.summaryTemplateId
+                ? store.templates.find((t) => t.id === session.summaryTemplateId)?.name
+                : undefined;
+
+              return (
+                <button
+                  key={session.id}
+                  type="button"
+                  onClick={() => store.setActiveSessionId(session.id)}
+                  className="vk-pressable w-full text-left p-3 rounded-xl border transition-colors"
+                  style={{
+                    borderColor: selected ? 'var(--vk-accent)' : 'var(--vk-border)',
+                    background: selected ? 'var(--vk-accent-soft)' : 'transparent',
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold truncate">{session.title}</span>
+                    {isRunningThis ? (
+                      <span
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
+                        style={{ background: 'var(--vk-indigo-soft)', color: 'var(--vk-indigo)' }}
+                      >
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                        总结中
+                      </span>
+                    ) : isRecordingThis ? (
+                      <span
+                        className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
+                        style={{ background: 'var(--vk-red-soft)', color: 'var(--vk-red)' }}
+                      >
+                        录制中
+                      </span>
+                    ) : session.summaryMarkdown ? (
+                      <span
+                        className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
+                        style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
+                      >
+                        已总结
+                      </span>
+                    ) : (
+                      <span
+                        className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
+                        style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-tertiary)' }}
+                      >
+                        未总结
+                      </span>
+                    )}
                   </div>
-                  {!tpl.isBuiltin && (
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setEditingTplId(tpl.id);
-                          setNewTplName(tpl.name);
-                          setNewTplDesc(tpl.description);
-                          setNewTplPrompt(tpl.userPromptTemplate);
-                          setShowNewTpl(true);
-                        }}
-                        className="p-1 rounded-lg hover:bg-blue-500/10"
-                        style={{ color: 'var(--vk-accent)' }}
-                        aria-label="编辑自定义模板"
-                        title="编辑自定义模板"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (window.confirm(`确定要删除自定义模板“${tpl.name}”吗？`)) {
-                            store.deleteCustomTemplate(tpl.id);
-                          }
-                        }}
-                        className="p-1 rounded-lg hover:bg-red-500/10"
-                        style={{ color: 'var(--vk-red)' }}
-                        aria-label="删除自定义模板"
-                        title="删除自定义模板"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-                <p className="text-xs mt-1" style={{ color: 'var(--vk-text-secondary)' }}>
-                  {tpl.description}
-                </p>
-              </div>
-            );
-          })}
+                  <div
+                    className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] mt-1"
+                    style={{ color: 'var(--vk-text-secondary)' }}
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="w-3 h-3" />
+                      {formatTimestamp(session.durationMs)}
+                    </span>
+                    <span>{session.segments.length} 条字幕</span>
+                    {usedTpl && <span className="truncate">· {usedTpl}</span>}
+                  </div>
+                </button>
+              );
+            })
+          )}
         </div>
       </div>
 
-      {/* 右侧总结预览与操作 */}
+      {/* 右侧总结操作与预览区 */}
       <div className="lg:col-span-8 vk-card p-5 flex flex-col min-h-0">
         <div
-          className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-4 border-b"
+          className="flex flex-col gap-3 pb-4 mb-4 border-b"
           style={{ borderColor: 'var(--vk-border)' }}
         >
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="vk-section-title text-base">
-                {activeSession ? activeSession.title : '尚未选择录音'}
-              </h2>
-              {caps.aiMultimodal && <MultimodalBadge />}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="vk-section-title text-base truncate">
+                  {activeSession ? activeSession.title : '尚未选择录音'}
+                </h2>
+                {caps.aiMultimodal && <MultimodalBadge />}
+                {activeSession?.summaryWebSearchUsed && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
+                    style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
+                  >
+                    <Globe className="w-3 h-3" />
+                    已联网校对（
+                    {activeSession.summaryWebSearchMode === 'external' ? '外置检索' : '原生联网'}
+                    {activeSession.summaryCitations?.length
+                      ? ` · ${activeSession.summaryCitations.length} 条来源`
+                      : ''}
+                    ）
+                  </span>
+                )}
+                {isCurrentSummarizing && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold"
+                    style={{ background: 'var(--vk-indigo-soft)', color: 'var(--vk-indigo)' }}
+                  >
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    正在总结当前录音
+                  </span>
+                )}
+              </div>
+              <p className="text-xs mt-1 flex flex-wrap items-center gap-x-2 gap-y-1" style={{ color: 'var(--vk-text-secondary)' }}>
+                {willUseAudioMultimodal ? (
+                  <span className="inline-flex items-center gap-1">
+                    <AudioLines className="w-3.5 h-3.5" style={{ color: 'var(--vk-indigo)' }} />
+                    将向 {aiMeta.name} 直传 16kHz 单声道 WAV 音频（建议 ≤9 分钟）
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1">
+                    <FileText className="w-3.5 h-3.5" style={{ color: 'var(--vk-accent)' }} />
+                    将基于 STT 转写文本调用 {aiMeta.name} 总结
+                  </span>
+                )}
+                {activeUsedTemplateName && (
+                  <span>
+                    · 当前结果模板：{activeUsedTemplateName}
+                    {activeSession?.summaryTargetLanguage
+                      ? `（${getLanguageOption(activeSession.summaryTargetLanguage).name}）`
+                      : ''}
+                  </span>
+                )}
+              </p>
             </div>
-            <p className="text-xs mt-1 flex items-center gap-1.5" style={{ color: 'var(--vk-text-secondary)' }}>
-              {willUseAudioMultimodal ? (
-                <>
-                  <AudioLines className="w-3.5 h-3.5" style={{ color: 'var(--vk-indigo)' }} />
-                  当前将向 {aiMeta.name} 直传 16kHz 单声道 WAV 音频（建议 ≤9 分钟）进行多模态总结
-                </>
-              ) : (
-                <>
-                  <FileText className="w-3.5 h-3.5" style={{ color: 'var(--vk-accent)' }} />
-                  当前将基于 STT 转写文本调用 {aiMeta.name} 总结
-                </>
-              )}
-            </p>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!activeSession?.summaryMarkdown}
+                onClick={() => {
+                  if (!activeSession?.summaryMarkdown) return;
+                  void navigator.clipboard.writeText(activeSession.summaryMarkdown).then(() => {
+                    setCopiedSummary(true);
+                    setTimeout(() => setCopiedSummary(false), 1800);
+                  });
+                }}
+                className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1.5 disabled:opacity-40"
+                style={{ borderColor: 'var(--vk-border)' }}
+              >
+                {copiedSummary ? (
+                  <Check className="w-3.5 h-3.5" style={{ color: 'var(--vk-green)' }} />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                {copiedSummary ? '已复制' : '复制'}
+              </button>
+
+              <button
+                type="button"
+                disabled={!activeSession?.summaryMarkdown}
+                onClick={() => activeSession && exportSummaryToPdf(activeSession)}
+                className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 disabled:opacity-40"
+                style={{ borderColor: 'var(--vk-border)' }}
+              >
+                <FileDown className="w-4 h-4" />
+                导出 PDF
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {caps.aiMultimodal && (
-              <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer mr-2">
+          {/* 控制栏：目标语言选择框 + 模板选择框 + 生成 / 重新总结按钮 */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs"
+                style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
+              >
+                <Languages className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-accent)' }} />
+                <span style={{ color: 'var(--vk-text-secondary)' }}>目标语言</span>
+                <select
+                  aria-label="总结目标语言"
+                  value={targetLanguage}
+                  onChange={(e) => setTargetLanguage(e.target.value as SupportedLanguageCode)}
+                  className="bg-transparent font-medium outline-none cursor-pointer"
+                >
+                  {SUPPORTED_LANGUAGES.map((lang) => (
+                    <option key={lang.code} value={lang.code}>
+                      {lang.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {caps.aiMultimodal && (
+                <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={preferMultimodal}
+                    onChange={(e) => setPreferMultimodal(e.target.checked)}
+                  />
+                  音频直传 (≤9min)
+                </label>
+              )}
+
+              <label
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer"
+                style={{
+                  borderColor: enableWebSearch ? 'var(--vk-accent)' : 'var(--vk-border)',
+                  background: enableWebSearch ? 'var(--vk-accent-soft)' : 'transparent',
+                }}
+                title="开启后将结合网络资料纠正专有名词与错误码并补充官方文档依据"
+              >
                 <input
                   type="checkbox"
-                  checked={preferMultimodal}
-                  onChange={(e) => setPreferMultimodal(e.target.checked)}
+                  checked={enableWebSearch}
+                  onChange={(e) => setEnableWebSearch(e.target.checked)}
                 />
-                音频直传 (≤9min)
+                <Globe className="w-3.5 h-3.5" style={{ color: 'var(--vk-accent)' }} />
+                <span>联网纠错与补充</span>
               </label>
-            )}
+            </div>
 
-            <button
-              type="button"
-              disabled={!activeSession?.summaryMarkdown}
-              onClick={() => {
-                if (!activeSession?.summaryMarkdown) return;
-                void navigator.clipboard.writeText(activeSession.summaryMarkdown).then(() => {
-                  setCopiedSummary(true);
-                  setTimeout(() => setCopiedSummary(false), 1800);
-                });
-              }}
-              className="vk-pressable px-3 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1.5 disabled:opacity-40"
-              style={{ borderColor: 'var(--vk-border)' }}
-            >
-              {copiedSummary ? <Check className="w-3.5 h-3.5" style={{ color: 'var(--vk-green)' }} /> : <Copy className="w-3.5 h-3.5" />}
-              {copiedSummary ? '已复制' : '复制'}
-            </button>
+            {/* 重新总结 / 生成 AI 总结按钮及紧邻模板选择框 */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs"
+                style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
+              >
+                <LayoutTemplate className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-text-secondary)' }} />
+                <span style={{ color: 'var(--vk-text-secondary)' }}>模板</span>
+                <select
+                  aria-label="总结模板选择"
+                  value={activeTemplate?.id ?? ''}
+                  disabled={store.templates.length === 0}
+                  onChange={(e) => store.setSelectedTemplateId(e.target.value)}
+                  className="bg-transparent font-medium outline-none cursor-pointer max-w-[180px]"
+                >
+                  {store.templates.length === 0 ? (
+                    <option value="">暂无模板</option>
+                  ) : (
+                    store.templates.map((tpl) => (
+                      <option key={tpl.id} value={tpl.id}>
+                        {tpl.name}
+                        {tpl.isBuiltin ? '' : ' (自定义)'}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
 
-            <button
-              type="button"
-              disabled={!activeSession || generating || !caps.aiReady}
-              onClick={() => void handleGenerate()}
-              className="vk-pressable px-4 py-2 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-45"
-              style={{ background: 'var(--vk-accent)' }}
-            >
-              <Sparkles className="w-4 h-4" />
-              {generating ? '正在生成总结…' : '生成 AI 总结'}
-            </button>
-
-            <button
-              type="button"
-              disabled={!activeSession?.summaryMarkdown}
-              onClick={() => activeSession && exportSummaryToPdf(activeSession)}
-              className="vk-pressable px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 disabled:opacity-40"
-              style={{ borderColor: 'var(--vk-border)' }}
-            >
-              <FileDown className="w-4 h-4" />
-              导出 PDF
-            </button>
+              <button
+                type="button"
+                disabled={!activeSession || !activeTemplate || isBusyAny || !caps.aiReady}
+                onClick={() => void handleGenerate()}
+                className="vk-pressable px-4 py-2 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-45"
+                style={{ background: 'var(--vk-accent)' }}
+              >
+                {isCurrentSummarizing ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : activeSession?.summaryMarkdown ? (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                ) : (
+                  <Sparkles className="w-4 h-4" />
+                )}
+                {isCurrentSummarizing
+                  ? '正在总结…'
+                  : activeSession?.summaryMarkdown
+                    ? '重新总结'
+                    : '生成 AI 总结'}
+              </button>
+            </div>
           </div>
+
+          {enableWebSearch && (
+            <div
+              className="px-3 py-2 rounded-xl text-[11px] flex flex-wrap items-center justify-between gap-2"
+              style={{
+                background: webSearchAvailable ? 'var(--vk-accent-soft)' : 'var(--vk-orange-soft)',
+                color: webSearchAvailable ? 'var(--vk-accent)' : 'var(--vk-orange)',
+              }}
+            >
+              <span>
+                {!webSearchAvailable
+                  ? `当前（${aiMeta.name}）未就绪可用的联网途径：${nativeSearchCap.label}。`
+                  : willUseExternal
+                    ? `联网模式：将通过外置搜索引擎（${externalSearchMeta.name}）检索核查术语并补充官方依据。`
+                    : `联网模式：将通过 ${nativeSearchCap.label} 联网校对并附带参考来源。`}
+              </span>
+              {!webSearchAvailable && (
+                <button
+                  type="button"
+                  onClick={() => store.setActiveTab('settings')}
+                  className="underline font-semibold"
+                >
+                  前往配置外置搜索
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
-        {errorMsg && (
+        {displayError && (
           <div
             className="mb-3 px-3.5 py-2.5 rounded-xl text-xs"
             style={{ background: 'var(--vk-red-soft)', color: 'var(--vk-red)' }}
           >
-            {errorMsg}
+            {displayError}
           </div>
         )}
 
         <div className="flex-1 overflow-y-auto pr-2">
           {!activeSession ? (
             <div className="h-full flex items-center justify-center text-sm" style={{ color: 'var(--vk-text-tertiary)' }}>
-              请先在「录音室」录制一段音频，或在「历史记录」中选择会话。
+              请先在「录音室」录制一段音频，或在左侧会话列表中选择历史录音。
             </div>
           ) : !activeSession.summaryMarkdown ? (
             <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto">
-              <p className="text-sm font-medium mb-1">尚未生成 AI 总结</p>
+              <p className="text-sm font-medium mb-1">
+                {isCurrentSummarizing ? '正在生成 AI 总结…' : '尚未生成 AI 总结'}
+              </p>
               <p className="text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
-                {caps.claudeMcpEnabled
-                  ? '当前选择的是 Claude Code / MCP 联动模式，请在「Agent 联动」页使用 /voice-summary 写回总结。'
-                  : caps.aiReady
-                    ? '选择左侧通用或自定义模板，点击右上角「生成 AI 总结」即可。'
-                    : '尚未配置 AI 服务，请前往「配置」页面填写 API Key 或选择免费额度模型。'}
+                {isCurrentSummarizing
+                  ? `正在使用「${summarizingTemplate?.name ?? activeTemplate?.name ?? ''}」生成${getLanguageOption(runtime.summarizingTargetLanguage ?? targetLanguage).name}总结，可自由浏览其他历史会话。`
+                  : caps.claudeMcpEnabled
+                    ? '当前选择的是 Claude Code / MCP 联动模式，请在「Agent 联动」页使用 /voice-summary 写回总结。'
+                    : !activeTemplate
+                      ? '当前没有可用模板，请先前往「模板管理」新建或恢复默认模板。'
+                      : caps.aiReady
+                        ? '在上方选择目标语言与模板后，点击「生成 AI 总结」即可。'
+                        : '尚未配置 AI 服务，请前往「服务与配置」页面填写 API Key 或选择可用模型。'}
               </p>
             </div>
           ) : (

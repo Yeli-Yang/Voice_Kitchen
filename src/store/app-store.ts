@@ -5,9 +5,12 @@ import type {
   SttProviderConfig,
   SttProviderId,
   SummaryTemplate,
+  SupportedLanguageCode,
   SystemCapabilities,
   SystemSettings,
   TranscriptSegment,
+  WebSearchCitation,
+  WebSearchSettings,
 } from '../types/domain';
 import { DEFAULT_STT_PROVIDER, STT_PROVIDERS, getSttProviderMeta } from '../config/stt-providers';
 import { AI_PROVIDERS, DEFAULT_AI_PROVIDER, getAiProviderMeta, resolveAiAudioMultimodal } from '../config/ai-providers';
@@ -18,9 +21,18 @@ import { persist } from 'zustand/middleware';
 
 const SESSION_SECRETS_KEY = 'voice-kitchen-session-secrets-v1';
 
+export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
+  mode: 'auto',
+  externalProvider: 'tavily',
+  apiKey: '',
+  endpoint: '',
+  maxResults: 5,
+};
+
 function readSessionSecrets(): {
   stt?: Record<string, { apiKey?: string; apiSecret?: string }>;
   ai?: Record<string, { apiKey?: string }>;
+  webSearchApiKey?: string;
 } {
   try {
     if (typeof window === 'undefined' || !window.sessionStorage) return {};
@@ -34,6 +46,7 @@ function readSessionSecrets(): {
 function writeSessionSecrets(
   sttConfigs: Record<SttProviderId, SttProviderConfig>,
   aiConfigs: Record<AiProviderId, AiProviderConfig>,
+  webSearchApiKey: string,
 ): void {
   try {
     if (typeof window === 'undefined' || !window.sessionStorage) return;
@@ -49,7 +62,10 @@ function writeSessionSecrets(
         ai[k] = { apiKey: v.apiKey };
       }
     }
-    window.sessionStorage.setItem(SESSION_SECRETS_KEY, JSON.stringify({ stt, ai }));
+    window.sessionStorage.setItem(
+      SESSION_SECRETS_KEY,
+      JSON.stringify({ stt, ai, webSearchApiKey }),
+    );
   } catch {
     // ignore sessionStorage failure
   }
@@ -183,7 +199,7 @@ export function evaluateCapabilities(params: {
   };
 }
 
-export type ActiveNavTab = 'studio' | 'summary' | 'history' | 'settings' | 'mcp';
+export type ActiveNavTab = 'studio' | 'summary' | 'templates' | 'history' | 'settings' | 'mcp';
 
 interface AppState {
   activeTab: ActiveNavTab;
@@ -207,9 +223,14 @@ interface AppState {
   updateSettings: (patch: Partial<SystemSettings>) => void;
 
   templates: SummaryTemplate[];
+  templatesCustomized: boolean;
   selectedTemplateId: string;
   setSelectedTemplateId: (id: string) => void;
-  addCustomTemplate: (tpl: Omit<SummaryTemplate, 'id' | 'isBuiltin'>) => void;
+  addTemplate: (tpl: Omit<SummaryTemplate, 'id' | 'isBuiltin'>) => string;
+  updateTemplate: (id: string, patch: Partial<Omit<SummaryTemplate, 'id'>>) => void;
+  deleteTemplate: (id: string) => void;
+  resetBuiltinTemplates: () => void;
+  addCustomTemplate: (tpl: Omit<SummaryTemplate, 'id' | 'isBuiltin'>) => string;
   updateCustomTemplate: (id: string, patch: Partial<SummaryTemplate>) => void;
   deleteCustomTemplate: (id: string) => void;
 
@@ -223,7 +244,18 @@ interface AppState {
   appendSegment: (sessionId: string, segment: TranscriptSegment) => void;
   updateSegmentText: (sessionId: string, segmentId: string, text: string, translation?: string) => void;
   updateSegmentTranslation: (sessionId: string, segmentId: string, translation: string) => void;
-  updateSessionSummary: (sessionId: string, summaryMarkdown: string, templateId: string, mode: RecordingSession['summaryMode']) => void;
+  updateSessionSummary: (
+    sessionId: string,
+    summaryMarkdown: string,
+    templateId: string,
+    mode: RecordingSession['summaryMode'],
+    targetLanguage?: SupportedLanguageCode,
+    extra?: {
+      webSearchUsed?: boolean;
+      webSearchMode?: 'native' | 'external';
+      citations?: WebSearchCitation[];
+    },
+  ) => void;
   renameSpeaker: (sessionId: string, speakerId: string, newName: string) => void;
   deleteSession: (sessionId: string) => void;
 }
@@ -275,6 +307,7 @@ export const useAppStore = create<AppState>()(
         exportDirectory: '',
         sessionOnlyKeys: false,
         onboardingDismissed: false,
+        webSearch: DEFAULT_WEB_SEARCH_SETTINGS,
       },
       updateSettings: (patch) =>
         set((state) => ({
@@ -282,30 +315,83 @@ export const useAppStore = create<AppState>()(
         })),
 
       templates: BUILTIN_TEMPLATES,
+      templatesCustomized: false,
       selectedTemplateId: BUILTIN_TEMPLATES[0].id,
       setSelectedTemplateId: (selectedTemplateId) => set({ selectedTemplateId }),
-      addCustomTemplate: (tpl) =>
+      addTemplate: (tpl) => {
+        const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         set((state) => ({
           templates: [
             ...state.templates,
             {
               ...tpl,
-              id: `custom-${Date.now()}`,
+              id,
               isBuiltin: false,
             },
           ],
+          templatesCustomized: true,
+        }));
+        return id;
+      },
+      updateTemplate: (id, patch) =>
+        set((state) => ({
+          templates: state.templates.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+          templatesCustomized: true,
         })),
+      deleteTemplate: (id) =>
+        set((state) => {
+          const remaining = state.templates.filter((item) => item.id !== id);
+          return {
+            templates: remaining,
+            templatesCustomized: true,
+            selectedTemplateId:
+              state.selectedTemplateId === id ? (remaining[0]?.id ?? '') : state.selectedTemplateId,
+          };
+        }),
+      resetBuiltinTemplates: () =>
+        set((state) => {
+          const builtinIds = new Set(BUILTIN_TEMPLATES.map((b) => b.id));
+          const customOnly = state.templates.filter((t) => !t.isBuiltin && !builtinIds.has(t.id));
+          const restored = [...BUILTIN_TEMPLATES.map((b) => ({ ...b })), ...customOnly];
+          const validSelected = restored.some((t) => t.id === state.selectedTemplateId)
+            ? state.selectedTemplateId
+            : (restored[0]?.id ?? '');
+          return {
+            templates: restored,
+            templatesCustomized: false,
+            selectedTemplateId: validSelected,
+          };
+        }),
+      addCustomTemplate: (tpl) => {
+        const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        set((state) => ({
+          templates: [
+            ...state.templates,
+            {
+              ...tpl,
+              id,
+              isBuiltin: false,
+            },
+          ],
+          templatesCustomized: true,
+        }));
+        return id;
+      },
       updateCustomTemplate: (id, patch) =>
         set((state) => ({
-          templates: state.templates.map((item) =>
-            item.id === id && !item.isBuiltin ? { ...item, ...patch } : item,
-          ),
+          templates: state.templates.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+          templatesCustomized: true,
         })),
       deleteCustomTemplate: (id) =>
-        set((state) => ({
-          templates: state.templates.filter((item) => item.id !== id || item.isBuiltin),
-          selectedTemplateId: state.selectedTemplateId === id ? BUILTIN_TEMPLATES[0].id : state.selectedTemplateId,
-        })),
+        set((state) => {
+          const remaining = state.templates.filter((item) => item.id !== id);
+          return {
+            templates: remaining,
+            templatesCustomized: true,
+            selectedTemplateId:
+              state.selectedTemplateId === id ? (remaining[0]?.id ?? '') : state.selectedTemplateId,
+          };
+        }),
 
       sessions: [],
       activeSessionId: null,
@@ -387,11 +473,21 @@ export const useAppStore = create<AppState>()(
               : s,
           ),
         })),
-      updateSessionSummary: (sessionId, summaryMarkdown, templateId, mode) =>
+      updateSessionSummary: (sessionId, summaryMarkdown, templateId, mode, targetLanguage, extra) =>
         set((state) => ({
           sessions: state.sessions.map((s) =>
             s.id === sessionId
-              ? { ...s, summaryMarkdown, summaryTemplateId: templateId, summaryMode: mode }
+              ? {
+                  ...s,
+                  summaryMarkdown,
+                  summaryTemplateId: templateId,
+                  summaryMode: mode,
+                  summaryTargetLanguage: targetLanguage ?? s.summaryTargetLanguage,
+                  summaryUpdatedAt: Date.now(),
+                  summaryWebSearchUsed: Boolean(extra?.webSearchUsed),
+                  summaryWebSearchMode: extra?.webSearchUsed ? extra.webSearchMode : undefined,
+                  summaryCitations: extra?.webSearchUsed ? extra.citations : undefined,
+                }
               : s,
           ),
         })),
@@ -421,7 +517,11 @@ export const useAppStore = create<AppState>()(
       partialize: (state) => {
         const useSessionOnly = !isTauriEnvironment() && Boolean(state.settings.sessionOnlyKeys);
         if (useSessionOnly) {
-          writeSessionSecrets(state.sttConfigs, state.aiConfigs);
+          writeSessionSecrets(
+            state.sttConfigs,
+            state.aiConfigs,
+            state.settings.webSearch?.apiKey ?? '',
+          );
         } else if (typeof window !== 'undefined' && window.sessionStorage) {
           try {
             window.sessionStorage.removeItem(SESSION_SECRETS_KEY);
@@ -436,22 +536,41 @@ export const useAppStore = create<AppState>()(
           aiEnabled: state.aiEnabled,
           activeAiId: state.activeAiId,
           aiConfigs: useSessionOnly ? redactAiConfigs(state.aiConfigs) : state.aiConfigs,
-          settings: state.settings,
+          settings: useSessionOnly
+            ? {
+                ...state.settings,
+                webSearch: {
+                  ...state.settings.webSearch,
+                  apiKey: '',
+                },
+              }
+            : state.settings,
           templates: state.templates,
+          templatesCustomized: state.templatesCustomized,
           selectedTemplateId: state.selectedTemplateId,
         };
       },
       merge: (persistedState, currentState) => {
         const persisted = (persistedState as Partial<AppState>) ?? {};
-        const customTemplates = (persisted.templates ?? []).filter((t) => !t.isBuiltin);
-        const mergedTemplates = [...BUILTIN_TEMPLATES, ...customTemplates];
+        const templatesCustomized = Boolean(persisted.templatesCustomized);
+        let mergedTemplates: SummaryTemplate[];
+        if (templatesCustomized && Array.isArray(persisted.templates)) {
+          mergedTemplates = persisted.templates;
+        } else {
+          const customTemplates = (persisted.templates ?? []).filter((t) => !t.isBuiltin);
+          mergedTemplates = [...BUILTIN_TEMPLATES, ...customTemplates];
+        }
         const validSelected = mergedTemplates.some((t) => t.id === persisted.selectedTemplateId)
           ? persisted.selectedTemplateId!
-          : BUILTIN_TEMPLATES[0].id;
+          : (mergedTemplates[0]?.id ?? '');
 
         const mergedSettings: SystemSettings = {
           ...currentState.settings,
           ...(persisted.settings ?? {}),
+          webSearch: {
+            ...DEFAULT_WEB_SEARCH_SETTINGS,
+            ...(persisted.settings?.webSearch ?? {}),
+          },
         };
 
         const mergedSttConfigs = { ...currentState.sttConfigs };
@@ -498,6 +617,12 @@ export const useAppStore = create<AppState>()(
               };
             }
           }
+          if (secrets.webSearchApiKey) {
+            mergedSettings.webSearch = {
+              ...mergedSettings.webSearch,
+              apiKey: secrets.webSearchApiKey,
+            };
+          }
         }
 
         return {
@@ -507,6 +632,7 @@ export const useAppStore = create<AppState>()(
           sttConfigs: mergedSttConfigs,
           aiConfigs: mergedAiConfigs,
           templates: mergedTemplates,
+          templatesCustomized,
           selectedTemplateId: validSelected,
           // 会话与逐字稿改由磁盘 / IndexedDB 独立管理，不从 localStorage 膨胀读取
           sessions: currentState.sessions,

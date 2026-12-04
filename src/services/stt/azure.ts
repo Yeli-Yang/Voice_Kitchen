@@ -3,12 +3,11 @@ import { uint8ArrayToBase64 } from '../audio/wav-encoder';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import type { SttTranscribeOptions, SttTranscribeResult } from './types';
 
-export function buildAzureSttUrl(
+export function normalizeAzureEndpoint(
   providerId: 'azure-china' | 'azure-global',
   regionInput: string,
   endpointInput: string,
-  azureLangCode: string,
-): string {
+): { baseUrl: string; autoCorrectedFrom?: string } {
   const region = regionInput.trim() || (providerId === 'azure-china' ? 'chinaeast2' : 'eastus');
   const defaultBase =
     providerId === 'azure-china'
@@ -16,13 +15,41 @@ export function buildAzureSttUrl(
       : `https://${region}.stt.speech.microsoft.com`;
 
   const raw = endpointInput.trim();
+  if (!raw) {
+    return { baseUrl: defaultBase };
+  }
+
+  // 自动识别并将 STS issuetoken / api.cognitive 令牌端点纠正为对应区域的 STT REST 端点
+  const stsMatch = raw.match(
+    /^https?:\/\/([a-z0-9-]+)\.api\.cognitive\.(azure\.cn|microsoft\.com)(?:\/.*)?$/i,
+  );
+  if (stsMatch) {
+    const extractedRegion = stsMatch[1].toLowerCase();
+    const domain = stsMatch[2].toLowerCase();
+    const sttBase =
+      domain === 'azure.cn'
+        ? `https://${extractedRegion}.stt.speech.azure.cn`
+        : `https://${extractedRegion}.stt.speech.microsoft.com`;
+    return { baseUrl: sttBase, autoCorrectedFrom: 'sts-issuetoken' };
+  }
+
+  return { baseUrl: raw.replace(/\/+$/, '') };
+}
+
+export function buildAzureSttUrl(
+  providerId: 'azure-china' | 'azure-global',
+  regionInput: string,
+  endpointInput: string,
+  azureLangCode: string,
+): string {
+  const raw = endpointInput.trim();
   if (raw.includes('/speech/recognition/')) {
     const sep = raw.includes('?') ? '&' : '?';
     return `${raw}${sep}language=${encodeURIComponent(azureLangCode)}&format=detailed`;
   }
 
-  const base = (raw || defaultBase).replace(/\/+$/, '');
-  return `${base}/speech/recognition/conversation/cognitiveservices/v1?language=${encodeURIComponent(azureLangCode)}&format=detailed`;
+  const { baseUrl } = normalizeAzureEndpoint(providerId, regionInput, raw);
+  return `${baseUrl}/speech/recognition/conversation/cognitiveservices/v1?language=${encodeURIComponent(azureLangCode)}&format=detailed`;
 }
 
 /**

@@ -12,14 +12,26 @@ import { transcribeAudioChunk } from './stt';
 import { translateAudioDirectWithAi, translateTextWithAi } from './ai/ai-client';
 import type { RecordingSession, TranscriptSegment } from '../types/domain';
 
+interface TranslateJob {
+  sessionId: string;
+  segmentId: string;
+  text: string;
+  startMs: number;
+}
+
 let mcpPollTimer: ReturnType<typeof setInterval> | null = null;
 let startInFlight = false;
 let currentRecordingSessionId: string | null = null;
 
 const chunkQueue: PlatformAudioChunkEvent[] = [];
-let activeWorkers = 0;
-const MAX_CONCURRENT_STT = 2;
-const MAX_PENDING_CHUNKS = 8;
+let activeSttWorkers = 0;
+const MAX_PENDING_CHUNKS = 12;
+
+const translateQueue: TranslateJob[] = [];
+let activeTranslateWorkers = 0;
+const MAX_CONCURRENT_TRANSLATE = 3;
+const MAX_PENDING_TRANSLATIONS = 24;
+
 const drainWaiters: Array<() => void> = [];
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -30,8 +42,21 @@ function clearMcpPollTimer(): void {
   }
 }
 
+function getSttConcurrency(): number {
+  const activeSttId = useAppStore.getState().activeSttId;
+  if (activeSttId === 'local-whisper' || activeSttId === 'local-command') {
+    return 1;
+  }
+  return 3;
+}
+
 function notifyDrainIfIdle(): void {
-  if (chunkQueue.length === 0 && activeWorkers === 0) {
+  if (
+    chunkQueue.length === 0 &&
+    activeSttWorkers === 0 &&
+    translateQueue.length === 0 &&
+    activeTranslateWorkers === 0
+  ) {
     while (drainWaiters.length > 0) {
       drainWaiters.shift()?.();
     }
@@ -39,7 +64,14 @@ function notifyDrainIfIdle(): void {
 }
 
 async function waitForChunkQueueDrain(timeoutMs = 25000): Promise<void> {
-  if (chunkQueue.length === 0 && activeWorkers === 0) return;
+  if (
+    chunkQueue.length === 0 &&
+    activeSttWorkers === 0 &&
+    translateQueue.length === 0 &&
+    activeTranslateWorkers === 0
+  ) {
+    return;
+  }
   await new Promise<void>((resolve) => {
     let settled = false;
     const done = () => {
@@ -103,15 +135,86 @@ function enqueueAudioChunk(chunk: PlatformAudioChunkEvent): void {
 }
 
 function pumpChunkWorkers(): void {
-  while (activeWorkers < MAX_CONCURRENT_STT && chunkQueue.length > 0) {
+  const maxConcurrency = getSttConcurrency();
+  while (activeSttWorkers < maxConcurrency && chunkQueue.length > 0) {
     const next = chunkQueue.shift();
     if (!next) break;
-    activeWorkers += 1;
+    activeSttWorkers += 1;
     void processAudioChunk(next).finally(() => {
-      activeWorkers -= 1;
+      activeSttWorkers -= 1;
       pumpChunkWorkers();
       notifyDrainIfIdle();
     });
+  }
+}
+
+function enqueueTranslateJob(job: TranslateJob): void {
+  if (translateQueue.length >= MAX_PENDING_TRANSLATIONS) {
+    translateQueue.shift();
+  }
+  translateQueue.push(job);
+  pumpTranslateWorkers();
+}
+
+function pumpTranslateWorkers(): void {
+  while (activeTranslateWorkers < MAX_CONCURRENT_TRANSLATE && translateQueue.length > 0) {
+    const job = translateQueue.shift();
+    if (!job) break;
+    activeTranslateWorkers += 1;
+    void processTranslateJob(job).finally(() => {
+      activeTranslateWorkers -= 1;
+      pumpTranslateWorkers();
+      notifyDrainIfIdle();
+    });
+  }
+}
+
+async function processTranslateJob(job: TranslateJob): Promise<void> {
+  const state = useAppStore.getState();
+  const bridge = getPlatformBridge();
+  const caps = evaluateCapabilities({
+    sttEnabled: state.sttEnabled,
+    activeSttId: state.activeSttId,
+    sttConfig: state.sttConfigs[state.activeSttId],
+    aiEnabled: state.aiEnabled,
+    activeAiId: state.activeAiId,
+    aiConfig: state.aiConfigs[state.activeAiId],
+    isDesktop: bridge.isDesktop,
+  });
+  if (!state.settings.liveTranslateEnabled || !caps.aiReady || state.activeAiId === 'claude-code-mcp') {
+    return;
+  }
+
+  try {
+    const recent =
+      state.sessions
+        .find((s) => s.id === job.sessionId)
+        ?.segments.filter((s) => s.id !== job.segmentId && s.startMs < job.startMs)
+        .slice(-4)
+        .map((s) => ({ text: s.text, translation: s.translation })) ?? [];
+
+    const translation = await translateTextWithAi(
+      {
+        providerId: state.activeAiId,
+        config: state.aiConfigs[state.activeAiId],
+        bridge,
+      },
+      job.text,
+      state.settings.sourceLanguage,
+      state.settings.targetLanguage,
+      recent,
+    );
+    if (translation) {
+      useAppStore.getState().updateSegmentTranslation(job.sessionId, job.segmentId, translation);
+      schedulePersistSession(job.sessionId);
+    }
+  } catch (err) {
+    useRuntimeStore
+      .getState()
+      .setPipelineStatus(
+        null,
+        `实时翻译失败：${err instanceof Error ? err.message : String(err)}`,
+      );
   }
 }
 
@@ -213,6 +316,7 @@ export async function startRecordingSession(): Promise<void> {
   } catch (err) {
     clearMcpPollTimer();
     chunkQueue.length = 0;
+    translateQueue.length = 0;
     currentRecordingSessionId = null;
     try {
       await bridge.setOverlayVisible(false, false);
@@ -281,8 +385,13 @@ export async function stopRecordingSession(): Promise<void> {
     }
   }
 
-  // 等待已冲刷的最后一段音频及排队中的 STT/翻译任务完成
-  if (chunkQueue.length > 0 || activeWorkers > 0) {
+  // 等待已冲刷的最后一段音频及排队中的 STT / 翻译任务完成
+  if (
+    chunkQueue.length > 0 ||
+    activeSttWorkers > 0 ||
+    translateQueue.length > 0 ||
+    activeTranslateWorkers > 0
+  ) {
     runtime.setPipelineStatus('正在完成最后一段字幕识别与翻译…');
     await waitForChunkQueueDrain(30000);
   }
@@ -319,19 +428,33 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
     isDesktop: bridge.isDesktop,
   });
 
-  const mono = mergeChannelsToMono(chunk.micSamples, chunk.sysSamples);
+  let mono: Float32Array;
+  let role: 'me' | 'remote' | 'unknown';
+  if (chunk.channel === 'mic') {
+    mono = chunk.micSamples;
+    role = 'me';
+  } else if (chunk.channel === 'sys') {
+    mono = chunk.sysSamples;
+    role = 'remote';
+  } else {
+    mono = mergeChannelsToMono(chunk.micSamples, chunk.sysSamples);
+    role = inferSpeakerRole(chunk.micSamples, chunk.sysSamples);
+  }
+  if (mono.length === 0 || computeRms(mono) < 0.002) {
+    return;
+  }
+
   const wav16k = encodeMono16kWav(mono, chunk.sampleRate);
-  const role = inferSpeakerRole(chunk.micSamples, chunk.sysSamples);
   const session = state.sessions.find((s) => s.id === chunk.sessionId);
 
   const speakerId = role === 'remote' ? 'remote' : 'me';
   const defaultLabel = role === 'remote' ? '对方 (系统音)' : '我方 (麦克风)';
   const speakerLabel = session?.speakerNames[speakerId] ?? defaultLabel;
 
-  // 路径 1：用户开启了实时 STT 字幕且 STT 就绪
+  // 路径 1：用户开启了实时 STT 字幕且 STT 就绪（原文立刻上屏，翻译推入独立并发队列，不阻塞后续 STT）
   if (state.settings.liveSttEnabled && caps.sttReady) {
     try {
-      useRuntimeStore.getState().setPipelineStatus('正在实时识别语音切片…');
+      useRuntimeStore.getState().setPipelineStatus('正在实时识别整句语音…');
       const res = await transcribeAudioChunk(
         {
           providerId: state.activeSttId,
@@ -349,6 +472,11 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
         ? `${speakerLabel} · ${res.speakerId}`
         : speakerLabel;
 
+      const willTranslate =
+        state.settings.liveTranslateEnabled &&
+        caps.aiReady &&
+        state.activeAiId !== 'claude-code-mcp';
+
       const seg: TranscriptSegment = {
         id: `seg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         speakerId: effectiveSpeakerId,
@@ -359,52 +487,20 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
         text: res.text,
         language: state.settings.sourceLanguage,
         provider: state.activeSttId,
-        pendingTranslation: state.settings.liveTranslateEnabled && caps.aiReady,
+        pendingTranslation: willTranslate,
       };
 
       useAppStore.getState().appendSegment(chunk.sessionId, seg);
       schedulePersistSession(chunk.sessionId);
 
-      // 若同时开启了实时 AI 翻译（非 MCP 阻塞模式），附带最近上下文提升专业术语连贯性
-      if (
-        state.settings.liveTranslateEnabled &&
-        caps.aiReady &&
-        state.activeAiId !== 'claude-code-mcp'
-      ) {
-        try {
-          useRuntimeStore.getState().setPipelineStatus('正在实时翻译字幕…');
-          const recent =
-            useAppStore
-              .getState()
-              .sessions.find((s) => s.id === chunk.sessionId)
-              ?.segments.filter((s) => s.id !== seg.id && s.startMs < seg.startMs)
-              .slice(-4)
-              .map((s) => ({ text: s.text, translation: s.translation })) ?? [];
-
-          const translation = await translateTextWithAi(
-            {
-              providerId: state.activeAiId,
-              config: state.aiConfigs[state.activeAiId],
-              bridge,
-            },
-            res.text,
-            state.settings.sourceLanguage,
-            state.settings.targetLanguage,
-            recent,
-          );
-          useRuntimeStore.getState().setPipelineStatus(null, null);
-          if (translation) {
-            useAppStore.getState().updateSegmentTranslation(chunk.sessionId, seg.id, translation);
-            schedulePersistSession(chunk.sessionId);
-          }
-        } catch (err) {
-          useRuntimeStore
-            .getState()
-            .setPipelineStatus(
-              null,
-              `实时翻译失败：${err instanceof Error ? err.message : String(err)}`,
-            );
-        }
+      // 翻译投递至独立队列，立即释放 STT 并发槽位
+      if (willTranslate) {
+        enqueueTranslateJob({
+          sessionId: chunk.sessionId,
+          segmentId: seg.id,
+          text: res.text,
+          startMs: seg.startMs,
+        });
       }
     } catch (err) {
       useRuntimeStore

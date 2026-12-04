@@ -1,4 +1,4 @@
-import { getAiProviderMeta } from '../../config/ai-providers';
+import { getAiProviderMeta, supportsNativeWebSearch } from '../../config/ai-providers';
 import { getLanguageOption } from '../../config/languages';
 import type {
   AiProviderConfig,
@@ -6,15 +6,33 @@ import type {
   SummaryTemplate,
   SupportedLanguageCode,
   TranscriptSegment,
+  WebSearchCitation,
+  WebSearchSettings,
 } from '../../types/domain';
 import { uint8ArrayToBase64 } from '../audio/wav-encoder';
 import { formatTimestamp } from '../export/text-export';
 import type { PlatformBridge } from '../platform/platform-bridge';
+import {
+  appendCitationsSectionIfMissing,
+  deduplicateCitations,
+  executeExternalWebSearch,
+  formatWebSearchContextBlock,
+  isExternalSearchReady,
+} from './web-search';
 
 export interface AiRunOptions {
   providerId: AiProviderId;
   config: AiProviderConfig;
   bridge: PlatformBridge;
+}
+
+export interface AiCompletionResult {
+  text: string;
+  citations: WebSearchCitation[];
+}
+
+export interface AiWebSearchCompletionOptions {
+  enableNativeWebSearch?: boolean;
 }
 
 function formatUpstreamError(providerName: string, status: number, bodyText: string): string {
@@ -28,11 +46,163 @@ function formatUpstreamError(providerName: string, status: number, bodyText: str
   return `${providerName} 请求失败 (${status}): ${snippet}`;
 }
 
-export async function runAiTextCompletion(
+export function parseOpenAiResponsesOutput(rawText: string): AiCompletionResult {
+  const json = JSON.parse(rawText) as {
+    output_text?: string;
+    output?: Array<{
+      type?: string;
+      content?: Array<{
+        type?: string;
+        text?: string;
+        annotations?: Array<{
+          type?: string;
+          url?: string;
+          title?: string;
+        }>;
+      }>;
+    }>;
+  };
+
+  const parts: string[] = [];
+  const citations: WebSearchCitation[] = [];
+
+  if (Array.isArray(json.output)) {
+    for (const item of json.output) {
+      if (item.type !== 'message' || !Array.isArray(item.content)) continue;
+      for (const c of item.content) {
+        if (c.type === 'output_text' && typeof c.text === 'string') {
+          parts.push(c.text);
+          if (Array.isArray(c.annotations)) {
+            for (const ann of c.annotations) {
+              if (ann.type === 'url_citation' && ann.url) {
+                citations.push({
+                  title: ann.title || ann.url,
+                  url: ann.url,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const text = (parts.length > 0 ? parts.join('') : (json.output_text ?? '')).trim();
+  return { text, citations: deduplicateCitations(citations) };
+}
+
+function extractGeminiCitations(json: {
+  candidates?: Array<{
+    groundingMetadata?: {
+      groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+    };
+  }>;
+}): WebSearchCitation[] {
+  const chunks = json.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+  const raw: WebSearchCitation[] = [];
+  for (const ch of chunks) {
+    if (ch.web?.uri) {
+      raw.push({
+        title: ch.web.title || ch.web.uri,
+        url: ch.web.uri,
+      });
+    }
+  }
+  return deduplicateCitations(raw);
+}
+
+function extractClaudeTextAndCitations(json: {
+  content?: Array<{
+    type?: string;
+    text?: string;
+    citations?: Array<{ url?: string; title?: string; cited_text?: string }>;
+    content?: Array<{ type?: string; url?: string; title?: string }>;
+  }>;
+}): AiCompletionResult {
+  const textParts: string[] = [];
+  const citations: WebSearchCitation[] = [];
+
+  for (const block of json.content ?? []) {
+    if (block.type === 'text') {
+      if (block.text) textParts.push(block.text);
+      if (Array.isArray(block.citations)) {
+        for (const c of block.citations) {
+          if (c.url) {
+            citations.push({
+              title: c.title || c.url,
+              url: c.url,
+              snippet: c.cited_text,
+            });
+          }
+        }
+      }
+    } else if (block.type === 'web_search_tool_result' && Array.isArray(block.content)) {
+      for (const r of block.content) {
+        if (r.url) {
+          citations.push({ title: r.title || r.url, url: r.url });
+        }
+      }
+    }
+  }
+
+  return {
+    text: textParts.join('').trim(),
+    citations: deduplicateCitations(citations),
+  };
+}
+
+function extractChatCitations(json: {
+  citations?: string[];
+  choices?: Array<{
+    message?: {
+      content?: string;
+      annotations?: Array<{
+        type?: string;
+        url_citation?: { url?: string; title?: string };
+        url?: string;
+        title?: string;
+      }>;
+    };
+  }>;
+}): AiCompletionResult {
+  const msg = json.choices?.[0]?.message;
+  const text = (msg?.content ?? '').trim();
+  const raw: WebSearchCitation[] = [];
+  if (Array.isArray(json.citations)) {
+    for (const url of json.citations) {
+      if (typeof url === 'string' && url) {
+        raw.push({ title: url, url });
+      }
+    }
+  }
+  if (Array.isArray(msg?.annotations)) {
+    for (const ann of msg.annotations) {
+      const uc = ann.url_citation;
+      const url = uc?.url ?? ann.url;
+      const title = uc?.title ?? ann.title;
+      if (url) {
+        raw.push({ title: title || url, url });
+      }
+    }
+  }
+  return { text, citations: deduplicateCitations(raw) };
+}
+
+function deriveOpenAiResponsesUrl(chatUrl: string): string {
+  const clean = chatUrl.trim().replace(/\/+$/, '');
+  if (/\/responses$/i.test(clean)) return clean;
+  if (/\/chat\/completions$/i.test(clean)) {
+    return clean.replace(/\/chat\/completions$/i, '/responses');
+  }
+  return /\/v\d+$/i.test(clean) ? `${clean}/responses` : `${clean}/v1/responses`;
+}
+
+export async function runAiTextCompletionRich(
   opts: AiRunOptions,
   systemPrompt: string,
   userPrompt: string,
-): Promise<string> {
+  webOpts?: AiWebSearchCompletionOptions,
+): Promise<AiCompletionResult> {
   const meta = getAiProviderMeta(opts.providerId);
   const format =
     opts.providerId === 'custom-openai' || opts.providerId === 'custom-claude'
@@ -43,8 +213,20 @@ export async function runAiTextCompletion(
     throw new Error('当前选择的是 Claude Code / MCP 联动模式，请在「Agent 联动」页中通过 MCP 会话触发总结。');
   }
 
+  const enableNative = Boolean(webOpts?.enableNativeWebSearch);
+  const model = opts.config.model.trim() || meta.defaultModel;
+
   if (format === 'claude') {
     const url = opts.config.endpoint.trim() || meta.defaultEndpoint!;
+    const body: Record<string, unknown> = {
+      model,
+      max_tokens: 4096,
+      system: systemPrompt,
+      messages: [{ role: 'user', content: userPrompt }],
+    };
+    if (enableNative && opts.providerId === 'claude') {
+      body.tools = [{ type: 'web_search_20250305', name: 'web_search', max_uses: 5 }];
+    }
     const resp = await opts.bridge.proxyHttp({
       url,
       method: 'POST',
@@ -53,24 +235,25 @@ export async function runAiTextCompletion(
         'x-api-key': opts.config.apiKey.trim(),
         'anthropic-version': '2023-06-01',
       },
-      bodyText: JSON.stringify({
-        model: opts.config.model.trim() || meta.defaultModel,
-        max_tokens: 4096,
-        system: systemPrompt,
-        messages: [{ role: 'user', content: userPrompt }],
-      }),
+      bodyText: JSON.stringify(body),
     });
     if (!resp.ok) {
       throw new Error(formatUpstreamError(meta.name, resp.status, resp.bodyText));
     }
-    const json = JSON.parse(resp.bodyText) as { content?: Array<{ type: string; text?: string }> };
-    return (json.content?.find((c) => c.type === 'text')?.text ?? '').trim();
+    const json = JSON.parse(resp.bodyText) as Parameters<typeof extractClaudeTextAndCitations>[0];
+    return extractClaudeTextAndCitations(json);
   }
 
   if (format === 'gemini') {
     const base = (opts.config.endpoint.trim() || meta.defaultEndpoint!).replace(/\/+$/, '');
-    const model = opts.config.model.trim() || meta.defaultModel;
     const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
+    const body: Record<string, unknown> = {
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+    };
+    if (enableNative) {
+      body.tools = [{ google_search: {} }];
+    }
     const resp = await opts.bridge.proxyHttp({
       url,
       method: 'POST',
@@ -78,21 +261,48 @@ export async function runAiTextCompletion(
         'Content-Type': 'application/json',
         'x-goog-api-key': opts.config.apiKey.trim(),
       },
-      bodyText: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-      }),
+      bodyText: JSON.stringify(body),
     });
     if (!resp.ok) {
       throw new Error(formatUpstreamError('Gemini', resp.status, resp.bodyText));
     }
     const json = JSON.parse(resp.bodyText) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      candidates?: Array<{
+        content?: { parts?: Array<{ text?: string }> };
+        groundingMetadata?: {
+          groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+        };
+      }>;
     };
-    return (json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '').trim();
+    const text = (json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '').trim();
+    return { text, citations: extractGeminiCitations(json) };
   }
 
-  // OpenAI Compatible (OpenAI, DeepSeek, Groq, xAI, Qwen-Omni, Mistral, Ollama, Custom OpenAI)
+  // OpenAI 原生联网使用 Responses API (/v1/responses + tools: [{ type: 'web_search' }])
+  if (enableNative && opts.providerId === 'openai') {
+    const url = deriveOpenAiResponsesUrl(opts.config.endpoint.trim() || meta.defaultEndpoint!);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (opts.config.apiKey.trim()) {
+      headers.Authorization = `Bearer ${opts.config.apiKey.trim()}`;
+    }
+    const resp = await opts.bridge.proxyHttp({
+      url,
+      method: 'POST',
+      headers,
+      bodyText: JSON.stringify({
+        model,
+        instructions: systemPrompt,
+        input: userPrompt,
+        tools: [{ type: 'web_search' }],
+      }),
+    });
+    if (!resp.ok) {
+      throw new Error(formatUpstreamError(meta.name, resp.status, resp.bodyText));
+    }
+    return parseOpenAiResponsesOutput(resp.bodyText);
+  }
+
+  // OpenAI Compatible (DeepSeek, Groq, xAI, Qwen-Omni, Mistral, Ollama, Custom OpenAI)
   const url = opts.config.endpoint.trim() || meta.defaultEndpoint!;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -100,37 +310,59 @@ export async function runAiTextCompletion(
   if (opts.config.apiKey.trim()) {
     headers.Authorization = `Bearer ${opts.config.apiKey.trim()}`;
   }
+  const body: Record<string, unknown> = {
+    model,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    temperature: 0.3,
+  };
+
+  if (enableNative) {
+    if (opts.providerId === 'deepseek') {
+      body.tools = [{ type: 'deepseek_web_search' }];
+    } else if (opts.providerId === 'qwen-omni') {
+      body.enable_search = true;
+    } else if (opts.providerId === 'xai') {
+      body.search_parameters = { mode: 'auto', return_citations: true };
+    } else if (opts.providerId === 'groq' && /gpt-oss/i.test(model)) {
+      body.tools = [{ type: 'browser_search' }];
+    }
+  }
+
   const resp = await opts.bridge.proxyHttp({
     url,
     method: 'POST',
     headers,
-    bodyText: JSON.stringify({
-      model: opts.config.model.trim() || meta.defaultModel,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-      temperature: 0.3,
-    }),
+    bodyText: JSON.stringify(body),
   });
   if (!resp.ok) {
     throw new Error(formatUpstreamError(meta.name, resp.status, resp.bodyText));
   }
-  const json = JSON.parse(resp.bodyText) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  return (json.choices?.[0]?.message?.content ?? '').trim();
+  const json = JSON.parse(resp.bodyText) as Parameters<typeof extractChatCitations>[0];
+  return extractChatCitations(json);
+}
+
+export async function runAiTextCompletion(
+  opts: AiRunOptions,
+  systemPrompt: string,
+  userPrompt: string,
+): Promise<string> {
+  const res = await runAiTextCompletionRich(opts, systemPrompt, userPrompt);
+  return res.text;
 }
 
 /**
- * 原生语音多模态直传：将 WAV 音频字节流直接发给支持音频多模态的 AI 模型。
+ * 原生语音多模态直传：将 WAV 音频字节流直接发给支持音频多模态的 AI 模型（支持 Gemini / Qwen-Omni 原生联网）。
  */
-export async function runAiAudioCompletion(
+export async function runAiAudioCompletionRich(
   opts: AiRunOptions,
   systemPrompt: string,
   userPrompt: string,
   wavBytes: Uint8Array,
-): Promise<string> {
+  webOpts?: AiWebSearchCompletionOptions,
+): Promise<AiCompletionResult> {
   const meta = getAiProviderMeta(opts.providerId);
   const format =
     opts.providerId === 'custom-openai' || opts.providerId === 'custom-claude'
@@ -140,11 +372,27 @@ export async function runAiAudioCompletion(
     throw new Error(`${meta.name}（Claude Messages / MCP 格式）暂不支持直接接收音频多模态载荷，请取消勾选音频直传并先转写后总结。`);
   }
   const audioBase64 = uint8ArrayToBase64(wavBytes);
+  const enableNative = Boolean(webOpts?.enableNativeWebSearch);
 
   if (format === 'gemini') {
     const base = (opts.config.endpoint.trim() || meta.defaultEndpoint!).replace(/\/+$/, '');
     const model = opts.config.model.trim() || meta.defaultModel;
     const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
+    const body: Record<string, unknown> = {
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { inlineData: { mimeType: 'audio/wav', data: audioBase64 } },
+            { text: userPrompt },
+          ],
+        },
+      ],
+    };
+    if (enableNative) {
+      body.tools = [{ google_search: {} }];
+    }
     const resp = await opts.bridge.proxyHttp({
       url,
       method: 'POST',
@@ -152,26 +400,21 @@ export async function runAiAudioCompletion(
         'Content-Type': 'application/json',
         'x-goog-api-key': opts.config.apiKey.trim(),
       },
-      bodyText: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { inlineData: { mimeType: 'audio/wav', data: audioBase64 } },
-              { text: userPrompt },
-            ],
-          },
-        ],
-      }),
+      bodyText: JSON.stringify(body),
     });
     if (!resp.ok) {
       throw new Error(`Gemini 音频多模态请求失败 (${resp.status}): ${resp.bodyText.slice(0, 220)}`);
     }
     const json = JSON.parse(resp.bodyText) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      candidates?: Array<{
+        content?: { parts?: Array<{ text?: string }> };
+        groundingMetadata?: {
+          groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+        };
+      }>;
     };
-    return (json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '').trim();
+    const text = (json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '').trim();
+    return { text, citations: extractGeminiCitations(json) };
   }
 
   // OpenAI / Qwen-Omni / Mistral Voxtral / Custom OpenAI 兼容 input_audio
@@ -202,6 +445,9 @@ export async function runAiAudioCompletion(
   }
   if (isQwenOmni) {
     body.stream = true;
+    if (enableNative) {
+      body.enable_search = true;
+    }
   }
 
   const resp = await opts.bridge.proxyHttp({
@@ -213,7 +459,17 @@ export async function runAiAudioCompletion(
   if (!resp.ok) {
     throw new Error(`${meta.name} 音频多模态请求失败 (${resp.status}): ${resp.bodyText.slice(0, 220)}`);
   }
-  return parseSseChatContent(resp.bodyText);
+  return { text: parseSseChatContent(resp.bodyText), citations: [] };
+}
+
+export async function runAiAudioCompletion(
+  opts: AiRunOptions,
+  systemPrompt: string,
+  userPrompt: string,
+  wavBytes: Uint8Array,
+): Promise<string> {
+  const res = await runAiAudioCompletionRich(opts, systemPrompt, userPrompt, wavBytes);
+  return res.text;
 }
 
 /**
@@ -301,6 +557,40 @@ export async function translateAudioDirectWithAi(
 }
 
 const MAX_INLINE_AUDIO_BYTES = 18 * 1024 * 1024; // ~9.5 min 16kHz mono WAV，保留 base64 膨胀余量
+const NATIVE_SEARCH_UNSUPPORTED_ERR_RE =
+  /(400|422|deepseek_web_search|web_search|google_search|browser_search|search_parameters|enable_search|unsupported|not supported|unknown tool|invalid tool|invalid_request)/i;
+const WEB_SEARCH_SYSTEM_GROUNDING =
+  '\n\n【联网核查要求】若开启了联网搜索，请利用网络资料核对并纠正语音识别中可能误听的专有名词、技术产品名、服务型号与报错代码；若提供文档依据或链接，请仅引用真实检索到的页面，不要编造 URL。';
+
+export async function extractSearchQueriesFromText(
+  opts: AiRunOptions,
+  transcriptText: string,
+): Promise<string[]> {
+  const excerpt = transcriptText.trim().slice(0, 6000);
+  if (!excerpt) return [];
+  const raw = await runAiTextCompletion(
+    opts,
+    '你是技术信息检索助手。从语音记录中提取 1 到 3 个最值得联网核查的关键词短语（如易听错的技术产品名、API 路径、报错码或官方文档问题）。仅返回 JSON 字符串数组，例如 ["Azure Speech REST API","Tauri v2 capability"]。',
+    excerpt,
+  );
+  const cleaned = raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+  try {
+    const parsed = JSON.parse(cleaned) as unknown;
+    if (Array.isArray(parsed)) {
+      return parsed
+        .map((q) => String(q).trim())
+        .filter(Boolean)
+        .slice(0, 3);
+    }
+  } catch {
+    // 回退按行拆解
+  }
+  return cleaned
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^[-*\d.)\s]+/, '').replace(/^["']|["']$/g, '').trim())
+    .filter(Boolean)
+    .slice(0, 3);
+}
 
 export async function summarizeSessionWithAi(params: {
   opts: AiRunOptions;
@@ -310,50 +600,218 @@ export async function summarizeSessionWithAi(params: {
   segments: TranscriptSegment[];
   wavBytes?: Uint8Array;
   preferMultimodalAudio: boolean;
-}): Promise<{ markdown: string; mode: 'audio-multimodal' | 'transcript-text' }> {
+  webSearch?: { enabled: boolean; settings: WebSearchSettings };
+}): Promise<{
+  markdown: string;
+  mode: 'audio-multimodal' | 'transcript-text';
+  webSearchUsed?: 'native' | 'external';
+  citations?: WebSearchCitation[];
+}> {
   const src = getLanguageOption(params.sourceLang).name;
   const tgt = getLanguageOption(params.targetLang).name;
 
   const transcriptText = params.segments
-    .map((s) => `[${formatTimestamp(s.startMs)}] ${s.speakerLabel}: ${s.text}${s.translation ? ` (译: ${s.translation})` : ''}`)
+    .map(
+      (s) =>
+        `[${formatTimestamp(s.startMs)}] ${s.speakerLabel}: ${s.text}${s.translation ? ` (译: ${s.translation})` : ''}`,
+    )
     .join('\n');
 
-  if (params.preferMultimodalAudio && params.wavBytes && params.wavBytes.byteLength > 44) {
-    if (params.wavBytes.byteLength > MAX_INLINE_AUDIO_BYTES) {
-      if (!transcriptText.trim()) {
-        throw new Error(
-          `当前录音 16kHz 音频体积约 ${(params.wavBytes.byteLength / (1024 * 1024)).toFixed(1)}MB（超过 18MB 内联多模态上限），请先在「录音室」或「历史记录」点击「重新转写」生成逐字稿后再总结。`,
-        );
-      }
-    } else {
-      const prompt = params.template.userPromptTemplate
-        .replaceAll('{{sourceLanguage}}', src)
-        .replaceAll('{{targetLanguage}}', tgt)
-        .replaceAll(
-          '{{content}}',
-          transcriptText
-            ? `（请结合原始双轨录音音频与以下辅助转写稿进行总结）\n${transcriptText}`
-            : '（请直接根据随附原始录音音频生成完整总结，并尽可能区分说话人）',
-        );
-      const markdown = await runAiAudioCompletion(
-        params.opts,
-        params.template.systemPrompt,
-        prompt,
-        params.wavBytes,
-      );
-      return { markdown, mode: 'audio-multimodal' };
-    }
+  const canUseInlineAudio = Boolean(
+    params.preferMultimodalAudio &&
+      params.wavBytes &&
+      params.wavBytes.byteLength > 44 &&
+      params.wavBytes.byteLength <= MAX_INLINE_AUDIO_BYTES,
+  );
+
+  if (
+    params.preferMultimodalAudio &&
+    params.wavBytes &&
+    params.wavBytes.byteLength > MAX_INLINE_AUDIO_BYTES &&
+    !transcriptText.trim()
+  ) {
+    throw new Error(
+      `当前录音 16kHz 音频体积约 ${(params.wavBytes.byteLength / (1024 * 1024)).toFixed(1)}MB（超过 18MB 内联多模态上限），请先在「录音室」或「历史记录」点击「重新转写」生成逐字稿后再总结。`,
+    );
   }
 
-  if (!transcriptText.trim()) {
+  if (!canUseInlineAudio && !transcriptText.trim()) {
     throw new Error('没有可用的转写文本，且当前模型未启用原始音频多模态直传。');
   }
 
-  const prompt = params.template.userPromptTemplate
-    .replaceAll('{{sourceLanguage}}', src)
-    .replaceAll('{{targetLanguage}}', tgt)
-    .replaceAll('{{content}}', transcriptText);
+  const webSearchEnabled = Boolean(params.webSearch?.enabled);
+  const webSettings = params.webSearch?.settings;
 
-  const markdown = await runAiTextCompletion(params.opts, params.template.systemPrompt, prompt);
-  return { markdown, mode: 'transcript-text' };
+  const renderPrompt = (contentBody: string) =>
+    params.template.userPromptTemplate
+      .replaceAll('{{sourceLanguage}}', src)
+      .replaceAll('{{targetLanguage}}', tgt)
+      .replaceAll('{{content}}', contentBody);
+
+  const runCore = async (options: {
+    useAudio: boolean;
+    enableNativeWebSearch: boolean;
+    externalContextBlock?: string;
+  }): Promise<{ result: AiCompletionResult; mode: 'audio-multimodal' | 'transcript-text' }> => {
+    const sysPrompt = webSearchEnabled
+      ? `${params.template.systemPrompt}${WEB_SEARCH_SYSTEM_GROUNDING}`
+      : params.template.systemPrompt;
+
+    const baseContent = options.useAudio
+      ? transcriptText
+        ? `（请结合原始双轨录音音频与以下辅助转写稿进行总结）\n${transcriptText}`
+        : '（请直接根据随附原始录音音频生成完整总结，并尽可能区分说话人）'
+      : transcriptText;
+
+    const finalContent = options.externalContextBlock
+      ? `${options.externalContextBlock}\n\n${baseContent}`
+      : baseContent;
+
+    const prompt = renderPrompt(finalContent);
+
+    if (options.useAudio && params.wavBytes) {
+      const res = await runAiAudioCompletionRich(
+        params.opts,
+        sysPrompt,
+        prompt,
+        params.wavBytes,
+        { enableNativeWebSearch: options.enableNativeWebSearch },
+      );
+      return { result: res, mode: 'audio-multimodal' };
+    }
+
+    const res = await runAiTextCompletionRich(
+      params.opts,
+      sysPrompt,
+      prompt,
+      { enableNativeWebSearch: options.enableNativeWebSearch },
+    );
+    return { result: res, mode: 'transcript-text' };
+  };
+
+  if (!webSearchEnabled || !webSettings) {
+    const { result, mode } = await runCore({
+      useAudio: canUseInlineAudio,
+      enableNativeWebSearch: false,
+    });
+    return { markdown: result.text, mode };
+  }
+
+  const externalReady = isExternalSearchReady(webSettings);
+  const nativeCap = supportsNativeWebSearch(params.opts.providerId, params.opts.config.model);
+
+  const runExternalPath = async (): Promise<{
+    markdown: string;
+    mode: 'audio-multimodal' | 'transcript-text';
+    webSearchUsed: 'external';
+    citations: WebSearchCitation[];
+  }> => {
+    if (!externalReady) {
+      throw new Error('未配置可用的外置搜索引擎，请在「服务与配置 -> AI 大模型与翻译」填写 Tavily / 博查 / Brave Key 或 SearXNG 地址。');
+    }
+
+    let queries: string[] = [];
+    if (transcriptText.trim()) {
+      queries = await extractSearchQueriesFromText(params.opts, transcriptText);
+    } else if (canUseInlineAudio && params.wavBytes) {
+      const rawTopic = await runAiAudioCompletion(
+        params.opts,
+        '从录音中提取 1 到 3 个最核心的技术主题或专有名词检索词。仅返回 JSON 字符串数组。',
+        '提取需要联网核查的关键词数组。',
+        params.wavBytes,
+      );
+      const cleaned = rawTopic.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+      try {
+        const arr = JSON.parse(cleaned) as unknown;
+        if (Array.isArray(arr)) {
+          queries = arr.map((q) => String(q).trim()).filter(Boolean).slice(0, 3);
+        }
+      } catch {
+        queries = cleaned ? [cleaned.slice(0, 80)] : [];
+      }
+    }
+
+    let citations: WebSearchCitation[] = [];
+    if (queries.length > 0) {
+      const batches = await Promise.all(
+        queries.map((q) =>
+          executeExternalWebSearch(q, webSettings, params.opts.bridge).catch(() => []),
+        ),
+      );
+      citations = deduplicateCitations(batches.flat(), Math.max(5, webSettings.maxResults * 2));
+    }
+
+    const contextBlock = formatWebSearchContextBlock(citations);
+    const { result, mode } = await runCore({
+      useAudio: canUseInlineAudio,
+      enableNativeWebSearch: false,
+      externalContextBlock: contextBlock,
+    });
+    const finalMd = appendCitationsSectionIfMissing(result.text, citations);
+    return {
+      markdown: finalMd,
+      mode,
+      webSearchUsed: 'external',
+      citations,
+    };
+  };
+
+  if (webSettings.mode === 'external-only') {
+    return await runExternalPath();
+  }
+
+  // OpenAI 原生联网走 /v1/responses，不直接接受 chat input_audio；在 auto 模式下若外置可用优先外置，否则若有转写稿切文本走 Responses API
+  const isOpenAiAudioConflict =
+    params.opts.providerId === 'openai' && canUseInlineAudio;
+
+  if (isOpenAiAudioConflict) {
+    if (webSettings.mode === 'auto' && externalReady) {
+      return await runExternalPath();
+    }
+    if (!transcriptText.trim()) {
+      throw new Error(
+        'OpenAI 原生联网仅支持 Responses 文本接口，当前录音尚无转写文本。请先转写，或开启外置搜索引擎（Tavily / 博查 / Brave / SearXNG）。',
+      );
+    }
+  }
+
+  const useNative =
+    nativeCap.supported &&
+    (webSettings.mode === 'native-only' || webSettings.mode === 'auto');
+
+  if (!useNative) {
+    if (webSettings.mode === 'native-only') {
+      throw new Error(`${nativeCap.label}；请改为「智能双模式」或配置外置搜索引擎。`);
+    }
+    if (!externalReady) {
+      throw new Error(
+        `${nativeCap.label}，且当前尚未配置外置搜索引擎 API Key。请在「服务与配置 -> AI 大模型与翻译」配置 Tavily / 博查 / Brave / SearXNG，或切换支持原生联网的模型（如 Gemini / Claude / DeepSeek / 通义 / xAI / OpenAI）。`,
+      );
+    }
+    return await runExternalPath();
+  }
+
+  try {
+    const { result, mode } = await runCore({
+      useAudio: canUseInlineAudio && !isOpenAiAudioConflict,
+      enableNativeWebSearch: true,
+    });
+    const finalMd = appendCitationsSectionIfMissing(result.text, result.citations);
+    return {
+      markdown: finalMd,
+      mode,
+      webSearchUsed: 'native',
+      citations: result.citations,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (
+      webSettings.mode === 'auto' &&
+      externalReady &&
+      NATIVE_SEARCH_UNSUPPORTED_ERR_RE.test(msg)
+    ) {
+      return await runExternalPath();
+    }
+    throw err;
+  }
 }

@@ -4,6 +4,7 @@ import { MotionConfig } from 'motion/react';
 import {
   Mic,
   Sparkles,
+  LayoutTemplate,
   History,
   Settings,
   Cable,
@@ -26,6 +27,7 @@ import { DraggablePillShell } from './components/SpringPrimitives';
 import { FloatingPill } from './components/FloatingPill';
 import { StudioView } from './components/StudioView';
 import { SummaryView } from './components/SummaryView';
+import { TemplatesView } from './components/TemplatesView';
 import { HistoryView } from './components/HistoryView';
 import { SettingsView } from './components/SettingsView';
 import { McpConnectView } from './components/McpConnectView';
@@ -33,6 +35,7 @@ import { McpConnectView } from './components/McpConnectView';
 const NAV_ITEMS: Array<{ id: ActiveNavTab; label: string; icon: typeof Mic }> = [
   { id: 'studio', label: '录音室', icon: Mic },
   { id: 'summary', label: '总结工坊', icon: Sparkles },
+  { id: 'templates', label: '模板管理', icon: LayoutTemplate },
   { id: 'history', label: '历史记录', icon: History },
   { id: 'settings', label: '服务与配置', icon: Settings },
   { id: 'mcp', label: 'Agent 联动', icon: Cable },
@@ -237,11 +240,10 @@ export function App() {
     }
   }, [isDesktop, minimizeToTray, globalShortcut]);
 
-  // 自定义模板变更时仅同步 templates.json，不触发快捷键重载
+  // 模板变更时同步完整模板列表到 templates.json（支持内置模板修改与删除）
   useEffect(() => {
     if (!isDesktop) return;
-    const customTemplates = templates.filter((t) => !t.isBuiltin);
-    void getPlatformBridge().saveTemplatesToDisk(JSON.stringify(customTemplates));
+    void getPlatformBridge().saveTemplatesToDisk(JSON.stringify(templates));
   }, [isDesktop, templates]);
 
   // 监听桌面全局快捷键 / 托盘菜单 / 独立悬浮窗操作 / 采集异常事件
@@ -390,6 +392,7 @@ export function App() {
         <main className="flex-1 min-w-0 p-3 md:p-5 overflow-hidden relative">
           {activeTab === 'studio' && <StudioView onOpenPip={handleOpenPipWindow} />}
           {activeTab === 'summary' && <SummaryView />}
+          {activeTab === 'templates' && <TemplatesView />}
           {activeTab === 'history' && <HistoryView />}
           {activeTab === 'settings' && <SettingsView />}
           {isDesktop && activeTab === 'mcp' && <McpConnectView />}

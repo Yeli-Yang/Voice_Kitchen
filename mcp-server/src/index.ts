@@ -79,7 +79,7 @@ function readSession(sessionId: string): SessionJson | null {
 
 const server = new McpServer({
   name: 'voice-kitchen-mcp',
-  version: '1.0.4',
+  version: '1.0.6',
 });
 
 server.tool(
@@ -180,14 +180,19 @@ server.tool(
   {},
   async () => {
     const customFile = join(DATA_DIR, 'templates.json');
-    let custom: unknown[] = [];
+    let stored: Array<Record<string, unknown>> = [];
     if (existsSync(customFile)) {
       try {
         const parsed = JSON.parse(readFileSync(customFile, 'utf8'));
-        if (Array.isArray(parsed)) custom = parsed;
+        if (Array.isArray(parsed)) stored = parsed as Array<Record<string, unknown>>;
       } catch {
-        custom = [];
+        stored = [];
       }
+    }
+    if (stored.some((t) => typeof t?.isBuiltin === 'boolean')) {
+      return {
+        content: [{ type: 'text', text: JSON.stringify(stored, null, 2) }],
+      };
     }
     const builtins = [
       {
@@ -213,7 +218,7 @@ server.tool(
       },
     ];
     return {
-      content: [{ type: 'text', text: JSON.stringify([...builtins, ...custom], null, 2) }],
+      content: [{ type: 'text', text: JSON.stringify([...builtins, ...stored], null, 2) }],
     };
   },
 );

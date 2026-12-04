@@ -1,7 +1,7 @@
 {
   "name": "voice-kitchen",
   "private": true,
-  "version": "1.0.4",
+  "version": "1.0.6",
   "type": "module",
   "description": "语音厨房 (Voice Kitchen) - Apple Design 跨平台双轨录音、实时 STT、AI 翻译与多模态总结桌面及网页应用",
   "scripts": {

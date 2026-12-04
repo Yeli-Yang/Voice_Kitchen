@@ -1,13 +1,47 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, Cpu, Sparkles, Sliders, PlayCircle, Save } from 'lucide-react';
-import { AI_PROVIDERS, getAiProviderMeta, resolveAiAudioMultimodal } from '../config/ai-providers';
+import {
+  Check,
+  Cpu,
+  Sparkles,
+  Sliders,
+  PlayCircle,
+  Save,
+  RefreshCw,
+  AudioLines,
+  Globe,
+} from 'lucide-react';
+import {
+  AI_PROVIDERS,
+  getAiProviderMeta,
+  resolveAiAudioMultimodal,
+  resolveAiAudioMultimodalDetail,
+  supportsNativeWebSearch,
+} from '../config/ai-providers';
 import { STT_PROVIDERS, getSttProviderMeta } from '../config/stt-providers';
 import { runAiTextCompletion } from '../services/ai/ai-client';
+import {
+  fetchProviderModels,
+  inspectOllamaModelAudioSupport,
+  probeModelAudioMultimodal,
+} from '../services/ai/model-discovery';
+import {
+  EXTERNAL_SEARCH_PROVIDERS,
+  getExternalSearchProviderMeta,
+  testExternalSearchConnection,
+} from '../services/ai/web-search';
 import { testSttConnection } from '../services/stt';
+import { normalizeAzureEndpoint } from '../services/stt/azure';
 import { getPlatformBridge } from '../services/platform';
-import { useAppStore } from '../store/app-store';
-import type { AiProviderConfig, SttProviderConfig, SystemSettings } from '../types/domain';
+import { DEFAULT_WEB_SEARCH_SETTINGS, useAppStore } from '../store/app-store';
+import type {
+  AiProviderConfig,
+  ExternalSearchProviderId,
+  SttProviderConfig,
+  SystemSettings,
+  WebSearchMode,
+  WebSearchSettings,
+} from '../types/domain';
 import { APPLE_SPRING_CRISP, FreeBadge, MultimodalBadge } from './SpringPrimitives';
 
 export function SettingsView() {
@@ -16,9 +50,14 @@ export function SettingsView() {
   const [subTab, setSubTab] = useState<'stt' | 'ai' | 'system'>('stt');
   const [testResult, setTestResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [probingAudio, setProbingAudio] = useState(false);
+  const [modelNotice, setModelNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testingWebSearch, setTestingWebSearch] = useState(false);
+  const [webSearchTestResult, setWebSearchTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [sttTestResult, setSttTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingStt, setTestingStt] = useState(false);
-  const [savedNotice, setSavedNotice] = useState<'stt' | 'ai' | 'system' | null>(null);
+  const [savedNotice, setSavedNotice] = useState<'stt' | 'ai' | 'webSearch' | 'system' | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const visibleSttProviders = bridge.isDesktop
@@ -50,6 +89,9 @@ export function SettingsView() {
   const [sttDraft, setSttDraft] = useState<SttProviderConfig>(activeSttConfig);
   const [aiDraft, setAiDraft] = useState<AiProviderConfig>(activeAiConfig);
   const [sysDraft, setSysDraft] = useState<SystemSettings>(store.settings);
+  const [webSearchDraft, setWebSearchDraft] = useState<WebSearchSettings>(
+    store.settings.webSearch ?? DEFAULT_WEB_SEARCH_SETTINGS,
+  );
 
   useEffect(() => {
     setSttDraft(activeSttConfig);
@@ -61,14 +103,20 @@ export function SettingsView() {
 
   useEffect(() => {
     setSavedNotice(null);
+    setModelNotice(null);
+    setWebSearchTestResult(null);
   }, [store.activeSttId, store.activeAiId, subTab]);
 
   useEffect(() => {
     setSysDraft(store.settings);
+    setWebSearchDraft(store.settings.webSearch ?? DEFAULT_WEB_SEARCH_SETTINGS);
   }, [store.settings]);
 
   const isSttDirty = JSON.stringify(sttDraft) !== JSON.stringify(activeSttConfig);
   const isAiDirty = JSON.stringify(aiDraft) !== JSON.stringify(activeAiConfig);
+  const isWebSearchDirty =
+    JSON.stringify(webSearchDraft) !==
+    JSON.stringify(store.settings.webSearch ?? DEFAULT_WEB_SEARCH_SETTINGS);
   const isSysDirty = JSON.stringify(sysDraft) !== JSON.stringify(store.settings);
 
   const handleSaveStt = async () => {
@@ -93,6 +141,28 @@ export function SettingsView() {
     setSaveError(null);
     store.updateAiConfig(activeAiMeta.id, aiDraft);
     setSavedNotice('ai');
+  };
+
+  const handleSaveWebSearch = () => {
+    setSaveError(null);
+    store.updateSettings({ webSearch: webSearchDraft });
+    setSavedNotice('webSearch');
+  };
+
+  const handleTestWebSearch = async () => {
+    setTestingWebSearch(true);
+    setWebSearchTestResult(null);
+    try {
+      const msg = await testExternalSearchConnection(webSearchDraft, bridge);
+      setWebSearchTestResult({ ok: true, text: msg });
+    } catch (err) {
+      setWebSearchTestResult({
+        ok: false,
+        text: `测试失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setTestingWebSearch(false);
+    }
   };
 
   const handleSaveSystem = async () => {
@@ -146,6 +216,126 @@ export function SettingsView() {
     }
   };
 
+  const handleFetchModels = async () => {
+    setFetchingModels(true);
+    setModelNotice(null);
+    try {
+      const models = await fetchProviderModels(store.activeAiId, aiDraft, bridge);
+      const currentModel = (aiDraft.model || activeAiMeta.defaultModel).trim();
+      const matched = models.find((m) => m.id === currentModel);
+      setAiDraft((prev) => ({
+        ...prev,
+        cachedModels: models,
+        ...(matched && matched.source === 'endpoint' && typeof matched.supportsAudio === 'boolean'
+          ? {
+              detectedAudioMultimodal: matched.supportsAudio,
+              detectedAudioMultimodalModel: currentModel,
+              detectedAudioMultimodalSource: 'endpoint' as const,
+              ...(activeAiMeta.allowMultimodalToggle
+                ? { supportsAudioMultimodalOverride: matched.supportsAudio }
+                : {}),
+            }
+          : {}),
+      }));
+      const endpointDeclaredCount = models.filter((m) => m.source === 'endpoint').length;
+      setModelNotice({
+        ok: true,
+        text:
+          endpointDeclaredCount > 0
+            ? `已从端点拉取 ${models.length} 个模型（其中 ${endpointDeclaredCount} 个带端点模态字段），请点击「确认保存」持久化列表。`
+            : `已从端点拉取 ${models.length} 个模型（当前服务商 /models 未返回模态字段，可点击「实测音频能力」精准验证）。`,
+      });
+    } catch (err) {
+      setModelNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  const handleSelectDiscoveredModel = async (selectedId: string) => {
+    if (!selectedId) return;
+    setSavedNotice(null);
+    const found = aiDraft.cachedModels?.find((m) => m.id === selectedId);
+    setAiDraft((prev) => ({
+      ...prev,
+      model: selectedId,
+      ...(found && found.source === 'endpoint' && typeof found.supportsAudio === 'boolean'
+        ? {
+            detectedAudioMultimodal: found.supportsAudio,
+            detectedAudioMultimodalModel: selectedId,
+            detectedAudioMultimodalSource: 'endpoint' as const,
+            ...(activeAiMeta.allowMultimodalToggle
+              ? { supportsAudioMultimodalOverride: found.supportsAudio }
+              : {}),
+          }
+        : {
+            detectedAudioMultimodal: undefined,
+            detectedAudioMultimodalModel: undefined,
+            detectedAudioMultimodalSource: undefined,
+          }),
+    }));
+
+    if (store.activeAiId === 'ollama') {
+      const ollamaAudio = await inspectOllamaModelAudioSupport(aiDraft, selectedId, bridge);
+      if (typeof ollamaAudio === 'boolean') {
+        setAiDraft((prev) =>
+          prev.model === selectedId
+            ? {
+                ...prev,
+                detectedAudioMultimodal: ollamaAudio,
+                detectedAudioMultimodalModel: selectedId,
+                detectedAudioMultimodalSource: 'endpoint',
+                supportsAudioMultimodalOverride: ollamaAudio,
+              }
+            : prev,
+        );
+      }
+    }
+  };
+
+  const handleProbeAudio = async () => {
+    setProbingAudio(true);
+    setModelNotice(null);
+    const effectiveModel = (aiDraft.model || activeAiMeta.defaultModel).trim();
+    try {
+      const res = await probeModelAudioMultimodal(store.activeAiId, aiDraft, bridge);
+      setAiDraft((prev) => ({
+        ...prev,
+        detectedAudioMultimodal: res.supported,
+        detectedAudioMultimodalModel: effectiveModel,
+        detectedAudioMultimodalSource: 'probe',
+        ...(activeAiMeta.allowMultimodalToggle
+          ? { supportsAudioMultimodalOverride: res.supported }
+          : {}),
+      }));
+      setModelNotice({ ok: true, text: res.detail });
+    } catch (err) {
+      setModelNotice({
+        ok: false,
+        text: `音频能力实测失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      setProbingAudio(false);
+    }
+  };
+
+  const nativeWebSearchStatus = supportsNativeWebSearch(activeAiMeta.id, aiDraft.model);
+  const activeSearchProviderMeta = getExternalSearchProviderMeta(webSearchDraft.externalProvider);
+  const azurePreview =
+    activeSttMeta.id === 'azure-china' || activeSttMeta.id === 'azure-global'
+      ? normalizeAzureEndpoint(activeSttMeta.id, sttDraft.region, sttDraft.endpoint)
+      : null;
+  const aiMultimodalDetail = resolveAiAudioMultimodalDetail(activeAiMeta.id, aiDraft);
+  const multimodalSourceLabel: Record<typeof aiMultimodalDetail.source, string> = {
+    endpoint: '端点声明',
+    probe: '实测确认',
+    override: '手动指定',
+    rule: '规则推断',
+  };
+
   return (
     <div className="flex flex-col h-full gap-4 min-h-0">
       {/* 顶部子标签 */}
@@ -166,7 +356,7 @@ export function SettingsView() {
                 onClick={() => {
                   if (
                     (subTab === 'stt' && isSttDirty) ||
-                    (subTab === 'ai' && isAiDirty) ||
+                    (subTab === 'ai' && (isAiDirty || isWebSearchDirty)) ||
                     (subTab === 'system' && isSysDirty)
                   ) {
                     if (!window.confirm('当前标签页有尚未确认保存的修改，确定放弃修改并切换吗？')) {
@@ -356,6 +546,14 @@ export function SettingsView() {
                   安装包已内置静态编译 <code>whisper-cli</code> 与轻量量化模型 <code>ggml-base-q5_1</code> (~57MB)，开箱即可完全离线识别。若为源码本地开发运行，请确保 <code>whisper-cli</code> 在 <code>binaries/</code> 或系统 PATH 中。
                 </p>
               )}
+              {azurePreview?.autoCorrectedFrom === 'sts-issuetoken' && (
+                <div
+                  className="px-3 py-2 rounded-xl text-xs"
+                  style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
+                >
+                  提示：检测到您填写的是 Azure 令牌交换端点（<code>issuetoken</code>），请求时将自动转换为语音识别端点：<code>{azurePreview.baseUrl}</code>
+                </div>
+              )}
               {sttTestResult && (
                 <div
                   className="px-3 py-2 rounded-xl text-xs"
@@ -431,9 +629,20 @@ export function SettingsView() {
               className="vk-card p-4 space-y-3"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="vk-section-title text-sm">{activeAiMeta.name} 配置</h3>
-                  {resolveAiAudioMultimodal(activeAiMeta.id, aiDraft) && <MultimodalBadge />}
+                  {aiMultimodalDetail.supported && <MultimodalBadge />}
+                  {activeAiMeta.format !== 'mcp' && (
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                      style={{
+                        background: 'var(--vk-surface-subtle)',
+                        color: 'var(--vk-text-secondary)',
+                      }}
+                    >
+                      {aiMultimodalDetail.supported ? '支持音频直传' : '纯文本模式'} · {multimodalSourceLabel[aiMultimodalDetail.source]}
+                    </span>
+                  )}
                   {isAiDirty && (
                     <span
                       className="px-2 py-0.5 rounded-full text-[11px] font-medium"
@@ -444,7 +653,18 @@ export function SettingsView() {
                   )}
                 </div>
                 {activeAiMeta.format !== 'mcp' && (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={probingAudio || testing}
+                      onClick={() => void handleProbeAudio()}
+                      className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
+                      style={{ borderColor: 'var(--vk-border)' }}
+                      title="发送极小静音 WAV 实测当前模型是否真正支持直传音频多模态"
+                    >
+                      <AudioLines className="w-3.5 h-3.5" />
+                      {probingAudio ? '实测中…' : '实测音频能力'}
+                    </button>
                     <button
                       type="button"
                       disabled={testing}
@@ -501,22 +721,79 @@ export function SettingsView() {
                     </label>
                   )}
 
-                  <label className="block text-xs space-y-1">
-                    <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
-                      模型名称 (Model)
-                    </span>
+                  <div className="block text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
+                        模型名称 (Model)
+                      </span>
+                      <button
+                        type="button"
+                        disabled={fetchingModels}
+                        onClick={() => void handleFetchModels()}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium hover:opacity-80 disabled:opacity-50"
+                        style={{ color: 'var(--vk-indigo)' }}
+                      >
+                        <RefreshCw className={`w-3 h-3 ${fetchingModels ? 'animate-spin' : ''}`} />
+                        {fetchingModels ? '拉取中…' : '从端点拉取模型'}
+                      </button>
+                    </div>
+                    {aiDraft.cachedModels && aiDraft.cachedModels.length > 0 && (
+                      <select
+                        aria-label="从端点选择的模型"
+                        value={
+                          aiDraft.cachedModels.some((m) => m.id === aiDraft.model)
+                            ? aiDraft.model
+                            : ''
+                        }
+                        onChange={(e) => void handleSelectDiscoveredModel(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs mb-1.5"
+                        style={{ borderColor: 'var(--vk-border)' }}
+                      >
+                        <option value="">
+                          — 从已拉取的 {aiDraft.cachedModels.length} 个模型中选择 —
+                        </option>
+                        {aiDraft.cachedModels.map((m) => {
+                          const audioTag =
+                            m.supportsAudio === true
+                              ? ' [音频多模态·端点]'
+                              : m.supportsAudio === false
+                                ? ' [纯文本·端点]'
+                                : resolveAiAudioMultimodal(activeAiMeta.id, { model: m.id })
+                                  ? ' [音频多模态·规则]'
+                                  : '';
+                          return (
+                            <option key={m.id} value={m.id}>
+                              {m.id}
+                              {audioTag}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    )}
                     <input
                       type="text"
                       value={aiDraft.model}
                       onChange={(e) => {
+                        const nextVal = e.target.value;
                         setSavedNotice(null);
-                        setAiDraft((prev) => ({ ...prev, model: e.target.value }));
+                        setAiDraft((prev) => ({
+                          ...prev,
+                          model: nextVal,
+                          ...(prev.detectedAudioMultimodalModel &&
+                          prev.detectedAudioMultimodalModel !== nextVal.trim()
+                            ? {
+                                detectedAudioMultimodal: undefined,
+                                detectedAudioMultimodalModel: undefined,
+                                detectedAudioMultimodalSource: undefined,
+                              }
+                            : {}),
+                        }));
                       }}
                       placeholder={activeAiMeta.defaultModel}
                       className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
                       style={{ borderColor: 'var(--vk-border)' }}
                     />
-                  </label>
+                  </div>
 
                   <label className="block text-xs space-y-1 md:col-span-2">
                     <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
@@ -572,6 +849,18 @@ export function SettingsView() {
                 </div>
               )}
 
+              {modelNotice && (
+                <div
+                  className="px-3 py-2 rounded-xl text-xs"
+                  style={{
+                    background: modelNotice.ok ? 'var(--vk-indigo-soft)' : 'var(--vk-red-soft)',
+                    color: modelNotice.ok ? 'var(--vk-indigo)' : 'var(--vk-red)',
+                  }}
+                >
+                  {modelNotice.text}
+                </div>
+              )}
+
               {testResult && (
                 <div
                   className="px-3 py-2 rounded-xl text-xs"
@@ -581,6 +870,192 @@ export function SettingsView() {
                 </div>
               )}
             </motion.div>
+
+            {/* 联网搜索与校对双模式配置卡片 */}
+            <div className="vk-card p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Globe className="w-4 h-4" style={{ color: 'var(--vk-accent)' }} />
+                  <h3 className="vk-section-title text-sm">联网搜索与校对 (Web Search · 双模式)</h3>
+                  {isWebSearchDirty && (
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                      style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
+                    >
+                      未保存
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={testingWebSearch}
+                    onClick={() => void handleTestWebSearch()}
+                    className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
+                    style={{ borderColor: 'var(--vk-border)' }}
+                  >
+                    <PlayCircle className="w-3.5 h-3.5" />
+                    {testingWebSearch ? '测试中…' : '测试外置搜索'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveWebSearch}
+                    className="vk-pressable px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1"
+                    style={{ background: isWebSearchDirty ? 'var(--vk-accent)' : 'var(--vk-green)' }}
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {isWebSearchDirty ? '确认保存' : savedNotice === 'webSearch' ? '已确认保存' : '确认配置'}
+                  </button>
+                </div>
+              </div>
+
+              <div
+                className="px-3 py-2 rounded-xl text-xs flex flex-wrap items-center justify-between gap-2"
+                style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-secondary)' }}
+              >
+                <span>
+                  当前 AI ({activeAiMeta.name}) 原生联网能力：
+                  <strong
+                    className="ml-1"
+                    style={{
+                      color: nativeWebSearchStatus.supported ? 'var(--vk-green)' : 'var(--vk-text-primary)',
+                    }}
+                  >
+                    {nativeWebSearchStatus.supported ? '原生支持' : '无原生参数'}
+                  </strong>
+                  （{nativeWebSearchStatus.label}）
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <label className="block space-y-1">
+                  <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
+                    联网调度策略
+                  </span>
+                  <select
+                    value={webSearchDraft.mode}
+                    onChange={(e) => {
+                      setSavedNotice(null);
+                      setWebSearchDraft((prev) => ({
+                        ...prev,
+                        mode: e.target.value as WebSearchMode,
+                      }));
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
+                    style={{ borderColor: 'var(--vk-border)' }}
+                  >
+                    <option value="auto">智能双模式（优先模型原生联网，不支持/受限时降级外置搜索）</option>
+                    <option value="native-only">仅使用大模型原生联网（无需外置 Key）</option>
+                    <option value="external-only">始终先检索外置搜索引擎（更可控、适合统一溯源）</option>
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
+                    外置搜索引擎
+                  </span>
+                  <select
+                    value={webSearchDraft.externalProvider}
+                    onChange={(e) => {
+                      setSavedNotice(null);
+                      setWebSearchTestResult(null);
+                      setWebSearchDraft((prev) => ({
+                        ...prev,
+                        externalProvider: e.target.value as ExternalSearchProviderId,
+                      }));
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
+                    style={{ borderColor: 'var(--vk-border)' }}
+                  >
+                    {EXTERNAL_SEARCH_PROVIDERS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} — {p.shortDesc}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
+                    {activeSearchProviderMeta.name} API Key
+                    {!activeSearchProviderMeta.requiresKey ? '（可选）' : ''}
+                  </span>
+                  <input
+                    type="password"
+                    value={webSearchDraft.apiKey}
+                    onChange={(e) => {
+                      setSavedNotice(null);
+                      setWebSearchDraft((prev) => ({ ...prev, apiKey: e.target.value }));
+                    }}
+                    placeholder={activeSearchProviderMeta.keyPlaceholder}
+                    className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
+                    style={{ borderColor: 'var(--vk-border)' }}
+                  />
+                </label>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="col-span-2 block space-y-1">
+                    <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
+                      搜索端点 {activeSearchProviderMeta.id === 'searxng' ? '(必填)' : '(可选覆盖)'}
+                    </span>
+                    <input
+                      type="text"
+                      value={webSearchDraft.endpoint}
+                      onChange={(e) => {
+                        setSavedNotice(null);
+                        setWebSearchDraft((prev) => ({ ...prev, endpoint: e.target.value }));
+                      }}
+                      placeholder={activeSearchProviderMeta.endpointPlaceholder}
+                      className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
+                      style={{ borderColor: 'var(--vk-border)' }}
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
+                      单次条数
+                    </span>
+                    <select
+                      value={webSearchDraft.maxResults}
+                      onChange={(e) => {
+                        setSavedNotice(null);
+                        setWebSearchDraft((prev) => ({
+                          ...prev,
+                          maxResults: Number(e.target.value) || 5,
+                        }));
+                      }}
+                      className="w-full px-2.5 py-2 rounded-xl border bg-transparent text-xs"
+                      style={{ borderColor: 'var(--vk-border)' }}
+                    >
+                      <option value={3}>3 条</option>
+                      <option value={5}>5 条</option>
+                      <option value={8}>8 条</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              {savedNotice === 'webSearch' && !isWebSearchDirty && (
+                <div
+                  className="px-3 py-2 rounded-xl text-xs font-medium"
+                  style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
+                >
+                  ✓ 已确认并保存联网搜索配置，可在「总结工坊」勾选联网纠错与补充使用。
+                </div>
+              )}
+
+              {webSearchTestResult && (
+                <div
+                  className="px-3 py-2 rounded-xl text-xs"
+                  style={{
+                    background: webSearchTestResult.ok ? 'var(--vk-green-soft)' : 'var(--vk-red-soft)',
+                    color: webSearchTestResult.ok ? 'var(--vk-green)' : 'var(--vk-red)',
+                  }}
+                >
+                  {webSearchTestResult.text}
+                </div>
+              )}
+            </div>
           </>
         )}
 

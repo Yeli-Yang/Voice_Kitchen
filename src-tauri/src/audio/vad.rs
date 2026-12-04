@@ -1,0 +1,370 @@
+use std::collections::VecDeque;
+
+pub const VAD_SAMPLE_RATE: u32 = 16000;
+pub const VAD_FRAME_SAMPLES: usize = 480; // 30ms @ 16kHz
+const VAD_FRAME_MS: u64 = 30;
+
+const PRE_ROLL_FRAMES: usize = 8; // 240ms
+const ONSET_FRAMES: usize = 3; // 90ms
+const END_SILENCE_FRAMES: usize = 20; // 600ms
+const SOFT_MAX_FRAMES: usize = 334; // ~10.02s
+const SOFT_PAUSE_FRAMES: usize = 7; // 210ms
+const HARD_MAX_FRAMES: usize = 500; // 15s
+const MIN_UTTERANCE_FRAMES: usize = 15; // 450ms
+const MIN_FLUSH_FRAMES: usize = 8; // 240ms
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VadChannel {
+    Mic,
+    Sys,
+}
+
+impl VadChannel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VadChannel::Mic => "mic",
+            VadChannel::Sys => "sys",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct VadEmittedChunk {
+    pub channel: VadChannel,
+    pub samples_16k: Vec<f32>,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+pub fn downsample_48k_box_to_16k(samples_48k: &[f32]) -> Vec<f32> {
+    if samples_48k.len() < 3 {
+        return Vec::new();
+    }
+    let out_len = samples_48k.len() / 3;
+    let mut out = Vec::with_capacity(out_len);
+    for chunk in samples_48k.chunks_exact(3) {
+        out.push((chunk[0] + chunk[1] + chunk[2]) / 3.0);
+    }
+    out
+}
+
+fn analyze_frame(frame: &[f32]) -> (f32, f32) {
+    let n = frame.len();
+    if n == 0 {
+        return (0.0, 0.0);
+    }
+    let mean = frame.iter().copied().sum::<f32>() / n as f32;
+    let mut sq_sum = 0.0_f32;
+    let mut zc = 0_usize;
+    let mut prev = frame[0] - mean;
+    for (i, &s) in frame.iter().enumerate() {
+        let centered = s - mean;
+        sq_sum += centered * centered;
+        if i > 0 && ((prev >= 0.0 && centered < 0.0) || (prev < 0.0 && centered >= 0.0)) {
+            zc += 1;
+        }
+        prev = centered;
+    }
+    ((sq_sum / n as f32).sqrt(), zc as f32 / n as f32)
+}
+
+struct ChannelVadState {
+    channel: VadChannel,
+    noise_floor: f32,
+    speaking: bool,
+    onset_count: usize,
+    silence_count: usize,
+    staging: Vec<f32>,
+    pre_roll: VecDeque<Vec<f32>>,
+    active_frames: Vec<Vec<f32>>,
+    processed_ms: u64,
+    utterance_start_ms: u64,
+}
+
+impl ChannelVadState {
+    fn new(channel: VadChannel) -> Self {
+        Self {
+            channel,
+            noise_floor: 0.004,
+            speaking: false,
+            onset_count: 0,
+            silence_count: 0,
+            staging: Vec::new(),
+            pre_roll: VecDeque::with_capacity(PRE_ROLL_FRAMES + 1),
+            active_frames: Vec::new(),
+            processed_ms: 0,
+            utterance_start_ms: 0,
+        }
+    }
+
+    fn drain_frames(&mut self, samples_16k: &[f32]) -> Vec<Vec<f32>> {
+        if !samples_16k.is_empty() {
+            self.staging.extend_from_slice(samples_16k);
+        }
+        let mut frames = Vec::new();
+        while self.staging.len() >= VAD_FRAME_SAMPLES {
+            let frame: Vec<f32> = self.staging.drain(..VAD_FRAME_SAMPLES).collect();
+            frames.push(frame);
+        }
+        frames
+    }
+
+    fn step_frame(
+        &mut self,
+        frame: Vec<f32>,
+        current_time_ms: u64,
+        external_sys_peak_rms: f32,
+    ) -> Option<VadEmittedChunk> {
+        self.processed_ms = self.processed_ms.saturating_add(VAD_FRAME_MS);
+        let base_ms = current_time_ms.max(self.processed_ms);
+        let (rms, zcr) = analyze_frame(&frame);
+        let voice_band_ok = zcr <= 0.45 || rms >= 0.04;
+
+        let onset_threshold = (self.noise_floor * 2.8).max(0.010);
+        let hold_threshold = (self.noise_floor * 1.8).max(0.006);
+
+        let mut echo_suppressed_onset = false;
+        let mut echo_suppressed_hold = false;
+        if self.channel == VadChannel::Mic && external_sys_peak_rms > 0.015 {
+            if rms < external_sys_peak_rms * 0.45 {
+                echo_suppressed_onset = true;
+            }
+            if rms < hold_threshold.max(external_sys_peak_rms * 0.35) {
+                echo_suppressed_hold = true;
+            }
+        }
+
+        if !self.speaking {
+            self.pre_roll.push_back(frame);
+            if self.pre_roll.len() > PRE_ROLL_FRAMES {
+                self.pre_roll.pop_front();
+            }
+
+            if voice_band_ok && !echo_suppressed_onset && rms >= onset_threshold {
+                self.onset_count += 1;
+                if self.onset_count >= ONSET_FRAMES {
+                    self.speaking = true;
+                    self.silence_count = 0;
+                    self.active_frames = self.pre_roll.drain(..).collect();
+                    let pre_roll_ms = (self.active_frames.len() as u64) * VAD_FRAME_MS;
+                    self.utterance_start_ms = base_ms.saturating_sub(pre_roll_ms);
+                }
+            } else {
+                self.onset_count = 0;
+                if !echo_suppressed_onset {
+                    self.noise_floor = (self.noise_floor * 0.96 + rms * 0.04).clamp(0.002, 0.030);
+                }
+            }
+            return None;
+        }
+
+        self.active_frames.push(frame);
+        if voice_band_ok && !echo_suppressed_hold && rms >= hold_threshold {
+            self.silence_count = 0;
+        } else {
+            self.silence_count += 1;
+        }
+
+        let total_frames = self.active_frames.len();
+        let hit_end_silence = self.silence_count >= END_SILENCE_FRAMES;
+        let hit_soft_split = total_frames >= SOFT_MAX_FRAMES && self.silence_count >= SOFT_PAUSE_FRAMES;
+        let hit_hard_cap = total_frames >= HARD_MAX_FRAMES;
+
+        if hit_end_silence || hit_soft_split || hit_hard_cap {
+            return self.finalize_utterance(base_ms, MIN_UTTERANCE_FRAMES, false);
+        }
+        None
+    }
+
+    fn flush(&mut self, current_time_ms: u64) -> Option<VadEmittedChunk> {
+        let tail = std::mem::take(&mut self.staging);
+        if !self.speaking && self.onset_count == 0 {
+            self.pre_roll.clear();
+            return None;
+        }
+        if !self.speaking && self.onset_count > 0 {
+            self.active_frames = self.pre_roll.drain(..).collect();
+            if !tail.is_empty() {
+                self.active_frames.push(tail);
+            }
+            self.onset_count = 0;
+            let pre_roll_ms = (self.active_frames.len() as u64) * VAD_FRAME_MS;
+            self.utterance_start_ms = current_time_ms.saturating_sub(pre_roll_ms);
+            return self.finalize_utterance(current_time_ms, MIN_FLUSH_FRAMES, true);
+        }
+        if !tail.is_empty() {
+            self.active_frames.push(tail);
+        }
+        self.finalize_utterance(current_time_ms, MIN_FLUSH_FRAMES, true)
+    }
+
+    fn finalize_utterance(
+        &mut self,
+        end_ms: u64,
+        min_frames: usize,
+        check_rms: bool,
+    ) -> Option<VadEmittedChunk> {
+        let frames = std::mem::take(&mut self.active_frames);
+        let start_ms = self.utterance_start_ms;
+        self.speaking = false;
+        self.onset_count = 0;
+        self.silence_count = 0;
+        self.pre_roll.clear();
+
+        let total_samples: usize = frames.iter().map(|f| f.len()).sum();
+        if frames.len() < min_frames || total_samples < min_frames * VAD_FRAME_SAMPLES {
+            return None;
+        }
+
+        let mut merged = Vec::with_capacity(total_samples);
+        for f in frames {
+            merged.extend_from_slice(&f);
+        }
+        if check_rms {
+            let sq: f32 = merged.iter().map(|s| s * s).sum();
+            if (sq / merged.len() as f32).sqrt() <= 0.004 {
+                return None;
+            }
+        }
+        let duration_ms = ((total_samples as u64) * 1000) / VAD_SAMPLE_RATE as u64;
+        Some(VadEmittedChunk {
+            channel: self.channel,
+            samples_16k: merged,
+            start_ms,
+            end_ms: end_ms.max(start_ms.saturating_add(duration_ms)),
+        })
+    }
+}
+
+pub struct DualChannelVad {
+    capture_system: bool,
+    mic: ChannelVadState,
+    sys: ChannelVadState,
+    sys_recent_rms: VecDeque<f32>,
+}
+
+impl DualChannelVad {
+    pub fn new(capture_system: bool) -> Self {
+        Self {
+            capture_system,
+            mic: ChannelVadState::new(VadChannel::Mic),
+            sys: ChannelVadState::new(VadChannel::Sys),
+            sys_recent_rms: VecDeque::with_capacity(6),
+        }
+    }
+
+    pub fn push(
+        &mut self,
+        mic_16k: &[f32],
+        sys_16k: &[f32],
+        current_time_ms: u64,
+    ) -> Vec<VadEmittedChunk> {
+        let mut emitted = Vec::new();
+        let sys_frames = self.sys.drain_frames(sys_16k);
+        let mic_frames = self.mic.drain_frames(mic_16k);
+        let steps = sys_frames.len().max(mic_frames.len());
+
+        let mut sys_iter = sys_frames.into_iter();
+        let mut mic_iter = mic_frames.into_iter();
+
+        for _ in 0..steps {
+            if let Some(sf) = sys_iter.next() {
+                let (rms, _) = analyze_frame(&sf);
+                self.sys_recent_rms.push_back(rms);
+                if self.sys_recent_rms.len() > 5 {
+                    self.sys_recent_rms.pop_front();
+                }
+                if let Some(chunk) = self.sys.step_frame(sf, current_time_ms, 0.0) {
+                    emitted.push(chunk);
+                }
+            }
+            if let Some(mf) = mic_iter.next() {
+                let sys_peak = if self.capture_system {
+                    self.sys_recent_rms.iter().copied().fold(0.0_f32, f32::max)
+                } else {
+                    0.0
+                };
+                if let Some(chunk) = self.mic.step_frame(mf, current_time_ms, sys_peak) {
+                    emitted.push(chunk);
+                }
+            }
+        }
+        emitted
+    }
+
+    pub fn flush(&mut self, current_time_ms: u64) -> Vec<VadEmittedChunk> {
+        let mut emitted = Vec::new();
+        if let Some(s) = self.sys.flush(current_time_ms) {
+            emitted.push(s);
+        }
+        if let Some(m) = self.mic.flush(current_time_ms) {
+            emitted.push(m);
+        }
+        self.sys_recent_rms.clear();
+        emitted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_tone(frames: usize, amp: f32) -> Vec<f32> {
+        let n = frames * VAD_FRAME_SAMPLES;
+        (0..n)
+            .map(|i| ((2.0 * std::f32::consts::PI * 300.0 * i as f32) / 16000.0).sin() * amp)
+            .collect()
+    }
+
+    fn make_silence(frames: usize) -> Vec<f32> {
+        vec![0.0; frames * VAD_FRAME_SAMPLES]
+    }
+
+    #[test]
+    fn emits_utterance_after_end_silence() {
+        let mut vad = DualChannelVad::new(false);
+        let speech = make_tone(30, 0.15); // 900ms
+        let silence = make_silence(22); // 660ms
+
+        let c1 = vad.push(&speech, &[], 900);
+        assert!(c1.is_empty());
+
+        let c2 = vad.push(&silence, &[], 1560);
+        assert_eq!(c2.len(), 1);
+        assert_eq!(c2[0].channel, VadChannel::Mic);
+        assert!(c2[0].samples_16k.len() >= 30 * VAD_FRAME_SAMPLES);
+    }
+
+    #[test]
+    fn separates_simultaneous_mic_and_sys_tracks() {
+        let mut vad = DualChannelVad::new(true);
+        let mic_speech = make_tone(25, 0.25);
+        let sys_speech = make_tone(25, 0.20);
+        let silence = make_silence(22);
+
+        let _ = vad.push(&mic_speech, &sys_speech, 750);
+        let chunks = vad.push(&silence, &silence, 1410);
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks.iter().any(|c| c.channel == VadChannel::Mic));
+        assert!(chunks.iter().any(|c| c.channel == VadChannel::Sys));
+    }
+
+    #[test]
+    fn echo_gate_suppresses_low_mic_bleed_but_allows_loud_barge_in() {
+        let mut vad = DualChannelVad::new(true);
+        let sys_loud = make_tone(25, 0.20);
+        let mic_bleed = make_tone(25, 0.03); // < 0.45 * 0.20 => gated
+        let silence = make_silence(22);
+
+        let _ = vad.push(&mic_bleed, &sys_loud, 750);
+        let chunks = vad.push(&silence, &silence, 1410);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].channel, VadChannel::Sys);
+
+        // Loud user barge-in (0.20 >= 0.45 * 0.20)
+        let mic_barge = make_tone(25, 0.20);
+        let _ = vad.push(&mic_barge, &sys_loud, 2200);
+        let chunks2 = vad.push(&silence, &silence, 2900);
+        assert_eq!(chunks2.len(), 2);
+    }
+}

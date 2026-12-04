@@ -3,6 +3,7 @@ import { encodeStereoWav } from '../audio/wav-encoder';
 
 export interface PlatformAudioChunkEvent {
   sessionId: string;
+  channel?: 'mic' | 'sys' | 'mixed';
   micSamples: Float32Array;
   sysSamples: Float32Array;
   sampleRate: number;

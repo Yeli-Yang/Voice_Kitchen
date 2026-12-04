@@ -1,4 +1,5 @@
 pub mod macos_loopback;
+pub mod vad;
 pub mod windows_loopback;
 
 use crate::storage::session_dir_checked;
@@ -16,11 +17,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
+use vad::{downsample_48k_box_to_16k, DualChannelVad, VadChannel, VadEmittedChunk};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ChunkPayload {
     session_id: String,
+    channel: String,
     mic_i16_base64: String,
     sys_i16_base64: String,
     sample_rate: u32,
@@ -57,6 +60,7 @@ pub struct ActiveSessionBuffer {
     pub last_sys_rms: f32,
     pub capture_mic: bool,
     pub capture_system: bool,
+    pub vad: DualChannelVad,
     pub started_at: Instant,
     pub paused_accum_ms: u64,
     pub pause_started_at: Option<Instant>,
@@ -165,21 +169,21 @@ impl AudioCaptureManager {
 
         let duration_ms = buf.active_duration_ms(was_paused);
 
+        let mut emitted_chunks: Vec<VadEmittedChunk> = Vec::new();
+        if app.is_some() {
+            let drain_mic_len = (buf.pending_mic.len() / 3) * 3;
+            let drain_sys_len = (buf.pending_sys.len() / 3) * 3;
+            let mic_tail: Vec<f32> = buf.pending_mic.drain(..drain_mic_len).collect();
+            let sys_tail: Vec<f32> = buf.pending_sys.drain(..drain_sys_len).collect();
+            let mic_16k = downsample_48k_box_to_16k(&mic_tail);
+            let sys_16k = downsample_48k_box_to_16k(&sys_tail);
+            emitted_chunks.extend(buf.vad.push(&mic_16k, &sys_16k, duration_ms));
+            emitted_chunks.extend(buf.vad.flush(duration_ms));
+        }
+
         if let Some(app_handle) = app {
-            if !buf.pending_mic.is_empty() || !buf.pending_sys.is_empty() {
-                let mic_chunk = std::mem::take(&mut buf.pending_mic);
-                let sys_chunk = std::mem::take(&mut buf.pending_sys);
-                if compute_rms(&mic_chunk) > 0.002 || compute_rms(&sys_chunk) > 0.002 {
-                    let payload = ChunkPayload {
-                        session_id: buf.session_id.clone(),
-                        mic_i16_base64: encode_48k_to_16k_i16_base64(&mic_chunk),
-                        sys_i16_base64: encode_48k_to_16k_i16_base64(&sys_chunk),
-                        sample_rate: 16000,
-                        start_ms: buf.last_chunk_ms,
-                        end_ms: duration_ms,
-                    };
-                    let _ = app_handle.emit("vk-audio-chunk", payload);
-                }
+            for chunk in emitted_chunks {
+                emit_vad_chunk(app_handle, &buf.session_id, chunk);
             }
         }
 
@@ -331,19 +335,35 @@ pub fn build_input_stream_for_format(
     stream.map_err(|e| format!("创建{channel_label}采集流失败: {e}"))
 }
 
-/// 在 Rust 侧使用 3:1 盒式滤波抗混叠降采样至 16kHz Int16 并 base64 编码，减少约 12x IPC 载荷
-fn encode_48k_to_16k_i16_base64(samples_48k: &[f32]) -> String {
-    if samples_48k.is_empty() {
+/// 将 16kHz f32 单轨切片编码为 Int16 little-endian Base64，仅传输单一轨道，不混音。
+fn encode_16k_f32_to_i16_base64(samples_16k: &[f32]) -> String {
+    if samples_16k.is_empty() {
         return String::new();
     }
-    let out_len = (samples_48k.len() / 3).max(1);
-    let mut bytes = Vec::with_capacity(out_len * 2);
-    for chunk in samples_48k.chunks(3) {
-        let avg = chunk.iter().copied().sum::<f32>() / chunk.len() as f32;
-        let clamped = (avg.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+    let mut bytes = Vec::with_capacity(samples_16k.len() * 2);
+    for &s in samples_16k {
+        let clamped = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
         bytes.extend_from_slice(&clamped.to_le_bytes());
     }
     STANDARD.encode(bytes)
+}
+
+fn emit_vad_chunk(app: &AppHandle, session_id: &str, chunk: VadEmittedChunk) {
+    let encoded = encode_16k_f32_to_i16_base64(&chunk.samples_16k);
+    let (mic_i16_base64, sys_i16_base64) = match chunk.channel {
+        VadChannel::Mic => (encoded, String::new()),
+        VadChannel::Sys => (String::new(), encoded),
+    };
+    let payload = ChunkPayload {
+        session_id: session_id.to_string(),
+        channel: chunk.channel.as_str().to_string(),
+        mic_i16_base64,
+        sys_i16_base64,
+        sample_rate: 16000,
+        start_ms: chunk.start_ms,
+        end_ms: chunk.end_ms,
+    };
+    let _ = app.emit("vk-audio-chunk", payload);
 }
 
 fn compute_rms(samples: &[f32]) -> f32 {
@@ -397,6 +417,7 @@ pub fn start_audio_capture(
             last_sys_rms: 0.0,
             capture_mic,
             capture_system,
+            vad: DualChannelVad::new(capture_system),
             started_at: Instant::now(),
             paused_accum_ms: 0,
             pause_started_at: None,
@@ -437,21 +458,41 @@ pub fn start_audio_capture(
         return Err(e);
     }
 
-    // 定期流式落盘 WAV、刷新文件头、发射电平与 16kHz Int16 语音切片给前端
+    // 定期流式落盘 WAV、刷新文件头、发射实时电平并通过双轨独立 VAD 按句封片发送
     let mgr_tick = mgr.clone();
     std::thread::spawn(move || {
-        let mut last_emit = Instant::now();
         let mut last_header_flush = Instant::now();
+        let mut was_paused_loop = false;
         while mgr_tick.running.load(Ordering::SeqCst)
             && mgr_tick.generation.load(Ordering::SeqCst) == my_gen
         {
-            std::thread::sleep(Duration::from_millis(120));
-            if mgr_tick.paused.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(60));
+            let is_paused_now = mgr_tick.paused.load(Ordering::SeqCst);
+            if is_paused_now {
+                if !was_paused_loop {
+                    was_paused_loop = true;
+                    let mut pause_flush: Option<(String, Vec<VadEmittedChunk>)> = None;
+                    if let Ok(mut guard) = mgr_tick.buffer.lock() {
+                        if let Some(buf) = guard.as_mut() {
+                            let dur = buf.active_duration_ms(true);
+                            let chunks = buf.vad.flush(dur);
+                            if !chunks.is_empty() {
+                                pause_flush = Some((buf.session_id.clone(), chunks));
+                            }
+                        }
+                    }
+                    if let Some((sid, chunks)) = pause_flush {
+                        for chunk in chunks {
+                            emit_vad_chunk(&app, &sid, chunk);
+                        }
+                    }
+                }
                 continue;
             }
+            was_paused_loop = false;
 
             let mut maybe_level: Option<LevelPayload> = None;
-            let mut raw_chunk: Option<(String, Vec<f32>, Vec<f32>, u64, u64)> = None;
+            let mut vad_chunks: Option<(String, Vec<VadEmittedChunk>)> = None;
             let mut flush_err: Option<String> = None;
 
             if let Ok(mut guard) = mgr_tick.buffer.lock() {
@@ -470,13 +511,13 @@ pub fn start_audio_capture(
                         let tail_mic = &buf.pending_mic[buf.pending_mic.len().saturating_sub(2400)..];
                         buf.last_mic_rms = (compute_rms(tail_mic) * 5.0).min(1.0);
                     } else {
-                        buf.last_mic_rms *= 0.65;
+                        buf.last_mic_rms *= 0.72;
                     }
                     if !buf.pending_sys.is_empty() {
                         let tail_sys = &buf.pending_sys[buf.pending_sys.len().saturating_sub(2400)..];
                         buf.last_sys_rms = (compute_rms(tail_sys) * 5.0).min(1.0);
                     } else {
-                        buf.last_sys_rms *= 0.65;
+                        buf.last_sys_rms *= 0.72;
                     }
 
                     maybe_level = Some(LevelPayload {
@@ -485,21 +526,17 @@ pub fn start_audio_capture(
                         duration_ms,
                     });
 
-                    if last_emit.elapsed() >= Duration::from_millis(3500)
-                        && (!buf.pending_mic.is_empty() || !buf.pending_sys.is_empty())
-                    {
-                        let mic_chunk = std::mem::take(&mut buf.pending_mic);
-                        let sys_chunk = std::mem::take(&mut buf.pending_sys);
-                        let start_ms = buf.last_chunk_ms;
-                        buf.last_chunk_ms = duration_ms;
-                        last_emit = Instant::now();
-                        raw_chunk = Some((
-                            buf.session_id.clone(),
-                            mic_chunk,
-                            sys_chunk,
-                            start_ms,
-                            duration_ms,
-                        ));
+                    let mic_take = (buf.pending_mic.len() / 3) * 3;
+                    let sys_take = (buf.pending_sys.len() / 3) * 3;
+                    if mic_take > 0 || sys_take > 0 {
+                        let mic_48k: Vec<f32> = buf.pending_mic.drain(..mic_take).collect();
+                        let sys_48k: Vec<f32> = buf.pending_sys.drain(..sys_take).collect();
+                        let mic_16k = downsample_48k_box_to_16k(&mic_48k);
+                        let sys_16k = downsample_48k_box_to_16k(&sys_48k);
+                        let emitted = buf.vad.push(&mic_16k, &sys_16k, duration_ms);
+                        if !emitted.is_empty() {
+                            vad_chunks = Some((buf.session_id.clone(), emitted));
+                        }
                     }
                 }
             }
@@ -510,17 +547,9 @@ pub fn start_audio_capture(
             if let Some(lvl) = maybe_level {
                 let _ = app.emit("vk-audio-levels", lvl);
             }
-            if let Some((sid, mic_chunk, sys_chunk, start_ms, end_ms)) = raw_chunk {
-                if compute_rms(&mic_chunk) > 0.002 || compute_rms(&sys_chunk) > 0.002 {
-                    let payload = ChunkPayload {
-                        session_id: sid,
-                        mic_i16_base64: encode_48k_to_16k_i16_base64(&mic_chunk),
-                        sys_i16_base64: encode_48k_to_16k_i16_base64(&sys_chunk),
-                        sample_rate: 16000,
-                        start_ms,
-                        end_ms,
-                    };
-                    let _ = app.emit("vk-audio-chunk", payload);
+            if let Some((sid, chunks)) = vad_chunks {
+                for chunk in chunks {
+                    emit_vad_chunk(&app, &sid, chunk);
                 }
             }
         }

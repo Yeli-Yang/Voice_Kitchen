@@ -1,4 +1,9 @@
-import type { AiProviderConfig, AiProviderId, AiProviderMeta } from '../types/domain';
+import type {
+  AiMultimodalSource,
+  AiProviderConfig,
+  AiProviderId,
+  AiProviderMeta,
+} from '../types/domain';
 
 export const DEFAULT_AI_PROVIDER: AiProviderId = 'gemini';
 
@@ -162,28 +167,115 @@ export function getAiProviderMeta(id: AiProviderId): AiProviderMeta {
 }
 
 /**
- * 根据官方模型规范动态判定当前 AI 配置是否真正支持直传 WAV 音频多模态。
+ * 三级判定当前 AI 模型与端点的音频多模态直传能力：
+ * 1. 若当前模型存在端点直接声明或实测探针结果，则优先采用；
+ * 2. 若服务商允许手动开关（Ollama / 自定义 API），采用用户显式覆盖；
+ * 3. 回退至官方模型家族规范规则。
  */
-export function resolveAiAudioMultimodal(
+export function resolveAiAudioMultimodalDetail(
   providerId: AiProviderId,
-  config: Pick<AiProviderConfig, 'model' | 'supportsAudioMultimodalOverride'>,
-): boolean {
+  config: Pick<
+    AiProviderConfig,
+    | 'model'
+    | 'supportsAudioMultimodalOverride'
+    | 'detectedAudioMultimodal'
+    | 'detectedAudioMultimodalModel'
+    | 'detectedAudioMultimodalSource'
+  >,
+): { supported: boolean; source: AiMultimodalSource } {
   const meta = getAiProviderMeta(providerId);
   const model = (config.model || meta.defaultModel || '').trim();
 
-  if (meta.allowMultimodalToggle) {
-    return Boolean(config.supportsAudioMultimodalOverride);
+  if (
+    typeof config.detectedAudioMultimodal === 'boolean' &&
+    config.detectedAudioMultimodalSource &&
+    config.detectedAudioMultimodalModel &&
+    config.detectedAudioMultimodalModel.trim() === model
+  ) {
+    return {
+      supported: config.detectedAudioMultimodal,
+      source: config.detectedAudioMultimodalSource,
+    };
   }
+
+  if (meta.allowMultimodalToggle) {
+    return {
+      supported: Boolean(config.supportsAudioMultimodalOverride),
+      source: 'override',
+    };
+  }
+
   switch (providerId) {
     case 'gemini':
-      return true;
+      return { supported: true, source: 'rule' };
     case 'openai':
-      return /audio/i.test(model);
+      return { supported: /audio/i.test(model), source: 'rule' };
     case 'mistral':
-      return /voxtral/i.test(model);
+      return { supported: /voxtral/i.test(model), source: 'rule' };
     case 'qwen-omni':
-      return /omni|audio/i.test(model);
+      return { supported: /omni|audio/i.test(model), source: 'rule' };
     default:
-      return false;
+      return { supported: false, source: 'rule' };
   }
+}
+
+/**
+ * 判定指定 AI 服务商与模型是否支持官方原生联网搜索（无需外置搜索 API Key）。
+ */
+export function supportsNativeWebSearch(
+  providerId: AiProviderId,
+  model?: string,
+): { supported: boolean; label: string } {
+  const meta = getAiProviderMeta(providerId);
+  const m = (model || meta.defaultModel || '').trim();
+  switch (providerId) {
+    case 'gemini':
+      return { supported: true, label: 'Google Search 原生联网 (google_search)' };
+    case 'claude':
+      return { supported: true, label: 'Claude 原生联网 (web_search_20250305)' };
+    case 'openai':
+      return { supported: true, label: 'OpenAI Responses API 原生联网 (web_search)' };
+    case 'deepseek':
+      return {
+        supported: true,
+        label: 'DeepSeek 原生联网 (deepseek_web_search，需 deepseek-flash 等支持模型)',
+      };
+    case 'qwen-omni':
+      return { supported: true, label: '通义百炼原生联网 (enable_search)' };
+    case 'xai':
+      return { supported: true, label: 'xAI Live Search 原生联网 (search_parameters)' };
+    case 'groq':
+      if (/gpt-oss/i.test(m)) {
+        return { supported: true, label: 'Groq 原生联网 (browser_search)' };
+      }
+      if (/compound/i.test(m)) {
+        return { supported: true, label: 'Groq Compound 内置联网' };
+      }
+      return {
+        supported: false,
+        label: '当前 Groq 模型不支持原生联网（仅 gpt-oss / compound 系列支持；可自动切换外置搜索）',
+      };
+    default:
+      return {
+        supported: false,
+        label: `${meta.name} 无标准原生联网参数（智能双模式下将使用外置搜索引擎）`,
+      };
+  }
+}
+
+/**
+ * 根据官方模型规范与端点探测结果动态判定当前 AI 配置是否真正支持直传 WAV 音频多模态。
+ */
+export function resolveAiAudioMultimodal(
+  providerId: AiProviderId,
+  config: Pick<
+    AiProviderConfig,
+    | 'model'
+    | 'supportsAudioMultimodalOverride'
+    | 'detectedAudioMultimodal'
+    | 'detectedAudioMultimodalModel'
+    | 'detectedAudioMultimodalSource'
+  >,
+): boolean {
+  return resolveAiAudioMultimodalDetail(providerId, config).supported;
 }

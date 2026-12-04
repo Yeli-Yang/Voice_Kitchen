@@ -1,10 +1,15 @@
 import type { RecordingSession } from '../../types/domain';
 import {
+  DualChannelVadSegmenter,
+  downsample48kBoxTo16k,
+  type VadEmittedChunk,
+} from '../audio/vad-segmenter';
+import {
   buildStereoWavHeader,
   computeRms,
   downsampleWavTo16kMono,
-  inferSpeakerRole,
   mergeChannelsToMono,
+  resampleLinear,
   uint8ArrayToBase64,
 } from '../audio/wav-encoder';
 import { sanitizeFilename } from '../export/text-export';
@@ -85,10 +90,11 @@ function createWebCaptureController() {
   let paused = false;
   let pausedAccumMs = 0;
   let pauseStartedAt = 0;
-  let chunkTimer: ReturnType<typeof setInterval> | null = null;
+  let vadSegmenter: DualChannelVadSegmenter | null = null;
   let pendingMic: Float32Array[] = [];
   let pendingSys: Float32Array[] = [];
-  let lastChunkEndMs = 0;
+  let pendingMicLen = 0;
+  let pendingSysLen = 0;
   let lastLevelEmitAt = 0;
   let capturedSampleRate = 48000;
   let savedOnChunk: ((chunk: PlatformAudioChunkEvent) => void) | null = null;
@@ -115,27 +121,68 @@ function createWebCaptureController() {
     }
   };
 
-  const emitPendingSttChunk = () => {
-    if (!savedOnChunk || (pendingMic.length === 0 && pendingSys.length === 0)) return;
-    const micMerged = concatFloat32(pendingMic);
-    const sysMerged = concatFloat32(pendingSys);
-    pendingMic = [];
-    pendingSys = [];
-    const nowMs = getActiveDurationMs();
-    const role = inferSpeakerRole(micMerged, sysMerged);
-    if (role === 'unknown') {
-      lastChunkEndMs = nowMs;
+  const to16k = (samples: Float32Array): Float32Array => {
+    if (samples.length === 0) return samples;
+    if (capturedSampleRate === 48000) return downsample48kBoxTo16k(samples);
+    if (capturedSampleRate === 16000) return samples;
+    return resampleLinear(samples, capturedSampleRate, 16000);
+  };
+
+  const forwardVadEvents = (events: VadEmittedChunk[]) => {
+    if (!savedOnChunk || events.length === 0) return;
+    for (const ev of events) {
+      savedOnChunk({
+        sessionId: activeSessionId,
+        channel: ev.channel,
+        micSamples: ev.channel === 'mic' ? ev.samples : new Float32Array(0),
+        sysSamples: ev.channel === 'sys' ? ev.samples : new Float32Array(0),
+        sampleRate: 16000,
+        startMs: ev.startMs,
+        endMs: ev.endMs,
+      });
+    }
+  };
+
+  const pumpVadFromPending = (flushAll: boolean) => {
+    if (!vadSegmenter) return;
+    const frameSrcSamples = Math.max(480, Math.round(capturedSampleRate * 0.03));
+    if (!flushAll && pendingMicLen < frameSrcSamples && pendingSysLen < frameSrcSamples) {
       return;
     }
-    savedOnChunk({
-      sessionId: activeSessionId,
-      micSamples: micMerged,
-      sysSamples: sysMerged,
-      sampleRate: capturedSampleRate,
-      startMs: lastChunkEndMs,
-      endMs: nowMs,
-    });
-    lastChunkEndMs = nowMs;
+    const micMerged = pendingMic.length > 0 ? concatFloat32(pendingMic) : new Float32Array(0);
+    const sysMerged = pendingSys.length > 0 ? concatFloat32(pendingSys) : new Float32Array(0);
+    pendingMic = [];
+    pendingSys = [];
+    pendingMicLen = 0;
+    pendingSysLen = 0;
+
+    let mic16: Float32Array;
+    let sys16: Float32Array;
+    if (capturedSampleRate === 48000 && !flushAll) {
+      const micTake = Math.floor(micMerged.length / 3) * 3;
+      const sysTake = Math.floor(sysMerged.length / 3) * 3;
+      mic16 = to16k(micMerged.subarray(0, micTake));
+      sys16 = to16k(sysMerged.subarray(0, sysTake));
+      if (micTake < micMerged.length) {
+        const rem = micMerged.slice(micTake);
+        pendingMic.push(rem);
+        pendingMicLen = rem.length;
+      }
+      if (sysTake < sysMerged.length) {
+        const rem = sysMerged.slice(sysTake);
+        pendingSys.push(rem);
+        pendingSysLen = rem.length;
+      }
+    } else {
+      mic16 = to16k(micMerged);
+      sys16 = to16k(sysMerged);
+    }
+
+    const nowMs = getActiveDurationMs();
+    forwardVadEvents(vadSegmenter.push(mic16, sys16, nowMs));
+    if (flushAll) {
+      forwardVadEvents(vadSegmenter.flush(nowMs));
+    }
   };
 
   return {
@@ -156,15 +203,17 @@ function createWebCaptureController() {
       memoryFallbackChunks = [];
       pendingMic = [];
       pendingSys = [];
+      pendingMicLen = 0;
+      pendingSysLen = 0;
       paused = false;
       pausedAccumMs = 0;
       pauseStartedAt = 0;
       startTime = Date.now();
-      lastChunkEndMs = 0;
       lastLevelEmitAt = 0;
 
       audioCtx = new AudioContext({ sampleRate: 48000 });
       capturedSampleRate = audioCtx.sampleRate || 48000;
+      let hasSystemTrack = false;
       try {
         if (audioCtx.state === 'suspended') {
           await audioCtx.resume();
@@ -189,11 +238,14 @@ function createWebCaptureController() {
             if (sysStream.getAudioTracks().length > 0) {
               const sysSrc = audioCtx.createMediaStreamSource(sysStream);
               sysSrc.connect(merger, 0, 1);
+              hasSystemTrack = true;
             }
           } catch {
             // 用户取消或浏览器不支持系统音共享时，自动降级为仅麦克风录音
           }
         }
+
+        vadSegmenter = new DualChannelVadSegmenter({ captureSystem: hasSystemTrack });
 
         const silentGain = audioCtx.createGain();
         silentGain.gain.value = 0;
@@ -205,14 +257,21 @@ function createWebCaptureController() {
           totalPcmBytes += pcmBytes.byteLength;
           flushStagedPcmToDb(false);
 
-          pendingMic.push(left);
-          pendingSys.push(right);
+          if (options.captureMic && left.length > 0) {
+            pendingMic.push(left);
+            pendingMicLen += left.length;
+          }
+          if (hasSystemTrack && right.length > 0) {
+            pendingSys.push(right);
+            pendingSysLen += right.length;
+          }
+          pumpVadFromPending(false);
 
           const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
           if (now - lastLevelEmitAt >= 50) {
             lastLevelEmitAt = now;
-            const micRms = computeRms(left);
-            const sysRms = computeRms(right);
+            const micRms = options.captureMic ? computeRms(left) : 0;
+            const sysRms = hasSystemTrack ? computeRms(right) : 0;
             options.onLevels(Math.min(1, micRms * 5), Math.min(1, sysRms * 5), getActiveDurationMs());
           }
         };
@@ -253,18 +312,8 @@ function createWebCaptureController() {
         }
 
         silentGain.connect(audioCtx.destination);
-
-        // 每 3.5 秒输出一个双轨切片
-        chunkTimer = setInterval(() => {
-          if (!paused) {
-            emitPendingSttChunk();
-          }
-        }, 3500);
       } catch (err) {
-        if (chunkTimer) {
-          clearInterval(chunkTimer);
-          chunkTimer = null;
-        }
+        vadSegmenter = null;
         if (workletNode) {
           workletNode.port.onmessage = null;
           workletNode.disconnect();
@@ -288,6 +337,7 @@ function createWebCaptureController() {
     },
     async pause() {
       if (!paused) {
+        pumpVadFromPending(true);
         paused = true;
         pauseStartedAt = Date.now();
       }
@@ -302,11 +352,10 @@ function createWebCaptureController() {
       }
     },
     async stop() {
-      // 结束前先冲刷最后一段未满 3.5 秒的待转写语音，避免结尾丢字幕
-      emitPendingSttChunk();
+      // 结束前先冲刷正在进行的尾部整句，避免结尾丢字幕
+      pumpVadFromPending(true);
+      vadSegmenter = null;
 
-      if (chunkTimer) clearInterval(chunkTimer);
-      chunkTimer = null;
       if (workletNode) {
         workletNode.port.onmessage = null;
         workletNode.disconnect();
