@@ -64,8 +64,8 @@ jobs:
             Apple Design 风格的跨平台双轨录音、实时 STT、AI 翻译与多模态总结应用。
 
             ### 资产说明
-            - **Windows 安装包 (`*_x64-setup.exe`)**：已内嵌 `ggml-base-q5_1.bin` (~57MB) 本地量化 Whisper 模型，安装包约 ~57 MiB（`<200MB`）。
-            - **macOS 安装包 (`*.dmg`)**：分别提供 Apple Silicon (`aarch64`) 与 Intel (`x86_64`) 原生包。
+            - **Windows 安装包 (`VoiceKitchen_*_x64-setup.exe`)**：已内嵌 `ggml-base-q5_1.bin` (~57MB) 本地量化 Whisper 模型，安装包约 ~57 MiB（`<200MB`）。
+            - **macOS 安装包 (`VoiceKitchen_*.dmg`)**：分别提供 Apple Silicon (`aarch64`) 与 Intel (`x86_64`) 原生包。
             - **Web PWA 静态发布包 (`voice-kitchen-web-*.zip`)**：可直接部署到任意静态站点或本地 HTTP 服务。
             - **合规本地 MCP Server (`voice-kitchen-mcp-*.zip`)**：兼容官方 Claude Code、Cursor、Codex CLI、Gemini CLI、Hermes、OpenClaw（零 OAuth / 零反代）。
 
@@ -73,6 +73,7 @@ jobs:
             - Windows WASAPI Loopback / macOS 系统内录 + 麦克风双轨采集与发言人区分
             - 17 种内置 STT（默认 **Azure 中国语音**，标注免费额度与 ≤10 字特点说明）+ 自定义 API / 本地命令
             - 12 种 AI 接入（支持 OpenAI / Claude 双格式自定义 API 与音频多模态直传）
+            - 内置 **通用会议模板**（140字核心结论 + SMART 待办）与 **技术支持模板**（客户沟通小结格式），支持自定义模板
             - 锁定导出格式：音频 **WAV** · 转写 **MD / DOCX** · 总结 **PDF**
           releaseDraft: false
           prerelease: false

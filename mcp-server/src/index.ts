@@ -161,11 +161,27 @@ server.tool(
     const customFile = join(DATA_DIR, 'templates.json');
     const custom = existsSync(customFile) ? JSON.parse(readFileSync(customFile, 'utf8')) : [];
     const builtins = [
-      { id: 'general-meeting', name: '通用会议纪要' },
-      { id: 'action-items', name: '行动项与待办拆解' },
-      { id: 'bilingual-study', name: '双语对照学习笔记' },
-      { id: 'interview-review', name: '访谈 / 面试复盘' },
-      { id: 'tech-decision', name: '技术评审与决策记录' },
+      {
+        id: 'general-meeting',
+        name: '通用会议模板',
+        description: '包含核心结论（140字内）、基本信息、决策共识、SMART待办与搁置议题',
+        sections: [
+          '1. 核心结论（140字以内电梯演讲式总结）',
+          '2. 会议基本信息（参会时间、参会人员、会议类型）',
+          '3. 关键议题和共识（决策内容、决策逻辑、后续影响）',
+          '4. 会议讨论详情',
+          '5. 待办事项（SMART原则：事项描述、负责人、截止时间、优先级状态）',
+          '6. 遗留和搁置议题（搁置内容、搁置原因、后续计划）',
+          '7. 其他（无则写“无”）',
+        ],
+      },
+      {
+        id: 'tech-support',
+        name: '技术支持模板',
+        description: '面向客户工程师的会议小结格式（Hi XXX, / 问题描述 / 排查过程 / 排查结论 / 下一步）',
+        formatHint:
+          '开头 Hi XXX, 与感谢语；使用 =========== 分隔“问题描述（50字左右）”“排查过程（尽量精简、避免确认/确定等绝对用词）”“排查结论（200字以内，附官方文档依据）”“下一步（50字以内，配置变更或部署需提醒删除/收费）”。',
+      },
     ];
     return {
       content: [{ type: 'text', text: JSON.stringify([...builtins, ...custom], null, 2) }],

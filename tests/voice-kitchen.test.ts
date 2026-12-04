@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { AI_PROVIDERS } from '../src/config/ai-providers';
 import { SUPPORTED_LANGUAGES } from '../src/config/languages';
 import { DEFAULT_STT_PROVIDER, STT_PROVIDERS } from '../src/config/stt-providers';
+import { BUILTIN_TEMPLATES } from '../src/config/templates';
 import { encodeMono16kWav, encodeStereoWav, inferSpeakerRole } from '../src/services/audio/wav-encoder';
 import { buildDocxTranscript, buildMarkdownTranscript } from '../src/services/export/text-export';
 import { evaluateCapabilities } from '../src/store/app-store';
@@ -164,5 +165,32 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(docxBytes[0]).toBe(0x50);
     expect(docxBytes[1]).toBe(0x4b);
     expect(docxBytes.byteLength).toBeGreaterThan(500);
+  });
+
+  it('includes the 2 builtin templates (通用会议模板 & 技术支持模板) with exact required sections', () => {
+    expect(BUILTIN_TEMPLATES.map((t) => t.id)).toEqual(['general-meeting', 'tech-support']);
+    const [meeting, support] = BUILTIN_TEMPLATES;
+
+    expect(meeting.name).toBe('通用会议模板');
+    expect(meeting.userPromptTemplate).toContain('1. 核心结论');
+    expect(meeting.userPromptTemplate).toContain('140字以内');
+    expect(meeting.userPromptTemplate).toContain('2. 会议基本信息');
+    expect(meeting.userPromptTemplate).toContain('3. 关键议题和共识');
+    expect(meeting.userPromptTemplate).toContain('4. 会议讨论详情');
+    expect(meeting.userPromptTemplate).toContain('5. 待办事项');
+    expect(meeting.userPromptTemplate).toContain('SMART 原则');
+    expect(meeting.userPromptTemplate).toContain('6. 遗留和搁置议题');
+    expect(meeting.userPromptTemplate).toContain('7. 其他');
+
+    expect(support.name).toBe('技术支持模板');
+    expect(support.userPromptTemplate).toContain('Hi XXX,');
+    expect(support.userPromptTemplate).toContain('问题描述：');
+    expect(support.userPromptTemplate).toContain('排查过程：');
+    expect(support.userPromptTemplate).toContain('排查结论：');
+    expect(support.userPromptTemplate).toContain('下一步：');
+    expect(support.userPromptTemplate).toContain('===========');
+    expect(support.userPromptTemplate).toContain('避免使用“确认/确定”');
+    expect(support.userPromptTemplate).toContain('官方文档');
+    expect(support.userPromptTemplate).toContain('提醒删除或提醒收费');
   });
 });

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { marked } from 'marked';
 import { motion } from 'motion/react';
-import { Sparkles, Plus, Trash2, FileDown, AudioLines, FileText } from 'lucide-react';
+import { Sparkles, Plus, Trash2, FileDown, AudioLines, FileText, Copy, Eye } from 'lucide-react';
 import { getAiProviderMeta } from '../config/ai-providers';
 import { summarizeSessionWithAi } from '../services/ai/ai-client';
 import { exportSummaryToPdf } from '../services/export/pdf-export';
@@ -18,6 +18,7 @@ export function SummaryView() {
   const [preferMultimodal, setPreferMultimodal] = useState(true);
 
   const [showNewTpl, setShowNewTpl] = useState(false);
+  const [showTplPreview, setShowTplPreview] = useState(false);
   const [newTplName, setNewTplName] = useState('');
   const [newTplDesc, setNewTplDesc] = useState('');
   const [newTplPrompt, setNewTplPrompt] = useState(
@@ -94,20 +95,72 @@ export function SummaryView() {
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full min-h-0">
-      {/* 左侧模板列表 */}
+      {/* 左侧模板库 */}
       <div className="lg:col-span-4 vk-card p-4 flex flex-col min-h-0">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="vk-section-title text-base">总结模板</h2>
-          <button
-            type="button"
-            onClick={() => setShowNewTpl((v) => !v)}
-            className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium"
-            style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
-          >
-            <Plus className="w-3.5 h-3.5" />
-            新建模板
-          </button>
+          <div className="flex items-center gap-2">
+            <h2 className="vk-section-title text-base">模板库</h2>
+            <span
+              className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+              style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-secondary)' }}
+            >
+              {store.templates.length} 套
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowTplPreview((v) => !v)}
+              className="vk-pressable inline-flex items-center gap-1 px-2 py-1.5 rounded-xl text-xs font-medium border"
+              style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
+              title="预览当前模板结构"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              结构
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowNewTpl((v) => !v)}
+              className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium"
+              style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              新建
+            </button>
+          </div>
         </div>
+
+        {showTplPreview && (
+          <motion.div
+            initial={{ opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={APPLE_SPRING_CRISP}
+            className="mb-3 p-3 rounded-xl border text-[11px] space-y-1.5"
+            style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-semibold">当前模板规范：{activeTemplate.name}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewTplName(`${activeTemplate.name}（自定义）`);
+                  setNewTplDesc(activeTemplate.description);
+                  setNewTplPrompt(activeTemplate.userPromptTemplate);
+                  setShowNewTpl(true);
+                  setShowTplPreview(false);
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-medium"
+                style={{ color: 'var(--vk-accent)' }}
+              >
+                <Copy className="w-3 h-3" />
+                复制并修改
+              </button>
+            </div>
+            <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap font-sans leading-relaxed opacity-85">
+              {activeTemplate.userPromptTemplate}
+            </pre>
+          </motion.div>
+        )}
 
         {showNewTpl && (
           <motion.form
@@ -173,7 +226,18 @@ export function SummaryView() {
                 }}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold">{tpl.name}</span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-sm font-semibold truncate">{tpl.name}</span>
+                    <span
+                      className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
+                      style={{
+                        background: tpl.isBuiltin ? 'var(--vk-surface-subtle)' : 'var(--vk-indigo-soft)',
+                        color: tpl.isBuiltin ? 'var(--vk-text-tertiary)' : 'var(--vk-indigo)',
+                      }}
+                    >
+                      {tpl.isBuiltin ? '内置' : '自定义'}
+                    </span>
+                  </div>
                   {!tpl.isBuiltin && (
                     <button
                       type="button"

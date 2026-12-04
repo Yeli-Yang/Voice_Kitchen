@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "语音厨房",
-  "version": "1.0.0",
+  "productName": "VoiceKitchen",
+  "version": "1.0.1",
   "identifier": "com.voicekitchen.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",

@@ -325,6 +325,20 @@ export const useAppStore = create<AppState>()(
         selectedTemplateId: state.selectedTemplateId,
         sessions: state.sessions,
       }),
+      merge: (persistedState, currentState) => {
+        const persisted = (persistedState as Partial<AppState>) ?? {};
+        const customTemplates = (persisted.templates ?? []).filter((t) => !t.isBuiltin);
+        const mergedTemplates = [...BUILTIN_TEMPLATES, ...customTemplates];
+        const validSelected = mergedTemplates.some((t) => t.id === persisted.selectedTemplateId)
+          ? persisted.selectedTemplateId!
+          : BUILTIN_TEMPLATES[0].id;
+        return {
+          ...currentState,
+          ...persisted,
+          templates: mergedTemplates,
+          selectedTemplateId: validSelected,
+        };
+      },
     },
   ),
 );
