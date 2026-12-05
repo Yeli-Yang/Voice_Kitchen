@@ -1,0 +1,224 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { getPlatformBridge } from './platform';
+import { isTauriEnvironment } from './platform/platform-bridge';
+
+const GITHUB_LATEST_RELEASE_API =
+  'https://api.github.com/repos/Yeli-eu/Voice_Kitchen/releases/latest';
+const DISMISS_STORAGE_KEY = 'voice-kitchen-dismissed-update-v1';
+const DISMISS_TTL_MS = 12 * 60 * 60 * 1000;
+
+export interface UpdateInfo {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  source: 'desktop-github' | 'web-deploy' | 'web-github';
+  canOneClickUpdate: boolean;
+  releaseUrl?: string;
+  releaseNotes?: string;
+  assetName?: string;
+  downloadUrl?: string;
+  assetSizeBytes?: number;
+}
+
+export interface UpdateProgress {
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+}
+
+function parseSemver(raw: string): [number, number, number] {
+  const cleaned = raw.trim().replace(/^[vV]/, '').split('-')[0] ?? '';
+  const parts = cleaned.split('.').map((p) => Number.parseInt(p, 10) || 0);
+  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
+}
+
+export function compareSemver(a: string, b: string): number {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] > pb[i]) return 1;
+    if (pa[i] < pb[i]) return -1;
+  }
+  return 0;
+}
+
+export function getCurrentAppVersion(): string {
+  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.0';
+}
+
+export function getCurrentBuildTime(): string {
+  return typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : '';
+}
+
+export function isUpdateDismissed(version: string): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    const raw = window.localStorage.getItem(DISMISS_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { version?: string; until?: number };
+    return parsed.version === version && typeof parsed.until === 'number' && parsed.until > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+export function dismissUpdate(version: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(
+      DISMISS_STORAGE_KEY,
+      JSON.stringify({ version, until: Date.now() + DISMISS_TTL_MS }),
+    );
+  } catch {
+    // ignore storage failure
+  }
+}
+
+interface DesktopUpdateCheckPayload {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseUrl: string;
+  releaseNotes: string;
+  assetName?: string | null;
+  downloadUrl?: string | null;
+  assetSizeBytes?: number | null;
+}
+
+export async function checkForAppUpdate(): Promise<UpdateInfo> {
+  const currentVersion = getCurrentAppVersion();
+  const currentBuildTime = getCurrentBuildTime();
+
+  if (isTauriEnvironment()) {
+    const res = await invoke<DesktopUpdateCheckPayload>('check_github_release_update', {
+      currentVersion,
+    });
+    return {
+      hasUpdate: res.hasUpdate,
+      currentVersion: res.currentVersion,
+      latestVersion: res.latestVersion,
+      source: 'desktop-github',
+      canOneClickUpdate: Boolean(res.downloadUrl),
+      releaseUrl: res.releaseUrl,
+      releaseNotes: res.releaseNotes,
+      assetName: res.assetName ?? undefined,
+      downloadUrl: res.downloadUrl ?? undefined,
+      assetSizeBytes: res.assetSizeBytes ?? undefined,
+    };
+  }
+
+  // Web 优先探测同源部署产物 dist/version.json（检测到新版或重新构建部署即可一键热刷新）
+  try {
+    const res = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (res.ok) {
+      const data = (await res.json()) as { version?: string; buildTime?: string };
+      const remoteVersion = (data.version ?? '').trim();
+      const remoteBuild = (data.buildTime ?? '').trim();
+      const newerSemver = remoteVersion ? compareSemver(remoteVersion, currentVersion) > 0 : false;
+      const newerBuild = Boolean(remoteBuild && currentBuildTime && remoteBuild !== currentBuildTime);
+      if (newerSemver || newerBuild) {
+        return {
+          hasUpdate: true,
+          currentVersion,
+          latestVersion: remoteVersion || currentVersion,
+          source: 'web-deploy',
+          canOneClickUpdate: true,
+          releaseNotes: '检测到 Web 站点已部署最新版本，点击「一键更新」立即刷新加载新资源。',
+        };
+      }
+    }
+  } catch {
+    // 忽略本地开发或静态站点无 version.json 情况
+  }
+
+  // 若站点尚未同步最新代码，进一步比对 GitHub Releases 最新版本提示
+  try {
+    const ghResp = await fetch(GITHUB_LATEST_RELEASE_API, {
+      headers: { Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (ghResp.ok) {
+      const gh = (await ghResp.json()) as {
+        tag_name?: string;
+        html_url?: string;
+        body?: string;
+      };
+      const latestVersion = (gh.tag_name ?? '').trim().replace(/^[vV]/, '');
+      if (latestVersion && compareSemver(latestVersion, currentVersion) > 0) {
+        return {
+          hasUpdate: true,
+          currentVersion,
+          latestVersion,
+          source: 'web-github',
+          canOneClickUpdate: false,
+          releaseUrl: gh.html_url,
+          releaseNotes: gh.body ?? '',
+        };
+      }
+    }
+  } catch {
+    // 静默忽略离线或限流错误
+  }
+
+  return {
+    hasUpdate: false,
+    currentVersion,
+    latestVersion: currentVersion,
+    source: 'web-deploy',
+    canOneClickUpdate: false,
+  };
+}
+
+export async function applyOneClickUpdate(
+  info: UpdateInfo,
+  onProgress?: (progress: UpdateProgress) => void,
+): Promise<void> {
+  const bridge = getPlatformBridge();
+
+  if (info.source === 'desktop-github' && isTauriEnvironment()) {
+    if (!info.downloadUrl || !info.assetName) {
+      if (info.releaseUrl) {
+        await bridge.openExternalUrl(info.releaseUrl);
+      }
+      return;
+    }
+
+    let unlisten: UnlistenFn | null = null;
+    try {
+      if (onProgress) {
+        unlisten = await listen<UpdateProgress>('vk-update-progress', (ev) => {
+          onProgress(ev.payload);
+        });
+      }
+      await invoke<string>('download_and_install_update', {
+        downloadUrl: info.downloadUrl,
+        assetName: info.assetName,
+      });
+    } finally {
+      unlisten?.();
+    }
+    return;
+  }
+
+  if (info.source === 'web-deploy') {
+    if (typeof window !== 'undefined') {
+      if ('caches' in window) {
+        const keys = await window.caches.keys().catch(() => [] as string[]);
+        await Promise.all(keys.map((k) => window.caches.delete(k).catch(() => false)));
+      }
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+        await Promise.all(regs.map((r) => r.update().catch(() => {})));
+      }
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('vk_v', `${info.latestVersion}-${Date.now()}`);
+      window.location.replace(nextUrl.toString());
+    }
+    return;
+  }
+
+  if (info.releaseUrl) {
+    await bridge.openExternalUrl(info.releaseUrl);
+  }
+}

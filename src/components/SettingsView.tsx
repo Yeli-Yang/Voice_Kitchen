@@ -31,8 +31,16 @@ import {
 } from '../services/ai/web-search';
 import { testSttConnection } from '../services/stt';
 import { normalizeAzureEndpoint } from '../services/stt/azure';
+import {
+  applyOneClickUpdate,
+  checkForAppUpdate,
+  getCurrentAppVersion,
+  type UpdateInfo,
+  type UpdateProgress,
+} from '../services/updater';
 import { getPlatformBridge } from '../services/platform';
 import { DEFAULT_WEB_SEARCH_SETTINGS, useAppStore } from '../store/app-store';
+import { useRuntimeStore } from '../store/runtime-store';
 import type {
   AiProviderConfig,
   ExternalSearchProviderId,
@@ -95,6 +103,12 @@ export function SettingsView() {
   const [testingStt, setTestingStt] = useState(false);
   const [savedNotice, setSavedNotice] = useState<'stt' | 'ai' | 'webSearch' | 'system' | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [manualUpdateInfo, setManualUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [manualUpdateMsg, setManualUpdateMsg] = useState<string | null>(null);
+  const [applyingManualUpdate, setApplyingManualUpdate] = useState(false);
+  const [manualUpdateProgress, setManualUpdateProgress] = useState<UpdateProgress | null>(null);
+  const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
 
   const visibleSttProviders = bridge.isDesktop
     ? STT_PROVIDERS
@@ -121,6 +135,12 @@ export function SettingsView() {
   const activeAiMeta = getAiProviderMeta(store.activeAiId);
 
   const [sttDraft, setSttDraft] = useState<SttProviderConfig>(activeSttConfig);
+  const [liveStreamingDraft, setLiveStreamingDraft] = useState<boolean>(
+    store.settings.liveStreamingSttEnabled ?? true,
+  );
+  const [offlineVoiceprintDraft, setOfflineVoiceprintDraft] = useState<boolean>(
+    store.settings.offlineVoiceprintEnabled ?? true,
+  );
   const [aiDraft, setAiDraft] = useState<AiProviderConfig>(activeAiConfig);
   const [sysDraft, setSysDraft] = useState<SystemSettings>(store.settings);
   const [webSearchDraft, setWebSearchDraft] = useState<WebSearchSettings>(
@@ -130,6 +150,11 @@ export function SettingsView() {
   useEffect(() => {
     setSttDraft(activeSttConfig);
   }, [store.activeSttId, activeSttConfig]);
+
+  useEffect(() => {
+    setLiveStreamingDraft(store.settings.liveStreamingSttEnabled ?? true);
+    setOfflineVoiceprintDraft(store.settings.offlineVoiceprintEnabled ?? true);
+  }, [store.settings.liveStreamingSttEnabled, store.settings.offlineVoiceprintEnabled]);
 
   useEffect(() => {
     setAiDraft(activeAiConfig);
@@ -162,7 +187,10 @@ export function SettingsView() {
     setWebSearchDraft(store.settings.webSearch ?? DEFAULT_WEB_SEARCH_SETTINGS);
   }, [store.settings.webSearch]);
 
-  const isSttDirty = JSON.stringify(sttDraft) !== JSON.stringify(activeSttConfig);
+  const isSttDirty =
+    JSON.stringify(sttDraft) !== JSON.stringify(activeSttConfig) ||
+    liveStreamingDraft !== (store.settings.liveStreamingSttEnabled ?? true) ||
+    offlineVoiceprintDraft !== (store.settings.offlineVoiceprintEnabled ?? true);
   const isAiDirty = JSON.stringify(aiDraft) !== JSON.stringify(activeAiConfig);
   const isWebSearchDirty =
     JSON.stringify(webSearchDraft) !==
@@ -184,6 +212,10 @@ export function SettingsView() {
       }
     }
     store.updateSttConfig(activeSttMeta.id, sttDraft);
+    store.updateSettings({
+      liveStreamingSttEnabled: liveStreamingDraft,
+      offlineVoiceprintEnabled: offlineVoiceprintDraft,
+    });
     setSavedNotice('stt');
   };
 
@@ -613,6 +645,47 @@ export function SettingsView() {
                     />
                   </label>
                 ))}
+              </div>
+
+              <div
+                className="p-3 rounded-xl border grid grid-cols-1 md:grid-cols-2 gap-3 text-xs"
+                style={{ background: 'var(--vk-surface-subtle)', borderColor: 'var(--vk-border)' }}
+              >
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={liveStreamingDraft}
+                    onChange={(e) => {
+                      setSavedNotice(null);
+                      setLiveStreamingDraft(e.target.checked);
+                    }}
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="font-semibold">启用真流式逐字实时上屏（Azure 优先）</div>
+                    <div style={{ color: 'var(--vk-text-secondary)' }}>
+                      选 Azure 中国/全球语音时，桌面端与 Web 端均通过 WebSocket 逐字实时输出并支持云端说话人分离；其他服务商自动走切片识别。
+                    </div>
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={offlineVoiceprintDraft}
+                    onChange={(e) => {
+                      setSavedNotice(null);
+                      setOfflineVoiceprintDraft(e.target.checked);
+                    }}
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="font-semibold">启用离线多人声纹聚类（无需 STT 支持）</div>
+                    <div style={{ color: 'var(--vk-text-secondary)' }}>
+                      实时与事后重转时，在本地对系统音提取声纹特征并聚簇区分「对方 1 / 对方 2…」，搭配本地 Whisper / Groq 同样生效。
+                    </div>
+                  </div>
+                </label>
               </div>
               {saveError && subTab === 'stt' && (
                 <div
@@ -1271,6 +1344,103 @@ export function SettingsView() {
             )}
           </div>
         )}
+
+        {/* 版本信息与一键更新（桌面端 + Web 端通用） */}
+        <div className="vk-card p-4 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="vk-section-title text-sm">版本与更新</h3>
+              <p style={{ color: 'var(--vk-text-secondary)' }}>
+                当前版本：<span className="font-mono font-semibold">v{getCurrentAppVersion()}</span>
+                {bridge.isDesktop
+                  ? '（桌面端支持检查 GitHub Releases 并一键下载安装包）'
+                  : '（Web 版自动检测新部署版本并支持一键刷新加载）'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={checkingUpdate || applyingManualUpdate}
+                onClick={() => {
+                  setCheckingUpdate(true);
+                  setManualUpdateMsg(null);
+                  void checkForAppUpdate()
+                    .then((res) => {
+                      setManualUpdateInfo(res);
+                      setManualUpdateMsg(
+                        res.hasUpdate
+                          ? `发现新版本 v${res.latestVersion}！`
+                          : `当前 v${res.currentVersion} 已是最新版本。`,
+                      );
+                    })
+                    .catch((err) => {
+                      setManualUpdateMsg(
+                        `检查更新失败：${err instanceof Error ? err.message : String(err)}`,
+                      );
+                    })
+                    .finally(() => setCheckingUpdate(false));
+                }}
+                className="vk-pressable px-3 py-1.5 rounded-xl font-medium border inline-flex items-center gap-1"
+                style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)' }}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                {checkingUpdate ? '检查中…' : '检查更新'}
+              </button>
+
+              {manualUpdateInfo?.hasUpdate && manualUpdateInfo.canOneClickUpdate && (
+                <button
+                  type="button"
+                  disabled={
+                    applyingManualUpdate ||
+                    (recordingStatus !== 'idle' && manualUpdateInfo.source === 'desktop-github')
+                  }
+                  onClick={() => {
+                    setApplyingManualUpdate(true);
+                    setManualUpdateProgress(null);
+                    void applyOneClickUpdate(manualUpdateInfo, (p) => setManualUpdateProgress(p))
+                      .catch((err) => {
+                        setManualUpdateMsg(
+                          `更新失败：${err instanceof Error ? err.message : String(err)}`,
+                        );
+                        setApplyingManualUpdate(false);
+                      });
+                  }}
+                  className="vk-pressable px-3 py-1.5 rounded-xl font-semibold text-white inline-flex items-center gap-1 disabled:opacity-50"
+                  style={{ background: 'var(--vk-accent)' }}
+                >
+                  {applyingManualUpdate
+                    ? manualUpdateInfo.source === 'desktop-github'
+                      ? `下载中 ${manualUpdateProgress?.percent ?? 0}%`
+                      : '正在刷新…'
+                    : `一键更新到 v${manualUpdateInfo.latestVersion}`}
+                </button>
+              )}
+
+              {manualUpdateInfo?.hasUpdate && manualUpdateInfo.releaseUrl && (
+                <button
+                  type="button"
+                  onClick={() => void bridge.openExternalUrl(manualUpdateInfo.releaseUrl!)}
+                  className="vk-pressable px-3 py-1.5 rounded-xl border"
+                  style={{ borderColor: 'var(--vk-border)' }}
+                >
+                  查看发布页
+                </button>
+              )}
+            </div>
+          </div>
+
+          {manualUpdateMsg && (
+            <div
+              className="px-3 py-2 rounded-xl"
+              style={{
+                background: manualUpdateInfo?.hasUpdate ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
+                color: manualUpdateInfo?.hasUpdate ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
+              }}
+            >
+              {manualUpdateMsg}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

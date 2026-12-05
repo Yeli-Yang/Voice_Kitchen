@@ -41,6 +41,36 @@ struct LevelPayload {
     duration_ms: u64,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PcmFramePayload {
+    session_id: String,
+    mic_i16_base64: String,
+    sys_i16_base64: String,
+    timestamp_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceSignature {
+    pub name: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+pub fn should_reconnect_device(
+    current: &DeviceSignature,
+    latest: Option<&DeviceSignature>,
+    stream_errored: bool,
+) -> bool {
+    if stream_errored {
+        return true;
+    }
+    match latest {
+        Some(sig) => sig != current,
+        None => false,
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StopCaptureResult {
@@ -71,6 +101,9 @@ pub struct ActiveSessionBuffer {
     pub limit_reached: bool,
     pub mic_frames_seen: u64,
     pub sys_frames_seen: u64,
+    pub stream_pcm_enabled: bool,
+    pub stream_accum_mic: Vec<f32>,
+    pub stream_accum_sys: Vec<f32>,
 }
 
 impl ActiveSessionBuffer {
@@ -305,6 +338,10 @@ pub fn emit_audio_error(app: &AppHandle, message: impl Into<String>) {
     let _ = app.emit("vk-audio-error", message.into());
 }
 
+pub fn emit_audio_status(app: &AppHandle, message: impl Into<String>) {
+    let _ = app.emit("vk-audio-status", message.into());
+}
+
 pub fn build_input_stream_for_format(
     device: &Device,
     supported: SupportedStreamConfig,
@@ -313,6 +350,7 @@ pub fn build_input_stream_for_format(
     generation: u64,
     is_mic: bool,
     channel_label: &'static str,
+    stream_errored: Arc<AtomicBool>,
 ) -> Result<Stream, String> {
     let rate = supported.sample_rate().0;
     let channels = supported.channels() as usize;
@@ -320,8 +358,14 @@ pub fn build_input_stream_for_format(
     let cfg: cpal::StreamConfig = supported.into();
 
     let app_err = app.clone();
+    let err_flag = stream_errored.clone();
     let err_cb = move |err: cpal::StreamError| {
-        emit_audio_error(&app_err, format!("{channel_label}音频流异常中断: {err}"));
+        if !err_flag.swap(true, Ordering::SeqCst) {
+            emit_audio_status(
+                &app_err,
+                format!("{channel_label}检测到设备切换或中断 ({err})，正在自动重连…"),
+            );
+        }
     };
 
     let stream = match fmt {
@@ -428,7 +472,9 @@ pub async fn start_audio_capture(
     capture_mic: bool,
     capture_system: bool,
     echo_gate_enabled: Option<bool>,
+    stream_pcm_enabled: Option<bool>,
 ) -> Result<(), String> {
+    let enable_pcm_stream = stream_pcm_enabled.unwrap_or(false);
     let mgr = state.audio_manager.clone();
     tokio::task::spawn_blocking(move || {
         if mgr
@@ -478,6 +524,9 @@ pub async fn start_audio_capture(
                     limit_reached: false,
                     mic_frames_seen: 0,
                     sys_frames_seen: 0,
+                    stream_pcm_enabled: enable_pcm_stream,
+                    stream_accum_mic: Vec::new(),
+                    stream_accum_sys: Vec::new(),
                 });
             }
             mgr.paused.store(false, Ordering::SeqCst);
@@ -568,6 +617,7 @@ pub async fn start_audio_capture(
                 was_paused_loop = false;
 
                 let mut maybe_level: Option<LevelPayload> = None;
+                let mut pcm_frame_payload: Option<PcmFramePayload> = None;
                 let mut vad_chunks: Option<(String, Vec<VadEmittedChunk>)> = None;
                 let mut flush_err: Option<String> = None;
                 let mut hit_limit_now = false;
@@ -631,6 +681,29 @@ pub async fn start_audio_capture(
                             let sys_48k: Vec<f32> = buf.pending_sys.drain(..sys_take).collect();
                             let mic_16k = downsample_48k_box_to_16k(&mic_48k);
                             let sys_16k = downsample_48k_box_to_16k(&sys_48k);
+
+                            if buf.stream_pcm_enabled && !buf.limit_reached {
+                                if !mic_16k.is_empty() {
+                                    buf.stream_accum_mic.extend_from_slice(&mic_16k);
+                                }
+                                if !sys_16k.is_empty() {
+                                    buf.stream_accum_sys.extend_from_slice(&sys_16k);
+                                }
+                                // 每约 120ms (1920 samples @ 16kHz) 推送一次实时流式 PCM 帧
+                                if buf.stream_accum_mic.len() >= 1920
+                                    || buf.stream_accum_sys.len() >= 1920
+                                {
+                                    let mic_pcm = std::mem::take(&mut buf.stream_accum_mic);
+                                    let sys_pcm = std::mem::take(&mut buf.stream_accum_sys);
+                                    pcm_frame_payload = Some(PcmFramePayload {
+                                        session_id: buf.session_id.clone(),
+                                        mic_i16_base64: encode_16k_f32_to_i16_base64(&mic_pcm),
+                                        sys_i16_base64: encode_16k_f32_to_i16_base64(&sys_pcm),
+                                        timestamp_ms: duration_ms.min(MAX_RECORDING_DURATION_MS),
+                                    });
+                                }
+                            }
+
                             let emitted = buf.vad.push(&mic_16k, &sys_16k, duration_ms);
                             if !emitted.is_empty() {
                                 vad_chunks = Some((buf.session_id.clone(), emitted));
@@ -644,6 +717,9 @@ pub async fn start_audio_capture(
                 }
                 if let Some(lvl) = maybe_level {
                     let _ = app.emit("vk-audio-levels", lvl);
+                }
+                if let Some(frame) = pcm_frame_payload {
+                    let _ = app.emit("vk-audio-pcm", frame);
                 }
                 if hit_limit_now {
                     limit_emitted = true;
@@ -718,10 +794,42 @@ pub async fn stop_audio_capture(
 
 #[cfg(test)]
 mod tests {
-    use super::MAX_RECORDING_DURATION_MS;
+    use super::{
+        resample_to_48k_mono, should_reconnect_device, DeviceSignature, MAX_RECORDING_DURATION_MS,
+    };
 
     #[test]
     fn max_recording_duration_is_two_hours() {
         assert_eq!(MAX_RECORDING_DURATION_MS, 7_200_000);
+    }
+
+    #[test]
+    fn reconnects_when_device_changes_or_bluetooth_profile_switches() {
+        let a2dp = DeviceSignature {
+            name: "AirPods Pro".into(),
+            sample_rate: 48000,
+            channels: 2,
+        };
+        let hfp = DeviceSignature {
+            name: "AirPods Pro".into(),
+            sample_rate: 16000,
+            channels: 1,
+        };
+        let wired = DeviceSignature {
+            name: "Realtek USB Mic".into(),
+            sample_rate: 48000,
+            channels: 1,
+        };
+        assert!(!should_reconnect_device(&a2dp, Some(&a2dp), false));
+        assert!(should_reconnect_device(&a2dp, Some(&hfp), false));
+        assert!(should_reconnect_device(&a2dp, Some(&wired), false));
+        assert!(should_reconnect_device(&a2dp, None, true));
+    }
+
+    #[test]
+    fn resamples_bluetooth_hfp_16k_mono_to_48k() {
+        let input = vec![0.25_f32; 160];
+        let out = resample_to_48k_mono(&input, 16000, 1);
+        assert_eq!(out.len(), 480);
     }
 }

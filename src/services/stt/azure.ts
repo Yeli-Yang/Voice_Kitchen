@@ -1,3 +1,4 @@
+import type { SttProviderConfig } from '../../types/domain';
 import { getLanguageOption } from '../../config/languages';
 import { uint8ArrayToBase64 } from '../audio/wav-encoder';
 import type { PlatformBridge } from '../platform/platform-bridge';
@@ -34,6 +35,67 @@ export function normalizeAzureEndpoint(
   }
 
   return { baseUrl: raw.replace(/\/+$/, '') };
+}
+
+export function buildAzureStsTokenUrl(
+  providerId: 'azure-china' | 'azure-global',
+  regionInput: string,
+  endpointInput: string,
+): string {
+  const defaultRegion = providerId === 'azure-china' ? 'chinaeast2' : 'eastus';
+  let region = regionInput.trim() || defaultRegion;
+  let domain = providerId === 'azure-china' ? 'azure.cn' : 'microsoft.com';
+
+  const raw = endpointInput.trim();
+  const hostMatch = raw.match(
+    /^https?:\/\/([a-z0-9-]+)\.(?:stt\.speech|api\.cognitive)\.(azure\.cn|microsoft\.com)/i,
+  );
+  if (hostMatch) {
+    region = hostMatch[1].toLowerCase();
+    domain = hostMatch[2].toLowerCase();
+  }
+
+  return `https://${region}.api.cognitive.${domain}/sts/v1.0/issueToken`;
+}
+
+export function buildAzureStreamingHost(
+  providerId: 'azure-china' | 'azure-global',
+  regionInput: string,
+  endpointInput: string,
+): string {
+  const { baseUrl } = normalizeAzureEndpoint(providerId, regionInput, endpointInput);
+  try {
+    const parsed = new URL(baseUrl);
+    return `wss://${parsed.host}`;
+  } catch {
+    const region = regionInput.trim() || (providerId === 'azure-china' ? 'chinaeast2' : 'eastus');
+    return providerId === 'azure-china'
+      ? `wss://${region}.stt.speech.azure.cn`
+      : `wss://${region}.stt.speech.microsoft.com`;
+  }
+}
+
+export async function fetchAzureSpeechToken(
+  providerId: 'azure-china' | 'azure-global',
+  config: SttProviderConfig,
+  bridge: PlatformBridge,
+): Promise<string> {
+  if (!config.apiKey.trim()) {
+    throw new Error('缺少 Azure 订阅密钥 (Key)');
+  }
+  const url = buildAzureStsTokenUrl(providerId, config.region, config.endpoint);
+  const resp = await bridge.proxyHttp({
+    url,
+    method: 'POST',
+    headers: {
+      'Ocp-Apim-Subscription-Key': config.apiKey.trim(),
+      'Content-Length': '0',
+    },
+  });
+  if (!resp.ok || !resp.bodyText.trim()) {
+    throw new Error(`获取 Azure 临时流式令牌失败 (${resp.status})`);
+  }
+  return resp.bodyText.trim();
 }
 
 export function buildAzureSttUrl(

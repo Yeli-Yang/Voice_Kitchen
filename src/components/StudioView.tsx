@@ -43,6 +43,26 @@ import {
 import { WaveformVisualizer } from './WaveformVisualizer';
 import { APPLE_SPRING_CRISP, FreeBadge, MultimodalBadge } from './SpringPrimitives';
 
+const REMOTE_SPEAKER_PALETTE = [
+  'var(--vk-indigo)',
+  '#0d9488',
+  '#7c3aed',
+  '#d97706',
+  '#db2777',
+  '#0284c7',
+];
+
+function getSegmentSpeakerColor(speakerRole: 'me' | 'remote' | 'unknown', speakerId: string): string {
+  if (speakerRole === 'me') return 'var(--vk-accent)';
+  if (speakerRole === 'unknown') return 'var(--vk-orange)';
+  const numMatch = speakerId.match(/(\d+)$/);
+  if (numMatch) {
+    const idx = Math.max(0, Number.parseInt(numMatch[1], 10) - 1) % REMOTE_SPEAKER_PALETTE.length;
+    return REMOTE_SPEAKER_PALETTE[idx];
+  }
+  return REMOTE_SPEAKER_PALETTE[0];
+}
+
 export const AUTO_RETURN_LATEST_MS = 10_000;
 
 interface StudioViewProps {
@@ -133,6 +153,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const restorePreviousSegments = useAppStore((s) => s.restorePreviousSegments);
 
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
+  const interimSegments = useRuntimeStore((s) => s.interimSegments);
   const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
   const pipelineMessage = useRuntimeStore((s) => s.pipelineMessage);
   const pipelineError = useRuntimeStore((s) => s.pipelineError);
@@ -172,7 +193,11 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const segmentCount = activeSession?.segments.length ?? 0;
   const lastSeg = activeSession?.segments[segmentCount - 1];
-  const streamScrollKey = `${activeSession?.id ?? ''}:${segmentCount}:${lastSeg?.id ?? ''}:${lastSeg?.text ?? ''}:${lastSeg?.translation ?? ''}`;
+  const activeInterims = Object.values(interimSegments).filter(
+    (item): item is NonNullable<typeof item> => Boolean(item && item.text.trim()),
+  );
+  const interimScrollKey = activeInterims.map((i) => `${i.channel}:${i.text}`).join('|');
+  const streamScrollKey = `${activeSession?.id ?? ''}:${segmentCount}:${lastSeg?.id ?? ''}:${lastSeg?.text ?? ''}:${lastSeg?.translation ?? ''}:${interimScrollKey}`;
 
   const clearAutoReturnTimer = () => {
     if (autoReturnTimerRef.current) {
@@ -570,7 +595,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           }}
           className="flex-1 overflow-y-auto p-5 space-y-2.5 vk-scroll-fade"
         >
-          {!activeSession || activeSession.segments.length === 0 ? (
+          {!activeSession || (activeSession.segments.length === 0 && activeInterims.length === 0) ? (
             !settings.onboardingDismissed && !caps.sttReady && !activeSession ? (
               <div className="h-full flex flex-col items-center justify-center p-4">
                 <div
@@ -730,12 +755,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                   className="rounded-xl px-3.5 py-2.5 border-l-4 transition-colors"
                   style={{
                     background: 'var(--vk-surface-subtle)',
-                    borderLeftColor:
-                      seg.speakerRole === 'me'
-                        ? 'var(--vk-accent)'
-                        : seg.speakerRole === 'remote'
-                          ? 'var(--vk-indigo)'
-                          : 'var(--vk-orange)',
+                    borderLeftColor: getSegmentSpeakerColor(seg.speakerRole, seg.speakerId),
                     animation: isRecent ? 'none' : undefined,
                   }}
                 >
@@ -775,7 +795,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                           }}
                           className="inline-flex items-center gap-1 text-xs font-semibold hover:underline"
                           style={{
-                            color: seg.speakerRole === 'me' ? 'var(--vk-accent)' : 'var(--vk-indigo)',
+                            color: getSegmentSpeakerColor(seg.speakerRole, seg.speakerId),
                           }}
                           title="点击重命名发言人"
                         >
@@ -884,6 +904,36 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
               );
             })
           )}
+          {activeInterims.map((interim) => {
+            const accent = getSegmentSpeakerColor(interim.speakerRole, interim.speakerId);
+            return (
+              <div
+                key={`interim-${interim.channel}`}
+                className="rounded-xl px-3.5 py-2.5 border border-dashed"
+                style={{
+                  background: 'var(--vk-surface-subtle)',
+                  borderColor: accent,
+                }}
+              >
+                <div className="flex items-center gap-2 mb-1">
+                  <span
+                    className="w-2 h-2 rounded-full animate-pulse shrink-0"
+                    style={{ background: accent }}
+                  />
+                  <span className="text-xs font-semibold" style={{ color: accent }}>
+                    {interim.speakerLabel}
+                  </span>
+                  <span
+                    className="px-1.5 py-0.5 rounded text-[10px] font-medium"
+                    style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
+                  >
+                    实时逐字上屏中…
+                  </span>
+                </div>
+                <p className="text-sm leading-relaxed opacity-90">{interim.text}</p>
+              </div>
+            );
+          })}
         </div>
 
         {showScrollBottom && (

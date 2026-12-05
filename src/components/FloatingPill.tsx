@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../store/app-store';
-import { useRuntimeStore } from '../store/runtime-store';
+import { useRuntimeStore, type InterimSegment } from '../store/runtime-store';
 import { formatTimestamp } from '../utils/time';
 import {
   MAX_RECORDING_DURATION_MS,
@@ -43,6 +43,7 @@ interface OverlaySyncedState {
   liveSttEnabled: boolean;
   liveTranslateEnabled: boolean;
   recentSegments: TranscriptSegment[];
+  interimSegments?: InterimSegment[];
   pipelineError?: string | null;
   theme?: 'light' | 'dark';
 }
@@ -83,6 +84,7 @@ export function FloatingPill({
   const localStatus = useRuntimeStore((s) => s.recordingStatus);
   const localDurationMs = useRuntimeStore((s) => Math.floor(s.recordingDurationMs / 500) * 500);
   const localPipelineError = useRuntimeStore((s) => s.pipelineError);
+  const localInterimsMap = useRuntimeStore((s) => s.interimSegments);
   const isRemoteOverlay = isStandaloneWindow && isTauriEnvironment();
 
   useEffect(() => {
@@ -129,9 +131,12 @@ export function FloatingPill({
   const recentSegments = isRemoteOverlay
     ? (syncedState?.recentSegments ?? [])
     : localRecentSegments;
-  const recentSegmentsScrollKey = recentSegments
+  const interimSegments = isRemoteOverlay
+    ? (syncedState?.interimSegments ?? [])
+    : Object.values(localInterimsMap).filter((item): item is InterimSegment => Boolean(item && item.text.trim()));
+  const recentSegmentsScrollKey = `${recentSegments
     .map((s) => `${s.id}:${s.text}:${s.translation ?? ''}`)
-    .join('|');
+    .join('|')}|${interimSegments.map((i) => `${i.channel}:${i.text}`).join('|')}`;
   const nearLimit =
     recordingStatus !== 'idle' && recordingDurationMs >= RECORDING_LIMIT_WARNING_MS;
   const remainingMs = Math.max(0, MAX_RECORDING_DURATION_MS - recordingDurationMs);
@@ -419,35 +424,59 @@ export function FloatingPill({
                 }}
                 className={`${isPipWindow ? 'max-h-48' : 'max-h-36'} overflow-y-auto space-y-1.5 pr-1 text-xs`}
               >
-                {recentSegments.length === 0 ? (
+                {recentSegments.length === 0 && interimSegments.length === 0 ? (
                   <div className="py-4 text-center" style={{ color: 'var(--vk-text-tertiary)' }}>
                     {liveSttEnabled || liveTranslateEnabled
                       ? '等待语音输入，实时字幕将自动浮现…'
                       : '当前仅录制双轨音频（未开启实时字幕）'}
                   </div>
                 ) : (
-                  recentSegments.map((seg) => (
-                    <div
-                      key={seg.id}
-                      className="rounded-xl px-2.5 py-1.5"
-                      style={{ background: 'var(--vk-surface-subtle)' }}
-                    >
-                      <span
-                        className="font-semibold mr-1.5"
+                  <>
+                    {recentSegments.map((seg) => (
+                      <div
+                        key={seg.id}
+                        className="rounded-xl px-2.5 py-1.5"
+                        style={{ background: 'var(--vk-surface-subtle)' }}
+                      >
+                        <span
+                          className="font-semibold mr-1.5"
+                          style={{
+                            color: seg.speakerRole === 'me' ? 'var(--vk-accent)' : 'var(--vk-indigo)',
+                          }}
+                        >
+                          {seg.speakerLabel}:
+                        </span>
+                        <span>{seg.text}</span>
+                        {liveTranslateEnabled && seg.translation && (
+                          <div className="mt-0.5 text-[11px]" style={{ color: 'var(--vk-text-secondary)' }}>
+                            → {seg.translation}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                    {interimSegments.map((interim) => (
+                      <div
+                        key={`pill-interim-${interim.channel}`}
+                        className="rounded-xl px-2.5 py-1.5 border border-dashed"
                         style={{
-                          color: seg.speakerRole === 'me' ? 'var(--vk-accent)' : 'var(--vk-indigo)',
+                          background: 'var(--vk-surface-subtle)',
+                          borderColor:
+                            interim.speakerRole === 'me' ? 'var(--vk-accent)' : 'var(--vk-indigo)',
                         }}
                       >
-                        {seg.speakerLabel}:
-                      </span>
-                      <span>{seg.text}</span>
-                      {liveTranslateEnabled && seg.translation && (
-                        <div className="mt-0.5 text-[11px]" style={{ color: 'var(--vk-text-secondary)' }}>
-                          → {seg.translation}
-                        </div>
-                      )}
-                    </div>
-                  ))
+                        <span
+                          className="font-semibold mr-1.5"
+                          style={{
+                            color:
+                              interim.speakerRole === 'me' ? 'var(--vk-accent)' : 'var(--vk-indigo)',
+                          }}
+                        >
+                          {interim.speakerLabel} (实时):
+                        </span>
+                        <span className="opacity-85">{interim.text}</span>
+                      </div>
+                    ))}
+                  </>
                 )}
               </div>
               {pillShowScrollBottom && (

@@ -1,0 +1,523 @@
+import type * as SpeechSdkNamespace from 'microsoft-cognitiveservices-speech-sdk';
+import { getLanguageOption } from '../../config/languages';
+import type { SttProviderConfig, SupportedLanguageCode } from '../../types/domain';
+import { computeRms } from '../audio/wav-encoder';
+import type { PlatformBridge } from '../platform/platform-bridge';
+import { buildAzureStreamingHost, fetchAzureSpeechToken } from './azure';
+
+type SpeechSdkType = typeof SpeechSdkNamespace;
+
+export interface AzureStreamCallbacks {
+  onInterim: (channel: 'mic' | 'sys', text: string, speakerId?: string) => void;
+  onFinal: (
+    channel: 'mic' | 'sys',
+    text: string,
+    startMs: number,
+    endMs: number,
+    speakerId?: string,
+  ) => void;
+  onStatus?: (message: string) => void;
+  onFallback?: (channel: 'mic' | 'sys', reason: string) => void;
+}
+
+interface AzureStreamOptions {
+  providerId: 'azure-china' | 'azure-global';
+  config: SttProviderConfig;
+  language: SupportedLanguageCode;
+  captureMic: boolean;
+  captureSystem: boolean;
+  echoGateEnabled: boolean;
+  bridge: PlatformBridge;
+  callbacks: AzureStreamCallbacks;
+}
+
+interface SpeechWindow extends Window {
+  SpeechSDK?: SpeechSdkType;
+}
+
+async function loadBrowserSpeechSdk(): Promise<SpeechSdkType> {
+  await import('microsoft-cognitiveservices-speech-sdk/distrib/browser/microsoft.cognitiveservices.speech.sdk.bundle-min.js');
+  const sdk = (typeof window !== 'undefined' ? (window as SpeechWindow).SpeechSDK : undefined);
+  if (!sdk) {
+    throw new Error('未能加载 Azure Speech SDK 浏览器运行包');
+  }
+  return sdk;
+}
+
+function float32ToInt16ArrayBuffer(samples: Float32Array): ArrayBuffer {
+  const buf = new ArrayBuffer(samples.length * 2);
+  const view = new DataView(buf);
+  for (let i = 0; i < samples.length; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(i * 2, clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff), true);
+  }
+  return buf;
+}
+
+function createSilenceArrayBuffer(sampleCount: number): ArrayBuffer {
+  return new ArrayBuffer(sampleCount * 2);
+}
+
+type TrackHandle = {
+  channel: 'mic' | 'sys';
+  pushStream: SpeechSdkNamespace.PushAudioInputStream;
+  recognizer: SpeechSdkNamespace.SpeechRecognizer | SpeechSdkNamespace.ConversationTranscriber;
+  speechConfig: SpeechSdkNamespace.SpeechConfig;
+  isTranscriber: boolean;
+  active: boolean;
+};
+
+/**
+ * Azure 双轨真流式 STT 会话：
+ * - 麦克风轨：SpeechRecognizer 逐字实时识别（我方）
+ * - 系统音轨：优先 ConversationTranscriber（逐字流式 + 云端多人说话人分离），
+ *   若服务端/协议降级则自动回落至 SpeechRecognizer（逐字流式 + 本地离线声纹聚类）
+ */
+export class AzureDualStreamSession {
+  private readonly options: AzureStreamOptions;
+  private sdk: SpeechSdkType | null = null;
+  private tracks: Partial<Record<'mic' | 'sys', TrackHandle>> = {};
+  private paused = false;
+  private stopped = false;
+  private tokenRefreshTimer: ReturnType<typeof setInterval> | null = null;
+  private lastSysRms = 0;
+  private lastTimestampMs = 0;
+
+  constructor(options: AzureStreamOptions) {
+    this.options = options;
+  }
+
+  async start(): Promise<void> {
+    const key = this.options.config.apiKey.trim();
+    if (!key) {
+      throw new Error('缺少 Azure 订阅密钥 (Key)');
+    }
+
+    const sdk = await loadBrowserSpeechSdk();
+    this.sdk = sdk;
+
+    let authToken: string | null = null;
+    try {
+      authToken = await fetchAzureSpeechToken(
+        this.options.providerId,
+        this.options.config,
+        this.options.bridge,
+      );
+    } catch {
+      authToken = null;
+    }
+
+    const wssHost = buildAzureStreamingHost(
+      this.options.providerId,
+      this.options.config.region,
+      this.options.config.endpoint,
+    );
+    const azureLang = getLanguageOption(this.options.language).azureCode;
+
+    if (this.options.captureMic) {
+      await this.startMicTrack(sdk, wssHost, key, authToken, azureLang);
+    }
+    if (this.options.captureSystem) {
+      await this.startSystemTrack(sdk, wssHost, key, authToken, azureLang);
+    }
+
+    if (authToken) {
+      this.tokenRefreshTimer = setInterval(() => {
+        if (this.stopped) return;
+        void fetchAzureSpeechToken(
+          this.options.providerId,
+          this.options.config,
+          this.options.bridge,
+        )
+          .then((fresh) => {
+            for (const track of Object.values(this.tracks)) {
+              if (track && track.active) {
+                track.speechConfig.authorizationToken = fresh;
+                (track.recognizer as unknown as { authorizationToken?: string }).authorizationToken = fresh;
+              }
+            }
+          })
+          .catch(() => {});
+      }, 8 * 60 * 1000);
+    }
+  }
+
+  private buildSpeechConfig(
+    sdk: SpeechSdkType,
+    wssHost: string,
+    key: string,
+    authToken: string | null,
+    azureLang: string,
+  ): SpeechSdkNamespace.SpeechConfig {
+    const cfg = authToken
+      ? sdk.SpeechConfig.fromHost(new URL(wssHost))
+      : sdk.SpeechConfig.fromHost(new URL(wssHost), key);
+    if (authToken) {
+      cfg.authorizationToken = authToken;
+    }
+    cfg.speechRecognitionLanguage = azureLang;
+    cfg.setProperty(sdk.PropertyId.SpeechServiceConnection_InitialSilenceTimeoutMs, '60000');
+    cfg.setProperty(sdk.PropertyId.SpeechServiceConnection_EndSilenceTimeoutMs, '650');
+    return cfg;
+  }
+
+  private async startMicTrack(
+    sdk: SpeechSdkType,
+    wssHost: string,
+    key: string,
+    authToken: string | null,
+    azureLang: string,
+  ): Promise<void> {
+    const speechConfig = this.buildSpeechConfig(sdk, wssHost, key, authToken, azureLang);
+    const format = sdk.AudioStreamFormat.getWaveFormatPCM(16000, 16, 1);
+    const pushStream = sdk.AudioInputStream.createPushStream(format);
+    const audioConfig = sdk.AudioConfig.fromStreamInput(pushStream);
+    const recognizer = new sdk.SpeechRecognizer(speechConfig, audioConfig);
+
+    const handle: TrackHandle = {
+      channel: 'mic',
+      pushStream,
+      recognizer,
+      speechConfig,
+      isTranscriber: false,
+      active: true,
+    };
+    this.tracks.mic = handle;
+
+    recognizer.recognizing = (_s, ev) => {
+      if (this.stopped || !handle.active) return;
+      const text = ev.result?.text?.trim() ?? '';
+      if (text) {
+        this.options.callbacks.onInterim('mic', text);
+      }
+    };
+
+    recognizer.recognized = (_s, ev) => {
+      if (this.stopped || !handle.active) return;
+      if (ev.result?.reason === sdk.ResultReason.RecognizedSpeech) {
+        const text = ev.result.text?.trim() ?? '';
+        if (text) {
+          const offsetMs = Math.round((ev.result.offset ?? 0) / 10_000);
+          const durMs = Math.max(400, Math.round((ev.result.duration ?? 0) / 10_000));
+          const endMs = this.lastTimestampMs > 0 ? this.lastTimestampMs : offsetMs + durMs;
+          const startMs = Math.max(0, endMs - durMs);
+          this.options.callbacks.onFinal('mic', text, startMs, endMs);
+        } else {
+          this.options.callbacks.onInterim('mic', '');
+        }
+      } else {
+        this.options.callbacks.onInterim('mic', '');
+      }
+    };
+
+    recognizer.canceled = (_s, ev) => {
+      if (this.stopped || !handle.active) return;
+      if (ev.reason === sdk.CancellationReason.Error) {
+        handle.active = false;
+        this.options.callbacks.onFallback?.(
+          'mic',
+          ev.errorDetails || 'Azure 麦克风流式连接中断，已自动回落到切片识别',
+        );
+      }
+    };
+
+    await new Promise<void>((resolve, reject) => {
+      recognizer.startContinuousRecognitionAsync(
+        () => resolve(),
+        (err) => {
+          handle.active = false;
+          try {
+            pushStream.close();
+            recognizer.close();
+          } catch {
+            // ignore
+          }
+          delete this.tracks.mic;
+          reject(new Error(typeof err === 'string' ? err : String(err)));
+        },
+      );
+    });
+  }
+
+  private async startSystemTrack(
+    sdk: SpeechSdkType,
+    wssHost: string,
+    key: string,
+    authToken: string | null,
+    azureLang: string,
+  ): Promise<void> {
+    try {
+      await this.startSystemConversationTranscriber(sdk, wssHost, key, authToken, azureLang);
+    } catch {
+      await this.startSystemFallbackRecognizer(sdk, wssHost, key, authToken, azureLang);
+    }
+  }
+
+  private async startSystemConversationTranscriber(
+    sdk: SpeechSdkType,
+    wssHost: string,
+    key: string,
+    authToken: string | null,
+    azureLang: string,
+  ): Promise<void> {
+    const speechConfig = this.buildSpeechConfig(sdk, wssHost, key, authToken, azureLang);
+    speechConfig.setProperty('SpeechServiceResponse_DiarizeIntermediateResults', 'true');
+    const format = sdk.AudioStreamFormat.getWaveFormatPCM(16000, 16, 1);
+    const pushStream = sdk.AudioInputStream.createPushStream(format);
+    const audioConfig = sdk.AudioConfig.fromStreamInput(pushStream);
+    const transcriber = new sdk.ConversationTranscriber(speechConfig, audioConfig);
+
+    const handle: TrackHandle = {
+      channel: 'sys',
+      pushStream,
+      recognizer: transcriber,
+      speechConfig,
+      isTranscriber: true,
+      active: true,
+    };
+    this.tracks.sys = handle;
+
+    transcriber.transcribing = (_s, ev) => {
+      if (this.stopped || !handle.active) return;
+      const text = ev.result?.text?.trim() ?? '';
+      const spk = normalizeAzureSpeakerId(ev.result?.speakerId);
+      if (text) {
+        this.options.callbacks.onInterim('sys', text, spk);
+      }
+    };
+
+    transcriber.transcribed = (_s, ev) => {
+      if (this.stopped || !handle.active) return;
+      if (ev.result?.reason === sdk.ResultReason.RecognizedSpeech) {
+        const text = ev.result.text?.trim() ?? '';
+        const spk = normalizeAzureSpeakerId(ev.result?.speakerId);
+        if (text) {
+          const offsetMs = Math.round((ev.result.offset ?? 0) / 10_000);
+          const durMs = Math.max(400, Math.round((ev.result.duration ?? 0) / 10_000));
+          const endMs = this.lastTimestampMs > 0 ? this.lastTimestampMs : offsetMs + durMs;
+          const startMs = Math.max(0, endMs - durMs);
+          this.options.callbacks.onFinal('sys', text, startMs, endMs, spk);
+        } else {
+          this.options.callbacks.onInterim('sys', '');
+        }
+      } else {
+        this.options.callbacks.onInterim('sys', '');
+      }
+    };
+
+    transcriber.canceled = (_s, ev) => {
+      if (this.stopped || !handle.active) return;
+      if (ev.reason === sdk.CancellationReason.Error) {
+        handle.active = false;
+        this.options.callbacks.onFallback?.(
+          'sys',
+          ev.errorDetails || 'Azure 系统音流式连接中断，已自动回落到切片识别',
+        );
+      }
+    };
+
+    await new Promise<void>((resolve, reject) => {
+      transcriber.startTranscribingAsync(
+        () => resolve(),
+        (err) => {
+          handle.active = false;
+          try {
+            pushStream.close();
+            transcriber.close();
+          } catch {
+            // ignore
+          }
+          delete this.tracks.sys;
+          reject(new Error(typeof err === 'string' ? err : String(err)));
+        },
+      );
+    });
+  }
+
+  private async startSystemFallbackRecognizer(
+    sdk: SpeechSdkType,
+    wssHost: string,
+    key: string,
+    authToken: string | null,
+    azureLang: string,
+  ): Promise<void> {
+    const speechConfig = this.buildSpeechConfig(sdk, wssHost, key, authToken, azureLang);
+    const format = sdk.AudioStreamFormat.getWaveFormatPCM(16000, 16, 1);
+    const pushStream = sdk.AudioInputStream.createPushStream(format);
+    const audioConfig = sdk.AudioConfig.fromStreamInput(pushStream);
+    const recognizer = new sdk.SpeechRecognizer(speechConfig, audioConfig);
+
+    const handle: TrackHandle = {
+      channel: 'sys',
+      pushStream,
+      recognizer,
+      speechConfig,
+      isTranscriber: false,
+      active: true,
+    };
+    this.tracks.sys = handle;
+
+    recognizer.recognizing = (_s, ev) => {
+      if (this.stopped || !handle.active) return;
+      const text = ev.result?.text?.trim() ?? '';
+      if (text) {
+        this.options.callbacks.onInterim('sys', text);
+      }
+    };
+
+    recognizer.recognized = (_s, ev) => {
+      if (this.stopped || !handle.active) return;
+      if (ev.result?.reason === sdk.ResultReason.RecognizedSpeech) {
+        const text = ev.result.text?.trim() ?? '';
+        if (text) {
+          const offsetMs = Math.round((ev.result.offset ?? 0) / 10_000);
+          const durMs = Math.max(400, Math.round((ev.result.duration ?? 0) / 10_000));
+          const endMs = this.lastTimestampMs > 0 ? this.lastTimestampMs : offsetMs + durMs;
+          const startMs = Math.max(0, endMs - durMs);
+          this.options.callbacks.onFinal('sys', text, startMs, endMs);
+        } else {
+          this.options.callbacks.onInterim('sys', '');
+        }
+      } else {
+        this.options.callbacks.onInterim('sys', '');
+      }
+    };
+
+    recognizer.canceled = (_s, ev) => {
+      if (this.stopped || !handle.active) return;
+      if (ev.reason === sdk.CancellationReason.Error) {
+        handle.active = false;
+        this.options.callbacks.onFallback?.(
+          'sys',
+          ev.errorDetails || 'Azure 系统音流式连接中断，已自动回落到切片识别',
+        );
+      }
+    };
+
+    await new Promise<void>((resolve, reject) => {
+      recognizer.startContinuousRecognitionAsync(
+        () => {
+          this.options.callbacks.onStatus?.(
+            'Azure 系统音已启用实时流式字幕（将结合本地离线声纹自动分辨发言人）',
+          );
+          resolve();
+        },
+        (err) => {
+          handle.active = false;
+          try {
+            pushStream.close();
+            recognizer.close();
+          } catch {
+            // ignore
+          }
+          delete this.tracks.sys;
+          reject(new Error(typeof err === 'string' ? err : String(err)));
+        },
+      );
+    });
+  }
+
+  pushPcm(micSamples: Float32Array, sysSamples: Float32Array, timestampMs: number): void {
+    if (this.stopped || this.paused) return;
+    this.lastTimestampMs = timestampMs;
+
+    if (sysSamples.length > 0) {
+      this.lastSysRms = this.lastSysRms * 0.65 + computeRms(sysSamples) * 0.35;
+      const sysTrack = this.tracks.sys;
+      if (sysTrack?.active) {
+        sysTrack.pushStream.write(float32ToInt16ArrayBuffer(sysSamples));
+      }
+    } else {
+      this.lastSysRms *= 0.85;
+    }
+
+    if (micSamples.length > 0) {
+      const micTrack = this.tracks.mic;
+      if (micTrack?.active) {
+        const micRms = computeRms(micSamples);
+        const bleedMasked =
+          this.options.echoGateEnabled &&
+          this.lastSysRms > 0.015 &&
+          micRms < this.lastSysRms * 0.45;
+        micTrack.pushStream.write(
+          bleedMasked
+            ? createSilenceArrayBuffer(micSamples.length)
+            : float32ToInt16ArrayBuffer(micSamples),
+        );
+      }
+    }
+  }
+
+  pause(): void {
+    this.paused = true;
+    this.options.callbacks.onInterim('mic', '');
+    this.options.callbacks.onInterim('sys', '');
+  }
+
+  resume(): void {
+    this.paused = false;
+  }
+
+  isTrackActive(channel: 'mic' | 'sys'): boolean {
+    return Boolean(!this.stopped && this.tracks[channel]?.active);
+  }
+
+  async stop(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+    if (this.tokenRefreshTimer) {
+      clearInterval(this.tokenRefreshTimer);
+      this.tokenRefreshTimer = null;
+    }
+
+    const entries = Object.values(this.tracks).filter((t): t is TrackHandle => Boolean(t));
+    this.tracks = {};
+
+    await Promise.all(
+      entries.map(
+        (track) =>
+          new Promise<void>((resolve) => {
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              try {
+                track.recognizer.close();
+              } catch {
+                // ignore
+              }
+              resolve();
+            };
+            const timer = setTimeout(finish, 2500);
+            try {
+              track.pushStream.close();
+            } catch {
+              // ignore
+            }
+            const onDone = () => {
+              clearTimeout(timer);
+              finish();
+            };
+            if (track.isTranscriber) {
+              (track.recognizer as SpeechSdkNamespace.ConversationTranscriber).stopTranscribingAsync(
+                onDone,
+                onDone,
+              );
+            } else {
+              (track.recognizer as SpeechSdkNamespace.SpeechRecognizer).stopContinuousRecognitionAsync(
+                onDone,
+                onDone,
+              );
+            }
+          }),
+      ),
+    );
+    void this.sdk;
+  }
+}
+
+function normalizeAzureSpeakerId(raw?: string): string | undefined {
+  const s = (raw ?? '').trim();
+  if (!s || /^unknown$/i.test(s)) return undefined;
+  return s;
+}

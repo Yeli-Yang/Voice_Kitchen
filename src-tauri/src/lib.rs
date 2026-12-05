@@ -2,6 +2,7 @@ pub mod audio;
 pub mod proxy_http;
 pub mod storage;
 pub mod stt_local;
+pub mod updater;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -259,6 +260,8 @@ pub fn run() {
             storage::save_local_stt_command,
             stt_local::run_local_stt,
             proxy_http::proxy_http_request,
+            updater::check_github_release_update,
+            updater::download_and_install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voice Kitchen");

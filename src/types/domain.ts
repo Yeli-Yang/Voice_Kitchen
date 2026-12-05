@@ -187,6 +187,8 @@ export interface SystemSettings {
   captureSystemAudio: boolean;
   captureMicAudio: boolean;
   liveSttEnabled: boolean;
+  liveStreamingSttEnabled?: boolean;
+  offlineVoiceprintEnabled?: boolean;
   liveTranslateEnabled: boolean;
   sourceLanguage: SupportedLanguageCode;
   targetLanguage: SupportedLanguageCode;

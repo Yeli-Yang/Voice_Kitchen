@@ -1,7 +1,7 @@
 {
   "name": "voice-kitchen",
   "private": true,
-  "version": "1.1.1",
+  "version": "1.2.0",
   "type": "module",
   "description": "Voice Kitchen - Apple Design 跨平台双轨录音、实时 STT、AI 翻译与多模态总结桌面及网页应用",
   "scripts": {
@@ -26,6 +26,7 @@
     "dompurify": "^3.5.1",
     "lucide-react": "^0.511.0",
     "marked": "^15.0.12",
+    "microsoft-cognitiveservices-speech-sdk": "^1.53.0",
     "motion": "^12.12.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

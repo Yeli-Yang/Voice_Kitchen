@@ -6,7 +6,12 @@ import { disable as disableAutostart, enable as enableAutostart } from '@tauri-a
 import type { RecordingSession } from '../../types/domain';
 import { base64ToUint8Array, uint8ArrayToBase64 } from '../audio/wav-encoder';
 import { sanitizeFilename } from '../../utils/time';
-import type { PlatformAudioChunkEvent, PlatformBridge, PlatformHttpResponse } from './platform-bridge';
+import type {
+  PlatformAudioChunkEvent,
+  PlatformBridge,
+  PlatformHttpResponse,
+  PlatformPcmFrameEvent,
+} from './platform-bridge';
 
 interface NativeChunkPayload {
   sessionId: string;
@@ -24,6 +29,13 @@ interface NativeLevelPayload {
   durationMs: number;
 }
 
+interface NativePcmFramePayload {
+  sessionId: string;
+  micI16Base64: string;
+  sysI16Base64: string;
+  timestampMs: number;
+}
+
 function decodeI16Base64ToFloat32(b64: string): Float32Array {
   if (!b64) return new Float32Array(0);
   const bytes = base64ToUint8Array(b64);
@@ -39,15 +51,26 @@ function decodeI16Base64ToFloat32(b64: string): Float32Array {
 export function createTauriBridge(): PlatformBridge {
   let unlistenChunk: UnlistenFn | null = null;
   let unlistenLevel: UnlistenFn | null = null;
+  let unlistenPcm: UnlistenFn | null = null;
+  let unlistenStatus: UnlistenFn | null = null;
+  let unlistenError: UnlistenFn | null = null;
   let savedOnChunk: ((chunk: PlatformAudioChunkEvent) => void) | null = null;
+  let savedOnPcmFrame: ((frame: PlatformPcmFrameEvent) => void) | null = null;
   const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 
   const cleanupListeners = () => {
     unlistenChunk?.();
     unlistenLevel?.();
+    unlistenPcm?.();
+    unlistenStatus?.();
+    unlistenError?.();
     unlistenChunk = null;
     unlistenLevel = null;
+    unlistenPcm = null;
+    unlistenStatus = null;
+    unlistenError = null;
     savedOnChunk = null;
+    savedOnPcmFrame = null;
   };
 
   return {
@@ -57,6 +80,7 @@ export function createTauriBridge(): PlatformBridge {
     async startCapture(options) {
       cleanupListeners();
       savedOnChunk = options.onChunk;
+      savedOnPcmFrame = options.onPcmFrame ?? null;
 
       unlistenChunk = await listen<NativeChunkPayload>('vk-audio-chunk', (ev) => {
         options.onChunk({
@@ -74,12 +98,32 @@ export function createTauriBridge(): PlatformBridge {
         options.onLevels(ev.payload.micLevel, ev.payload.sysLevel, ev.payload.durationMs);
       });
 
+      if (savedOnPcmFrame) {
+        unlistenPcm = await listen<NativePcmFramePayload>('vk-audio-pcm', (ev) => {
+          savedOnPcmFrame?.({
+            sessionId: ev.payload.sessionId,
+            micSamples: decodeI16Base64ToFloat32(ev.payload.micI16Base64),
+            sysSamples: decodeI16Base64ToFloat32(ev.payload.sysI16Base64),
+            timestampMs: ev.payload.timestampMs,
+          });
+        });
+      }
+
+      unlistenStatus = await listen<string>('vk-audio-status', (ev) => {
+        options.onStatus?.(ev.payload);
+      });
+
+      unlistenError = await listen<string>('vk-audio-error', (ev) => {
+        options.onError?.(ev.payload);
+      });
+
       try {
         await invoke('start_audio_capture', {
           sessionId: options.sessionId,
           captureMic: options.captureMic,
           captureSystem: options.captureSystem,
           echoGateEnabled: options.echoGateEnabled ?? options.captureSystem,
+          streamPcmEnabled: Boolean(options.streamPcmEnabled),
         });
       } catch (err) {
         cleanupListeners();

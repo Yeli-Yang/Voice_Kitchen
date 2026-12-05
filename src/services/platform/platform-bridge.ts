@@ -11,6 +11,13 @@ export interface PlatformAudioChunkEvent {
   endMs: number;
 }
 
+export interface PlatformPcmFrameEvent {
+  sessionId: string;
+  micSamples: Float32Array;
+  sysSamples: Float32Array;
+  timestampMs: number;
+}
+
 export interface PlatformHttpResponse {
   ok: boolean;
   status: number;
@@ -25,8 +32,11 @@ export interface PlatformBridge {
     captureMic: boolean;
     captureSystem: boolean;
     echoGateEnabled?: boolean;
+    streamPcmEnabled?: boolean;
     onChunk: (chunk: PlatformAudioChunkEvent) => void;
+    onPcmFrame?: (frame: PlatformPcmFrameEvent) => void;
     onLevels: (micLevel: number, sysLevel: number, durationMs: number) => void;
+    onStatus?: (message: string) => void;
     onError?: (message: string) => void;
   }) => Promise<void>;
   pauseCapture: () => Promise<void>;

@@ -26,6 +26,7 @@ import { useRuntimeStore } from './store/runtime-store';
 import { DraggablePillShell } from './components/SpringPrimitives';
 import { FloatingPill } from './components/FloatingPill';
 import { StudioView } from './components/StudioView';
+import { UpdateBanner } from './components/UpdateBanner';
 
 const SummaryView = lazy(() =>
   import('./components/SummaryView').then((m) => ({ default: m.SummaryView })),
@@ -74,6 +75,7 @@ function DesktopOverlaySync() {
       const app = useAppStore.getState();
       const activeSession = app.sessions.find((s) => s.id === app.activeSessionId);
       const recentSegments = activeSession?.segments.slice(-25) ?? [];
+      const interimSegments = Object.values(rt.interimSegments).filter(Boolean);
       void import('@tauri-apps/api/event').then(({ emit }) =>
         emit('vk-overlay-state', {
           recordingStatus: rt.recordingStatus,
@@ -83,6 +85,7 @@ function DesktopOverlaySync() {
           liveSttEnabled: app.settings.liveSttEnabled,
           liveTranslateEnabled: app.settings.liveTranslateEnabled,
           recentSegments,
+          interimSegments,
           pipelineError: rt.pipelineError,
           theme: resolveThemeName(app.settings.theme),
         }),
@@ -472,6 +475,7 @@ export function App() {
 
         {/* 主工作区 */}
         <main className="flex-1 min-w-0 p-3 md:p-5 overflow-hidden relative flex flex-col">
+          <UpdateBanner />
           {activeTab !== 'studio' && <NonStudioPipelineAlert />}
           <div className="flex-1 min-h-0">
             <Suspense

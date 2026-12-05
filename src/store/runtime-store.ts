@@ -3,6 +3,16 @@ import type { SupportedLanguageCode } from '../types/domain';
 
 export type RecordingStatus = 'idle' | 'starting' | 'recording' | 'paused';
 
+export interface InterimSegment {
+  channel: 'mic' | 'sys';
+  speakerId: string;
+  speakerLabel: string;
+  speakerRole: 'me' | 'remote';
+  startMs: number;
+  text: string;
+  updatedAt: number;
+}
+
 interface RuntimeState {
   recordingStatus: RecordingStatus;
   setRecordingStatus: (status: RecordingStatus) => void;
@@ -13,6 +23,9 @@ interface RuntimeState {
   micLevel: number;
   sysLevel: number;
   setAudioLevels: (micLevel: number, sysLevel: number) => void;
+  interimSegments: Partial<Record<'mic' | 'sys', InterimSegment>>;
+  setInterimSegment: (channel: 'mic' | 'sys', item: InterimSegment | null) => void;
+  clearAllInterimSegments: () => void;
   pipelineMessage: string | null;
   pipelineError: string | null;
   setPipelineStatus: (message: string | null, error?: string | null) => void;
@@ -46,6 +59,18 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
   micLevel: 0,
   sysLevel: 0,
   setAudioLevels: (micLevel, sysLevel) => set({ micLevel, sysLevel }),
+  interimSegments: {},
+  setInterimSegment: (channel, item) =>
+    set((state) => {
+      const next = { ...state.interimSegments };
+      if (!item || !item.text.trim()) {
+        delete next[channel];
+      } else {
+        next[channel] = item;
+      }
+      return { interimSegments: next };
+    }),
+  clearAllInterimSegments: () => set({ interimSegments: {} }),
   pipelineMessage: null,
   pipelineError: null,
   setPipelineStatus: (pipelineMessage, pipelineError) =>
@@ -90,6 +115,7 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
       recordingDurationMs: 0,
       micLevel: 0,
       sysLevel: 0,
+      interimSegments: {},
       pipelineMessage: null,
     }),
 }));

@@ -312,6 +312,7 @@ interface AppState {
     },
   ) => void;
   renameSpeaker: (sessionId: string, speakerId: string, newName: string) => void;
+  registerSpeakerName: (sessionId: string, speakerId: string, defaultLabel: string) => void;
   deleteSession: (sessionId: string) => void;
 }
 
@@ -358,6 +359,8 @@ export const useAppStore = create<AppState>()(
         captureSystemAudio: true,
         captureMicAudio: true,
         liveSttEnabled: true,
+        liveStreamingSttEnabled: true,
+        offlineVoiceprintEnabled: true,
         liveTranslateEnabled: false,
         sourceLanguage: 'zh-CN',
         targetLanguage: 'zh-CN',
@@ -634,6 +637,17 @@ export const useAppStore = create<AppState>()(
                   segments: s.segments.map((seg) =>
                     seg.speakerId === speakerId ? { ...seg, speakerLabel: newName } : seg,
                   ),
+                }
+              : s,
+          ),
+        })),
+      registerSpeakerName: (sessionId, speakerId, defaultLabel) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId && !s.speakerNames[speakerId]
+              ? {
+                  ...s,
+                  speakerNames: { ...s.speakerNames, [speakerId]: defaultLabel },
                 }
               : s,
           ),
