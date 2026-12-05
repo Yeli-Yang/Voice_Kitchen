@@ -1,0 +1,41 @@
+name: Sync GitHub Release Notes
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "CHANGELOG.md"
+      - "scripts/extract-release-notes.mjs"
+      - ".github/workflows/sync-release-notes.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-notes:
+    name: Update Historical & Current Release Notes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: Sync notes for every release listed in CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for tag in $(node scripts/extract-release-notes.mjs --list-tags); do
+            if gh release view "$tag" >/dev/null 2>&1; then
+              node scripts/extract-release-notes.mjs "$tag" --with-assets > /tmp/release-notes.md
+              gh release edit "$tag" --notes-file /tmp/release-notes.md
+              echo "Updated release notes for $tag"
+            else
+              echo "Skipping missing release $tag"
+            fi
+          done

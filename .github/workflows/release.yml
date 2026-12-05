@@ -111,21 +111,7 @@ jobs:
           releaseBody: |
             ## Voice Kitchen ${{ steps.tag.outputs.name }}
 
-            Apple Design 风格的跨平台双轨录音、实时 STT、AI 翻译与多模态总结应用。
-
-            ### 资产说明
-            - **Windows 安装包 (`VoiceKitchen_*_x64-setup.exe`)**：已内嵌静态编译 `whisper-cli.exe` (`whisper.cpp v1.7.6`) 与 `ggml-base-q5_1.bin` (~57MB) 模型，安装包 `<200MB`，真正开箱即用完全离线转写。
-            - **macOS 安装包 (`VoiceKitchen_*.dmg`)**：分别提供 Apple Silicon (`aarch64` + 内嵌 Metal 加速) 与 Intel (`x86_64`) 原生包，均已内嵌静态 `whisper-cli` 与离线模型。系统内录需安装 BlackHole 等虚拟回环声卡，并在「音频 MIDI 设置」启用多输出设备。
-            - **Web PWA 静态发布包 (`voice-kitchen-web-*.zip`)**：可直接部署到 Cloudflare Workers / 任意静态站点。
-            - **合规本地 MCP Server (`voice-kitchen-mcp-*.zip`)**：兼容官方 Claude Code、Cursor、Codex CLI、Gemini CLI、Hermes、OpenClaw（零 OAuth / 零反代）。
-            - **校验文件 (`SHA256SUMS.txt`)**：包含 Web、MCP 与各平台分发包校验摘要。
-
-            ### 核心特性
-            - Windows WASAPI Loopback / macOS 虚拟回环 + 麦克风双轨采集与发言人区分
-            - 17 种内置 STT（默认 **Azure 中国语音**，含每月 5 小时免费 F0 额度；桌面端内嵌开箱离线 Whisper）+ 字幕内联编辑 + 录后「重新转写」
-            - 12 种 AI 接入（支持 OpenAI / Claude 双格式自定义 API 与音频多模态直传）
-            - 内置 **通用会议模板** 与 **技术支持模板**，支持自定义与编辑模板
-            - 锁定导出格式：音频 **WAV** · 转写 **MD / DOCX** · 总结 **PDF**
+            正在构建跨平台安装包并汇总版本更新日志…
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
@@ -164,7 +150,7 @@ jobs:
           (cd mcp-bundle && zip -r "../voice-kitchen-mcp-${TAG}.zip" .)
           sha256sum "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" > SHA256SUMS.txt
 
-      - name: Upload Web, MCP & checksums to Release
+      - name: Upload Web, MCP & checksums and publish Release notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -174,3 +160,5 @@ jobs:
             TAG="v$(node -p "require('./package.json').version")"
           fi
           gh release upload "$TAG" "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" SHA256SUMS.txt --clobber
+          node scripts/extract-release-notes.mjs "$TAG" --with-assets > release-notes.md
+          gh release edit "$TAG" --notes-file release-notes.md
