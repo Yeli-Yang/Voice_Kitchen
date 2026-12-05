@@ -633,6 +633,18 @@ export async function extractSearchQueriesFromText(
     .slice(0, 3);
 }
 
+export function parseSummaryTitleTag(rawText: string): { title?: string; body: string } {
+  const match = rawText.match(
+    /^\s*(?:[*_`]{1,3}\s*)?\[\[\s*TITLE\s*[:：]\s*([^\r\n\]]+?)\s*\]\](?:\s*[*_`]{1,3})?(?:\r?\n)+/i,
+  );
+  if (!match) {
+    return { body: rawText };
+  }
+  const title = match[1].trim() || undefined;
+  const body = rawText.slice(match[0].length).replace(/^(?:\r?\n)+/, '');
+  return { title, body };
+}
+
 export async function summarizeSessionWithAi(params: {
   opts: AiRunOptions;
   template: SummaryTemplate;
@@ -644,6 +656,7 @@ export async function summarizeSessionWithAi(params: {
   webSearch?: { enabled: boolean; settings: WebSearchSettings };
 }): Promise<{
   markdown: string;
+  title?: string;
   mode: 'audio-multimodal' | 'transcript-text';
   webSearchUsed?: 'native' | 'external';
   citations?: WebSearchCitation[];
@@ -699,10 +712,16 @@ export async function summarizeSessionWithAi(params: {
     useAudio: boolean;
     enableNativeWebSearch: boolean;
     externalContextBlock?: string;
-  }): Promise<{ result: AiCompletionResult; mode: 'audio-multimodal' | 'transcript-text' }> => {
-    const sysPrompt = webSearchEnabled
+  }): Promise<{
+    result: AiCompletionResult;
+    title?: string;
+    mode: 'audio-multimodal' | 'transcript-text';
+  }> => {
+    const titleInstruction = `\n\n【标题输出约定】请在回复的最第一行先单独输出一行 [[TITLE: 简短录音标题]]（使用${tgt}，中文建议 6~18 个字，英文等 3~8 个词，不要加引号、书名号、日期或句末标点），空一行后再严格按模板要求输出完整总结正文。`;
+    const baseSysPrompt = webSearchEnabled
       ? `${params.template.systemPrompt}${WEB_SEARCH_SYSTEM_GROUNDING}`
       : params.template.systemPrompt;
+    const sysPrompt = `${baseSysPrompt}${titleInstruction}`;
 
     const baseContent = options.useAudio
       ? transcriptText
@@ -724,7 +743,12 @@ export async function summarizeSessionWithAi(params: {
         params.wavBytes,
         { enableNativeWebSearch: options.enableNativeWebSearch },
       );
-      return { result: res, mode: 'audio-multimodal' };
+      const parsed = parseSummaryTitleTag(res.text);
+      return {
+        result: { ...res, text: parsed.body },
+        title: parsed.title,
+        mode: 'audio-multimodal',
+      };
     }
 
     const res = await runAiTextCompletionRich(
@@ -733,15 +757,24 @@ export async function summarizeSessionWithAi(params: {
       prompt,
       { enableNativeWebSearch: options.enableNativeWebSearch },
     );
-    return { result: res, mode: 'transcript-text' };
+    const parsed = parseSummaryTitleTag(res.text);
+    return {
+      result: { ...res, text: parsed.body },
+      title: parsed.title,
+      mode: 'transcript-text',
+    };
   };
 
   if (!webSearchEnabled || !webSettings) {
-    const { result, mode } = await runCore({
+    const { result, title, mode } = await runCore({
       useAudio: canUseInlineAudio,
       enableNativeWebSearch: false,
     });
-    return { markdown: appendTruncationNoticeIfNeeded(result.text, result.truncated), mode };
+    return {
+      markdown: appendTruncationNoticeIfNeeded(result.text, result.truncated),
+      title,
+      mode,
+    };
   }
 
   const externalReady = isExternalSearchReady(webSettings);
@@ -749,6 +782,7 @@ export async function summarizeSessionWithAi(params: {
 
   const runExternalPath = async (): Promise<{
     markdown: string;
+    title?: string;
     mode: 'audio-multimodal' | 'transcript-text';
     webSearchUsed: 'external';
     citations: WebSearchCitation[];
@@ -789,7 +823,7 @@ export async function summarizeSessionWithAi(params: {
     }
 
     const contextBlock = formatWebSearchContextBlock(citations);
-    const { result, mode } = await runCore({
+    const { result, title, mode } = await runCore({
       useAudio: canUseInlineAudio,
       enableNativeWebSearch: false,
       externalContextBlock: contextBlock,
@@ -800,6 +834,7 @@ export async function summarizeSessionWithAi(params: {
     );
     return {
       markdown: finalMd,
+      title,
       mode,
       webSearchUsed: 'external',
       citations,
@@ -842,7 +877,7 @@ export async function summarizeSessionWithAi(params: {
   }
 
   try {
-    const { result, mode } = await runCore({
+    const { result, title, mode } = await runCore({
       useAudio: canUseInlineAudio && !isOpenAiAudioConflict,
       enableNativeWebSearch: true,
     });
@@ -852,6 +887,7 @@ export async function summarizeSessionWithAi(params: {
     );
     return {
       markdown: finalMd,
+      title,
       mode,
       webSearchUsed: 'native',
       citations: result.citations,

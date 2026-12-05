@@ -1,12 +1,11 @@
-import { runAiTextCompletion, summarizeSessionWithAi } from './ai/ai-client';
-import { getLanguageOption } from '../config/languages';
+import { summarizeSessionWithAi } from './ai/ai-client';
 import { getPlatformBridge } from './platform';
 import { evaluateCapabilities, useAppStore } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
 import type { SupportedLanguageCode } from '../types/domain';
 
 const GENERIC_SUMMARY_TITLE_RE =
-  /^(?:会议纪要|会议总结|总结|会议小结|技术支持会议小结|核心结论|会议基本信息|关键议题和共识|会议讨论详情|待办事项|遗留和搁置议题|其他|问题描述|排查过程|排查结论|下一步|Summary|Meeting Summary|Overview|Conclusion)$/i;
+  /^(?:会议纪要|会议总结|总结|会议小结|技术支持会议小结|核心结论|一句话讲明白|会议基本信息|关键议题和共识|会议讨论详情|待办事项|遗留和搁置议题|其他|问题描述|排查过程|排查结论|下一步|Summary|Meeting Summary|Overview|Conclusion)$/i;
 
 export function sanitizeAutoTitle(raw: string): string | null {
   const firstLine =
@@ -65,7 +64,7 @@ export function extractTitleFromSummary(summaryMarkdown: string): string | null 
     const line = lines[i];
     const isTechIssueHeading = /^问题描述\s*[:：]?$/.test(line);
     const isCoreConclusionHeading =
-      /^#{1,3}\s*(?:\d+[.、]\s*)?(?:核心结论|摘要|概述|Summary|Overview)\s*$/i.test(line);
+      /^#{1,3}\s*(?:\d+[.、]\s*)?(?:核心结论|一句话讲明白|摘要|概述|Summary|Overview)\s*$/i.test(line);
     if (!isTechIssueHeading && !isCoreConclusionHeading) continue;
 
     for (let j = i + 1; j < Math.min(lines.length, i + 6); j++) {
@@ -97,32 +96,6 @@ export function extractTitleFromSummary(summaryMarkdown: string): string | null 
   }
 
   return null;
-}
-
-async function generateAutoTitleFromSummary(params: {
-  providerId: ReturnType<typeof useAppStore.getState>['activeAiId'];
-  config: ReturnType<typeof useAppStore.getState>['aiConfigs'][keyof ReturnType<typeof useAppStore.getState>['aiConfigs']];
-  bridge: ReturnType<typeof getPlatformBridge>;
-  summaryMarkdown: string;
-  targetLanguage: SupportedLanguageCode;
-}): Promise<string | null> {
-  try {
-    const langName = getLanguageOption(params.targetLanguage).name;
-    const raw = await runAiTextCompletion(
-      {
-        providerId: params.providerId,
-        config: params.config,
-        bridge: params.bridge,
-      },
-      `你是精准的会议标题提炼助手。请根据给定的总结内容提炼一个简短清晰的录音标题（使用${langName}，中文建议 6~18 个字，英文等 3~8 个词），只输出标题正文，不要加引号、书名号、Markdown 标记、日期或句号。`,
-      `请为以下总结内容生成标题：\n\n${params.summaryMarkdown.slice(0, 900)}`,
-    );
-    const aiTitle = sanitizeAutoTitle(raw);
-    if (aiTitle) return aiTitle;
-  } catch {
-    // 标题生成失败不影响主总结流程，自动回落至正文抽取
-  }
-  return extractTitleFromSummary(params.summaryMarkdown);
 }
 
 export async function runSessionSummary(params: {
@@ -208,13 +181,9 @@ export async function runSessionSummary(params: {
       },
     });
 
-    const autoTitle = await generateAutoTitleFromSummary({
-      providerId: store.activeAiId,
-      config: store.aiConfigs[store.activeAiId],
-      bridge,
-      summaryMarkdown: result.markdown,
-      targetLanguage: params.targetLanguage,
-    });
+    const autoTitle =
+      (result.title ? sanitizeAutoTitle(result.title) : null) ??
+      extractTitleFromSummary(result.markdown);
 
     useAppStore
       .getState()

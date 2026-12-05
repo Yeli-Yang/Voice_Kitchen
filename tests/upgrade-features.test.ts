@@ -282,6 +282,7 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     expect(useAppStore.getState().templates.map((t) => t.id)).toEqual([
       'general-meeting',
       'tech-support',
+      'eli5-simple',
     ]);
 
     // Modify builtin template

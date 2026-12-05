@@ -217,9 +217,13 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(docxBytes.byteLength).toBeGreaterThan(500);
   });
 
-  it('includes the 2 builtin templates (通用会议模板 & 技术支持模板) with exact required sections', () => {
-    expect(BUILTIN_TEMPLATES.map((t) => t.id)).toEqual(['general-meeting', 'tech-support']);
-    const [meeting, support] = BUILTIN_TEMPLATES;
+  it('includes the 3 builtin templates (通用会议模板, 技术支持模板 & 小白秒懂模板 (ELI5)) with exact required sections', () => {
+    expect(BUILTIN_TEMPLATES.map((t) => t.id)).toEqual([
+      'general-meeting',
+      'tech-support',
+      'eli5-simple',
+    ]);
+    const [meeting, support, eli5] = BUILTIN_TEMPLATES;
 
     expect(meeting.name).toBe('通用会议模板');
     expect(meeting.userPromptTemplate).toContain('1. 核心结论');
@@ -242,6 +246,15 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(support.userPromptTemplate).toContain('避免使用“确认/确定”');
     expect(support.userPromptTemplate).toContain('官方文档');
     expect(support.userPromptTemplate).toContain('提醒删除或提醒收费');
+
+    expect(eli5.name).toBe('小白秒懂模板 (ELI5)');
+    expect(eli5.isBuiltin).toBe(true);
+    expect(eli5.userPromptTemplate).toContain('1. 一句话讲明白');
+    expect(eli5.userPromptTemplate).toContain('2. 用生活中的例子打个比方');
+    expect(eli5.userPromptTemplate).toContain('3. 分步骤捋清楚');
+    expect(eli5.userPromptTemplate).toContain('4. 听不懂的黑话翻译');
+    expect(eli5.userPromptTemplate).toContain('5. 接下来要干嘛');
+    expect(eli5.userPromptTemplate).toContain('{{content}}');
   });
 
   it('marks azure-china as free (F0 5h/mo), builds dynamic region URLs, and detects quiet mic audio', () => {

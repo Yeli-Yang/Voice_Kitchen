@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { compareSemver } from '../src/services/updater';
 import { buildAzureStreamingHost, buildAzureStsTokenUrl } from '../src/services/stt/azure';
 import { extractSpeakerIdFromJson } from '../src/services/stt/openai-compat';
+import { BUILTIN_TEMPLATES } from '../src/config/templates';
+import { parseSummaryTitleTag, summarizeSessionWithAi } from '../src/services/ai/ai-client';
 import {
   deriveSttModelsEndpoint,
   parseSttDiscoveredModels,
 } from '../src/services/stt/model-discovery';
 import { extractTitleFromSummary } from '../src/services/summary-controller';
+import type { PlatformBridge } from '../src/services/platform/platform-bridge';
 import { useAppStore } from '../src/store/app-store';
 import { formatHttpProviderError } from '../src/utils/http-error';
 import type { RecordingSession, SttProviderConfig } from '../src/types/domain';
@@ -197,6 +200,12 @@ describe('v1.2 Updater, Azure Streaming & Offline Voiceprint Clustering', () => 
       ),
     ).toBe('客户端跨平台自动更新上线计划');
 
+    expect(
+      extractTitleFromSummary(
+        '## 1. 一句话讲明白\n大家决定给录音软件加上手机蓝牙耳机自动重连，不用再重启录音了。',
+      ),
+    ).toBe('大家决定给录音软件加上手机蓝牙耳机自动重连');
+
     const prevSessions = useAppStore.getState().sessions;
     const prevActive = useAppStore.getState().activeSessionId;
 
@@ -281,5 +290,81 @@ describe('v1.2 Updater, Azure Streaming & Offline Voiceprint Clustering', () => 
     } finally {
       useAppStore.setState({ sessions: prevSessions, activeSessionId: prevActive });
     }
+  });
+
+  it('parses and strips [[TITLE: ...]] marker cleanly in single-pass summary generation', async () => {
+    expect(
+      parseSummaryTitleTag('[[TITLE: 蓝牙耳机重连方案]]\n\n## 1. 核心结论\n已上线。'),
+    ).toEqual({
+      title: '蓝牙耳机重连方案',
+      body: '## 1. 核心结论\n已上线。',
+    });
+
+    expect(
+      parseSummaryTitleTag('**[[TITLE：Azure 401 排查]]**\n\nHi XXX,\n感谢您的时间。'),
+    ).toEqual({
+      title: 'Azure 401 排查',
+      body: 'Hi XXX,\n感谢您的时间。',
+    });
+
+    expect(parseSummaryTitleTag('Hi XXX,\n正文无标题标记。')).toEqual({
+      body: 'Hi XXX,\n正文无标题标记。',
+    });
+
+    let proxyCallCount = 0;
+    const mockBridge = {
+      isDesktop: false,
+      proxyHttp: async () => {
+        proxyCallCount += 1;
+        return {
+          ok: true,
+          status: 200,
+          bodyText: JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: '[[TITLE: v1.2 蓝牙重连验收]]\n\n## 1. 一句话讲明白\n蓝牙耳机断线会自动接上。',
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+        };
+      },
+    } as unknown as PlatformBridge;
+
+    const summaryRes = await summarizeSessionWithAi({
+      opts: {
+        providerId: 'openai',
+        config: {
+          enabled: true,
+          apiKey: 'sk-test',
+          endpoint: 'https://api.openai.com/v1/chat/completions',
+          model: 'gpt-4o',
+          customFormat: 'openai',
+        },
+        bridge: mockBridge,
+      },
+      template: BUILTIN_TEMPLATES[2],
+      sourceLang: 'zh-CN',
+      targetLang: 'zh-CN',
+      segments: [
+        {
+          id: 's1',
+          speakerId: 'me',
+          speakerLabel: '我方',
+          speakerRole: 'me',
+          startMs: 0,
+          endMs: 2000,
+          text: '确认一下蓝牙热插拔功能。',
+        },
+      ],
+      preferMultimodalAudio: false,
+    });
+
+    expect(proxyCallCount).toBe(1);
+    expect(summaryRes.title).toBe('v1.2 蓝牙重连验收');
+    expect(summaryRes.markdown).toBe('## 1. 一句话讲明白\n蓝牙耳机断线会自动接上。');
+    expect(summaryRes.markdown).not.toContain('[[TITLE:');
   });
 });
