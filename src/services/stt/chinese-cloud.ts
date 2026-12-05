@@ -93,8 +93,11 @@ export async function transcribeWithChineseCloud(
   if (providerId === 'tencent') {
     const endpoint = config.endpoint.trim() || 'https://asr.tencentcloudapi.com';
     let host = 'asr.tencentcloudapi.com';
+    let canonicalUri = '/';
     try {
-      host = new URL(endpoint).host || host;
+      const parsedEndpoint = new URL(endpoint);
+      host = parsedEndpoint.host || host;
+      canonicalUri = parsedEndpoint.pathname || '/';
     } catch {
       // ignore invalid URL and keep default host
     }
@@ -110,6 +113,7 @@ export async function transcribeWithChineseCloud(
       secretId: config.appId.trim(),
       secretKey: config.apiSecret.trim(),
       host,
+      canonicalUri,
       payload,
       timestamp,
     });
@@ -372,8 +376,24 @@ async function transcribeWithIflytekWs(params: {
     };
 
     ws.onerror = () => {
-      clearTimeout(timer);
-      reject(new Error('科大讯飞 WebSocket 连接失败'));
+      cleanup();
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+      if (!settled) {
+        settled = true;
+        reject(new Error('科大讯飞 WebSocket 连接失败'));
+      }
+    };
+
+    ws.onclose = (ev) => {
+      cleanup();
+      if (!settled) {
+        settled = true;
+        reject(new Error(`科大讯飞 WebSocket 连接已关闭 (${ev.code || 1006})`));
+      }
     };
   });
 }
@@ -413,6 +433,7 @@ async function buildTencentTc3Auth(params: {
   secretId: string;
   secretKey: string;
   host: string;
+  canonicalUri?: string;
   payload: string;
   timestamp: number;
 }): Promise<string> {
@@ -421,7 +442,8 @@ async function buildTencentTc3Auth(params: {
   const hashedPayload = await sha256Hex(params.payload);
   const canonicalHeaders = `content-type:application/json; charset=utf-8\nhost:${params.host}\n`;
   const signedHeaders = 'content-type;host';
-  const canonicalRequest = `POST\n/\n\n${canonicalHeaders}\n${signedHeaders}\n${hashedPayload}`;
+  const canonicalUri = params.canonicalUri || '/';
+  const canonicalRequest = `POST\n${canonicalUri}\n\n${canonicalHeaders}\n${signedHeaders}\n${hashedPayload}`;
   const credentialScope = `${date}/${service}/tc3_request`;
   const stringToSign = `TC3-HMAC-SHA256\n${params.timestamp}\n${credentialScope}\n${await sha256Hex(canonicalRequest)}`;
 

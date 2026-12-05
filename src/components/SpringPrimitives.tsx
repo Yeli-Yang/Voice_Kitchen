@@ -66,6 +66,7 @@ interface DraggablePillShellProps {
 export function DraggablePillShell({ children, className = '' }: DraggablePillShellProps) {
   const x = useMotionValue(0);
   const y = useMotionValue(0);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const dragState = useRef<{
     startX: number;
@@ -77,6 +78,8 @@ export function DraggablePillShell({ children, className = '' }: DraggablePillSh
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button, input, label, select')) return;
+    x.stop();
+    y.stop();
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragging(true);
     dragState.current = {
@@ -91,10 +94,13 @@ export function DraggablePillShell({ children, className = '' }: DraggablePillSh
   const getViewportBounds = () => {
     const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const h = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const rect = containerRef.current?.getBoundingClientRect();
+    const pillW = rect && rect.width > 40 ? rect.width : 300;
+    const pillH = rect && rect.height > 24 ? rect.height : 64;
     return {
-      minX: -Math.max(120, w - 340),
-      maxX: 24,
-      minY: -Math.max(120, h - 180),
+      minX: -Math.max(120, w - pillW - 32),
+      maxX: 16,
+      minY: -Math.max(120, h - pillH - 96),
       maxY: 72,
     };
   };
@@ -135,16 +141,22 @@ export function DraggablePillShell({ children, className = '' }: DraggablePillSh
       vy = (last.y - first.y) / dt;
     }
     const b = getViewportBounds();
-    const targetX = Math.max(b.minX, Math.min(b.maxX, x.get() + projectMomentum(vx, 0.99) * 0.25));
-    const targetY = Math.max(b.minY, Math.min(b.maxY, y.get() + projectMomentum(vy, 0.99) * 0.25));
-    animate(x, targetX, { ...APPLE_SPRING_MOMENTUM, velocity: vx });
-    animate(y, targetY, { ...APPLE_SPRING_MOMENTUM, velocity: vy });
+    const projX = x.get() + projectMomentum(vx, 0.998) * 0.12;
+    const projY = y.get() + projectMomentum(vy, 0.998) * 0.12;
+    // 吸附至最近屏幕四角，并保留速度连续性
+    const midX = (b.minX + b.maxX) / 2;
+    const midY = (b.minY + b.maxY) / 2;
+    const snapX = projX < midX ? b.minX : b.maxX;
+    const snapY = projY < midY ? b.minY : b.maxY;
+    animate(x, snapX, { ...APPLE_SPRING_MOMENTUM, velocity: vx });
+    animate(y, snapY, { ...APPLE_SPRING_MOMENTUM, velocity: vy });
     dragState.current = null;
     setDragging(false);
   };
 
   return (
     <motion.div
+      ref={containerRef}
       style={{ x, y, cursor: dragging ? 'grabbing' : 'grab', touchAction: 'none' }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}

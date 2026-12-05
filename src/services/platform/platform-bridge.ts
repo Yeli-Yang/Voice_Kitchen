@@ -52,6 +52,7 @@ export interface PlatformBridge {
   setMinimizeToTray: (enabled: boolean) => Promise<void>;
   updateGlobalShortcut: (shortcut: string) => Promise<void>;
   setOverlayVisible: (visible: boolean, expanded?: boolean) => Promise<void>;
+  prewarmAudioPermission?: () => Promise<'granted' | 'denied' | 'unsupported'>;
   openExternalUrl: (url: string) => Promise<void>;
   getMcpInstallPaths: () => Promise<{ dataDir: string; defaultMcpEntry: string }>;
   recoverOrphanRecordings?: () => Promise<Array<{ sessionId: string; wavSizeBytes: number; durationMs: number }>>;
@@ -112,7 +113,7 @@ async function openDb(): Promise<IDBDatabase> {
     };
     req.onblocked = () => {
       cachedDbPromise = null;
-      reject(new Error('浏览器本地数据库正被其他「语音厨房」标签页占用，请关闭多余标签页后刷新重试'));
+      reject(new Error('浏览器本地数据库正被其他「Voice Kitchen」标签页占用，请关闭多余标签页后刷新重试'));
     };
     req.onsuccess = () => {
       const db = req.result;
@@ -226,13 +227,24 @@ export async function loadAndClearWavChunksFromBrowserDb(sessionId: string): Pro
 export async function listOrphanWavChunkSessionIds(): Promise<string[]> {
   if (typeof indexedDB === 'undefined') return [];
   const db = await openDb();
+  const savedChunkBackedIds = new Set<string>();
+  try {
+    const sessions = await loadAllSessionsFromBrowserDb();
+    for (const s of sessions) {
+      if ((s.wavSizeBytes ?? 0) > 0) {
+        savedChunkBackedIds.add(s.id);
+      }
+    }
+  } catch {
+    // ignore
+  }
   return await new Promise<string[]>((resolve, reject) => {
     const tx = db.transaction(STORE_WAV_CHUNKS, 'readonly');
     const req = tx.objectStore(STORE_WAV_CHUNKS).getAllKeys();
     req.onsuccess = () => {
       const ids = new Set<string>();
       for (const k of (req.result as unknown[]) ?? []) {
-        if (Array.isArray(k) && typeof k[0] === 'string' && k[0]) {
+        if (Array.isArray(k) && typeof k[0] === 'string' && k[0] && !savedChunkBackedIds.has(k[0])) {
           ids.add(k[0]);
         }
       }
@@ -293,8 +305,22 @@ export async function loadWavBlobFromBrowserDb(sessionId: string): Promise<Blob 
   });
 }
 
+/**
+ * 统一读取 Web 录音 WAV Blob：兼容旧版整包 STORE_WAV_BLOBS，并支持零复制按分块 Blob 直接组合（避免 IndexedDB 双倍占用）。
+ */
+export async function loadSessionWavBlobFromBrowserDb(sessionId: string): Promise<Blob | null> {
+  const legacyBlob = await loadWavBlobFromBrowserDb(sessionId);
+  if (legacyBlob) return legacyBlob;
+  const chunks = await loadWavChunksFromBrowserDb(sessionId);
+  if (chunks.length === 0) return null;
+  const totalPcmBytes = chunks.reduce((sum, b) => sum + b.size, 0);
+  if (totalPcmBytes <= 0) return null;
+  const header = buildStereoWavHeader(totalPcmBytes, 48000);
+  return new Blob([header.buffer as ArrayBuffer, ...chunks], { type: 'audio/wav' });
+}
+
 export async function loadWavFromBrowserDb(sessionId: string): Promise<Uint8Array | null> {
-  const blob = await loadWavBlobFromBrowserDb(sessionId);
+  const blob = await loadSessionWavBlobFromBrowserDb(sessionId);
   if (!blob) return null;
   return new Uint8Array(await blob.arrayBuffer());
 }
@@ -303,8 +329,10 @@ export async function deleteWavFromBrowserDb(sessionId: string): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_WAV_BLOBS, 'readwrite');
+    const tx = db.transaction([STORE_WAV_BLOBS, STORE_WAV_CHUNKS], 'readwrite');
     tx.objectStore(STORE_WAV_BLOBS).delete(sessionId);
+    const range = IDBKeyRange.bound([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER]);
+    tx.objectStore(STORE_WAV_CHUNKS).delete(range);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });

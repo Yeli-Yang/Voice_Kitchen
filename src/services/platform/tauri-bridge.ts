@@ -5,7 +5,7 @@ import { writeFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import { disable as disableAutostart, enable as enableAutostart } from '@tauri-apps/plugin-autostart';
 import type { RecordingSession } from '../../types/domain';
 import { base64ToUint8Array, uint8ArrayToBase64 } from '../audio/wav-encoder';
-import { sanitizeFilename } from '../export/text-export';
+import { sanitizeFilename } from '../../utils/time';
 import type { PlatformAudioChunkEvent, PlatformBridge, PlatformHttpResponse } from './platform-bridge';
 
 interface NativeChunkPayload {

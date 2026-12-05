@@ -159,7 +159,7 @@ Desktop Controls:
 - Supports autostart, minimize to tray, and always-on-top floating pill with live STT and translation toggles.
 
 ## Short User Prompts
-- Desktop install: 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我本地安装语音厨房客户端。
-- Web deploy: 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，把语音厨房 Web 版部署到 [Cloudflare Workers / Vercel / Netlify / 我的静态服务器]。
-- MCP setup: 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我配置语音厨房的本地 MCP 服务和配套 Skills。
-- Usage guide: 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，告诉我语音厨房怎么用。
+- Desktop install: 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我本地安装Voice Kitchen客户端。
+- Web deploy: 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，把Voice Kitchen Web 版部署到 [Cloudflare Workers / Vercel / Netlify / 我的静态服务器]。
+- MCP setup: 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我配置Voice Kitchen的本地 MCP 服务和配套 Skills。
+- Usage guide: 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，告诉我Voice Kitchen怎么用。

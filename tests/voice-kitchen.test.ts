@@ -11,7 +11,7 @@ import { parseSseChatContent } from '../src/services/ai/ai-client';
 import { encodeMono16kWav, encodeStereoWav, inferSpeakerRole } from '../src/services/audio/wav-encoder';
 import { buildDocxTranscript, buildMarkdownTranscript } from '../src/services/export/text-export';
 import { buildAzureSttUrl } from '../src/services/stt/azure';
-import { evaluateCapabilities } from '../src/store/app-store';
+import { evaluateCapabilities, useAppStore } from '../src/store/app-store';
 import type { RecordingSession } from '../src/types/domain';
 
 describe('Voice Kitchen Domain & Registry Guarantees', () => {
@@ -104,8 +104,8 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(recOnly.sttReady).toBe(false);
     expect(recOnly.aiReady).toBe(false);
 
-    // 2. 仅 AI（多模态）无 STT
-    const aiMultimodalOnly = evaluateCapabilities({
+    // 2. 仅 AI（未填模型名 -> 未就绪；填入具体模型 -> 多模态就绪）
+    const aiNoModel = evaluateCapabilities({
       sttEnabled: false,
       activeSttId: 'azure-china',
       sttConfig: emptyCfg,
@@ -114,9 +114,28 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
       aiConfig: { ...emptyAiCfg, apiKey: 'test-key' },
       isDesktop: false,
     });
+    expect(aiNoModel.aiReady).toBe(false);
+    expect(aiNoModel.aiMultimodal).toBe(false);
+
+    const aiMultimodalOnly = evaluateCapabilities({
+      sttEnabled: false,
+      activeSttId: 'azure-china',
+      sttConfig: emptyCfg,
+      aiEnabled: true,
+      activeAiId: 'gemini',
+      aiConfig: { ...emptyAiCfg, apiKey: 'test-key', model: 'gemini-2.5-flash' },
+      isDesktop: false,
+    });
     expect(aiMultimodalOnly.sttReady).toBe(false);
     expect(aiMultimodalOnly.aiReady).toBe(true);
     expect(aiMultimodalOnly.aiMultimodal).toBe(true);
+
+    // 2b. 默认目标语言均初始化为中文，且初始模型名均置空
+    const initialState = useAppStore.getState();
+    expect(initialState.settings.targetLanguage).toBe('zh-CN');
+    expect(initialState.settings.summaryTargetLanguage).toBe('zh-CN');
+    expect(initialState.aiConfigs.openai.model).toBe('');
+    expect(initialState.aiConfigs.gemini.model).toBe('');
 
     // 3. 仅 STT 无 AI
     const sttOnly = evaluateCapabilities({

@@ -3,16 +3,18 @@ use base64::Engine;
 use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+const MAX_REQUEST_BYTES: usize = 25 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 20 * 1024 * 1024;
 
 fn get_shared_client() -> &'static reqwest::Client {
     SHARED_HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(180))
             .build()
@@ -26,6 +28,51 @@ fn is_loopback_host(host: &str) -> bool {
     bare == "localhost" || bare == "127.0.0.1" || bare == "::1"
 }
 
+fn is_blocked_v4(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    let is_cgnat = o[0] == 100 && (o[1] & 0b1100_0000) == 64;
+    let is_benchmark = o[0] == 198 && (o[1] == 18 || o[1] == 19);
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || v4.is_documentation()
+        || is_cgnat
+        || is_benchmark
+}
+
+pub(crate) fn is_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_blocked_v4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_blocked_v4(mapped);
+            }
+            let seg0 = v6.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || is_ula || is_link_local
+        }
+    }
+}
+
+fn is_blocked_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "host"
+            | "cookie"
+            | "connection"
+            | "transfer-encoding"
+            | "proxy-authorization"
+            | "content-length"
+            | "forwarded"
+            | "x-forwarded-for"
+            | "x-real-ip"
+    )
+}
+
 fn is_blocked_metadata_or_link_local(bare: &str) -> bool {
     if bare.starts_with("169.254.")
         || bare.starts_with("fe80:")
@@ -36,18 +83,8 @@ fn is_blocked_metadata_or_link_local(bare: &str) -> bool {
         return true;
     }
     if let Ok(ip) = bare.parse::<IpAddr>() {
-        match ip {
-            IpAddr::V4(v4) => return v4.is_link_local() || v4.is_unspecified(),
-            IpAddr::V6(v6) => {
-                if let Some(mapped) = v6.to_ipv4_mapped() {
-                    if mapped.is_link_local() || mapped.is_unspecified() {
-                        return true;
-                    }
-                }
-                if (v6.segments()[0] & 0xffc0) == 0xfe80 {
-                    return true;
-                }
-            }
+        if !ip.is_loopback() && is_blocked_ip(ip) {
+            return true;
         }
     }
     false
@@ -58,9 +95,23 @@ fn validate_upstream_url(raw: &str) -> Result<reqwest::Url, String> {
     let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
     let bare = host.trim_start_matches('[').trim_end_matches(']');
 
-    // 拦截云元数据与链路本地地址（含 IPv4-mapped IPv6 十六进制写法），避免 SSRF 探针
+    // 拦截云元数据、内网与链路本地地址（含 IPv4-mapped IPv6 十六进制写法），避免 SSRF 探针
     if is_blocked_metadata_or_link_local(bare) {
-        return Err("安全策略已拦截云元数据与链路本地地址请求".into());
+        return Err("安全策略已拦截内网、云元数据与链路本地地址请求".into());
+    }
+
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        if ip.is_loopback() {
+            let port = url.port_or_known_default().unwrap_or(0);
+            if port < 1024 {
+                return Err("本机回环代理仅允许非特权服务端口 (>= 1024)".into());
+            }
+        }
+    } else if bare == "localhost" {
+        let port = url.port_or_known_default().unwrap_or(0);
+        if port < 1024 {
+            return Err("本机回环代理仅允许非特权服务端口 (>= 1024)".into());
+        }
     }
 
     match url.scheme() {
@@ -108,6 +159,20 @@ pub struct ProxyHttpResponse {
 #[tauri::command]
 pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpResponse, String> {
     let parsed_url = validate_upstream_url(&request.url)?;
+    let host = parsed_url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if !is_loopback_host(&host) {
+        let port = parsed_url.port_or_known_default().unwrap_or(443);
+        let addrs = tokio::net::lookup_host((bare, port))
+            .await
+            .map_err(|e| format!("目标域名 DNS 解析失败: {e}"))?;
+        for addr in addrs {
+            if is_blocked_ip(addr.ip()) {
+                return Err("安全策略已拦截解析至内网或保留地址的请求 (SSRF)".into());
+            }
+        }
+    }
+
     let client = get_shared_client();
     let method = request
         .method
@@ -116,13 +181,18 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
 
     let mut builder = client.request(method, parsed_url);
     for (k, v) in request.headers {
-        builder = builder.header(&k, &v);
+        if !is_blocked_header(&k) {
+            builder = builder.header(&k, &v);
+        }
     }
 
     if let Some(mp) = request.multipart {
         let bytes = STANDARD
             .decode(mp.file_base64)
             .map_err(|e| format!("解码文件失败: {e}"))?;
+        if bytes.len() > MAX_REQUEST_BYTES {
+            return Err("代理请求文件体积超过 25MB 安全上限".into());
+        }
         let part = Part::bytes(bytes)
             .file_name(mp.filename)
             .mime_str(&mp.mime_type)
@@ -136,8 +206,14 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
         let bytes = STANDARD
             .decode(b64)
             .map_err(|e| format!("解码 body 失败: {e}"))?;
+        if bytes.len() > MAX_REQUEST_BYTES {
+            return Err("代理请求体超过 25MB 安全上限".into());
+        }
         builder = builder.body(bytes);
     } else if let Some(text) = request.body_text {
+        if text.len() > MAX_REQUEST_BYTES {
+            return Err("代理请求体超过 25MB 安全上限".into());
+        }
         builder = builder.body(text);
     }
 
@@ -182,7 +258,14 @@ mod tests {
         assert!(validate_upstream_url("https://[::ffff:a9fe:a9fe]/latest/meta-data").is_err());
         assert!(validate_upstream_url("https://169.254.169.254/latest/meta-data").is_err());
         assert!(validate_upstream_url("http://192.168.1.50:8888/search").is_err());
+        assert!(validate_upstream_url("http://127.0.0.1:22/ssh").is_err());
         assert!(validate_upstream_url("http://127.0.0.1:8888/search").is_ok());
         assert!(validate_upstream_url("https://api.openai.com/v1/models").is_ok());
+        assert!(is_blocked_ip("10.0.0.1".parse().unwrap()));
+        assert!(is_blocked_ip("100.64.0.5".parse().unwrap()));
+        assert!(is_blocked_ip("192.168.1.1".parse().unwrap()));
+        assert!(is_blocked_ip("fc00::1".parse().unwrap()));
+        assert!(is_blocked_ip("::ffff:10.0.0.1".parse().unwrap()));
+        assert!(!is_blocked_ip("8.8.8.8".parse().unwrap()));
     }
 }

@@ -254,6 +254,183 @@ function parseWavChannels(wavBytes: Uint8Array): ParsedWavChannels | null {
   return { sampleRate, bitsPerSample, channels, tracks };
 }
 
+interface WavDataHeader {
+  audioFormat: number;
+  channels: number;
+  sampleRate: number;
+  bitsPerSample: number;
+  dataOffset: number;
+  dataSize: number;
+}
+
+function parseWavDataHeader(headerBytes: Uint8Array): WavDataHeader | null {
+  if (headerBytes.byteLength < 44) return null;
+  const view = new DataView(headerBytes.buffer, headerBytes.byteOffset, headerBytes.byteLength);
+  const riff = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
+  if (riff !== 'RIFF') return null;
+
+  let offset = 12;
+  let audioFormat = 1;
+  let channels = 2;
+  let sampleRate = 48000;
+  let bitsPerSample = 16;
+
+  while (offset + 8 <= view.byteLength) {
+    const id = String.fromCharCode(
+      view.getUint8(offset),
+      view.getUint8(offset + 1),
+      view.getUint8(offset + 2),
+      view.getUint8(offset + 3),
+    );
+    const size = view.getUint32(offset + 4, true);
+    if (id === 'fmt ' && offset + 24 <= view.byteLength) {
+      audioFormat = view.getUint16(offset + 8, true);
+      channels = Math.max(1, view.getUint16(offset + 10, true));
+      sampleRate = view.getUint32(offset + 12, true);
+      bitsPerSample = view.getUint16(offset + 22, true);
+    } else if (id === 'data') {
+      if (audioFormat !== 1 && audioFormat !== 3) return null;
+      return {
+        audioFormat,
+        channels,
+        sampleRate,
+        bitsPerSample,
+        dataOffset: offset + 8,
+        dataSize: size,
+      };
+    }
+    offset += 8 + size + (size % 2);
+  }
+  return null;
+}
+
+function readWavSample(view: DataView, pos: number, audioFormat: number, bitsPerSample: number): number {
+  if (audioFormat === 3 && bitsPerSample === 32) {
+    return view.getFloat32(pos, true);
+  }
+  if (bitsPerSample === 16) {
+    return view.getInt16(pos, true) / 32768;
+  }
+  if (bitsPerSample === 32) {
+    return view.getInt32(pos, true) / 2147483648;
+  }
+  if (bitsPerSample === 8) {
+    return (view.getUint8(pos) - 128) / 128;
+  }
+  return 0;
+}
+
+function concatFloatChunks(chunks: Float32Array[]): Float32Array {
+  if (chunks.length === 0) return new Float32Array(0);
+  if (chunks.length === 1) return chunks[0];
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const out = new Float32Array(total);
+  let pos = 0;
+  for (const c of chunks) {
+    out.set(c, pos);
+    pos += c.length;
+  }
+  return out;
+}
+
+/**
+ * 分片流式读取 Web WAV Blob 并按声道降至 16kHz Float32（避免一次性 arrayBuffer() 对 1.38GB 长录音 OOM）。
+ */
+export async function decodeWavBlobTo16kStereo(wavBlob: Blob): Promise<{
+  micSamples: Float32Array;
+  sysSamples: Float32Array;
+  hasStereo: boolean;
+} | null> {
+  const headBuf = await wavBlob.slice(0, Math.min(wavBlob.size, 4096)).arrayBuffer();
+  const hdr = parseWavDataHeader(new Uint8Array(headBuf));
+  if (!hdr) {
+    const full = new Uint8Array(await wavBlob.arrayBuffer());
+    return decodeWavTo16kStereo(full);
+  }
+
+  const bytesPerSample = Math.max(1, Math.floor(hdr.bitsPerSample / 8));
+  const blockAlign = hdr.channels * bytesPerSample;
+  if (blockAlign <= 0) return null;
+
+  const endByte = Math.min(wavBlob.size, hdr.dataOffset + hdr.dataSize);
+  const rawSliceLimit = 4 * 1024 * 1024;
+  const alignedStep = Math.max(blockAlign, rawSliceLimit - (rawSliceLimit % blockAlign));
+
+  const micChunks: Float32Array[] = [];
+  const sysChunks: Float32Array[] = [];
+
+  for (let offset = hdr.dataOffset; offset < endByte; offset += alignedStep) {
+    const sliceEnd = Math.min(endByte, offset + alignedStep);
+    const buf = await wavBlob.slice(offset, sliceEnd).arrayBuffer();
+    const view = new DataView(buf);
+    const frames = Math.floor(buf.byteLength / blockAlign);
+    if (frames <= 0) continue;
+
+    const micRaw = new Float32Array(frames);
+    const sysRaw = hdr.channels >= 2 ? new Float32Array(frames) : new Float32Array(0);
+    for (let i = 0; i < frames; i++) {
+      const base = i * blockAlign;
+      micRaw[i] = readWavSample(view, base, hdr.audioFormat, hdr.bitsPerSample);
+      if (hdr.channels >= 2) {
+        sysRaw[i] = readWavSample(view, base + bytesPerSample, hdr.audioFormat, hdr.bitsPerSample);
+      }
+    }
+    micChunks.push(resampleLinear(micRaw, hdr.sampleRate, 16000));
+    if (hdr.channels >= 2) {
+      sysChunks.push(resampleLinear(sysRaw, hdr.sampleRate, 16000));
+    }
+  }
+
+  return {
+    micSamples: concatFloatChunks(micChunks),
+    sysSamples: concatFloatChunks(sysChunks),
+    hasStereo: hdr.channels >= 2,
+  };
+}
+
+/**
+ * 分片流式读取 Web WAV Blob 并混音降采样为 16kHz 16-bit 单声道 WAV 字节流。
+ */
+export async function downsampleWavBlobTo16kMono(wavBlob: Blob): Promise<Uint8Array> {
+  const headBuf = await wavBlob.slice(0, Math.min(wavBlob.size, 4096)).arrayBuffer();
+  const hdr = parseWavDataHeader(new Uint8Array(headBuf));
+  if (!hdr) {
+    return downsampleWavTo16kMono(new Uint8Array(await wavBlob.arrayBuffer()));
+  }
+  if (hdr.channels === 1 && hdr.sampleRate === 16000 && hdr.bitsPerSample === 16) {
+    return new Uint8Array(await wavBlob.arrayBuffer());
+  }
+
+  const bytesPerSample = Math.max(1, Math.floor(hdr.bitsPerSample / 8));
+  const blockAlign = hdr.channels * bytesPerSample;
+  const endByte = Math.min(wavBlob.size, hdr.dataOffset + hdr.dataSize);
+  const rawSliceLimit = 4 * 1024 * 1024;
+  const alignedStep = Math.max(blockAlign, rawSliceLimit - (rawSliceLimit % blockAlign));
+  const monoChunks: Float32Array[] = [];
+
+  for (let offset = hdr.dataOffset; offset < endByte; offset += alignedStep) {
+    const sliceEnd = Math.min(endByte, offset + alignedStep);
+    const buf = await wavBlob.slice(offset, sliceEnd).arrayBuffer();
+    const view = new DataView(buf);
+    const frames = Math.floor(buf.byteLength / blockAlign);
+    if (frames <= 0) continue;
+
+    const monoRaw = new Float32Array(frames);
+    for (let i = 0; i < frames; i++) {
+      let sum = 0;
+      const base = i * blockAlign;
+      for (let ch = 0; ch < hdr.channels; ch++) {
+        sum += readWavSample(view, base + ch * bytesPerSample, hdr.audioFormat, hdr.bitsPerSample);
+      }
+      monoRaw[i] = sum / hdr.channels;
+    }
+    monoChunks.push(resampleLinear(monoRaw, hdr.sampleRate, 16000));
+  }
+
+  return encodeMono16kWav(concatFloatChunks(monoChunks), 16000);
+}
+
 /**
  * 将任意 WAV 解码为独立的 16kHz 左/右声道采样（不混音），供双轨重新转写保留说话人区分。
  */

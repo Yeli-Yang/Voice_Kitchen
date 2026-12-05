@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   FileAudio,
   FileText,
@@ -16,9 +16,8 @@ import { exportSummaryToPdf } from '../services/export/pdf-export';
 import {
   buildDocxTranscript,
   buildMarkdownTranscript,
-  formatTimestamp,
-  sanitizeFilename,
 } from '../services/export/text-export';
+import { formatTimestamp, sanitizeFilename } from '../utils/time';
 import { getPlatformBridge } from '../services/platform';
 import { retranscribeSession } from '../services/recording-controller';
 import { evaluateCapabilities, useAppStore } from '../store/app-store';
@@ -44,12 +43,34 @@ export function HistoryView() {
 
   const bridge = getPlatformBridge();
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  audioUrlRef.current = audioUrl;
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const [retranscribingId, setRetranscribingId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{
+    session: RecordingSession;
+    timer: ReturnType<typeof setTimeout>;
+  } | null>(null);
+  const pendingDeleteRef = useRef(pendingDelete);
+  pendingDeleteRef.current = pendingDelete;
+
+  useEffect(() => {
+    return () => {
+      if (audioUrlRef.current && audioUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(audioUrlRef.current);
+      }
+      if (pendingDeleteRef.current) {
+        clearTimeout(pendingDeleteRef.current.timer);
+        const sid = pendingDeleteRef.current.session.id;
+        void bridge.deleteSessionData(sid).catch(() => {});
+        deleteSession(sid);
+      }
+    };
+  }, [bridge, deleteSession]);
 
   const caps = evaluateCapabilities({
     sttEnabled,
@@ -62,6 +83,7 @@ export function HistoryView() {
   });
 
   const filteredSessions = sessions.filter((s) => {
+    if (pendingDelete?.session.id === s.id) return false;
     const q = searchQuery.trim().toLowerCase();
     if (!q) return true;
     if (s.title.toLowerCase().includes(q)) return true;
@@ -143,30 +165,46 @@ export function HistoryView() {
     }
   };
 
-  const handleDeleteSession = async (session: RecordingSession) => {
-    if (session.id === recordingSessionId && recordingStatus !== 'idle') {
-      setNotice('当前录音正在进行中，无法删除；请先结束录音');
-      return;
-    }
-    const ok = window.confirm(
-      `确定永久删除「${session.title}」（时长 ${formatTimestamp(session.durationMs)}）及其本地音频、逐字稿和总结吗？此操作不可撤销。`,
-    );
-    if (!ok) return;
-
+  const commitPendingDelete = async (item: { session: RecordingSession; timer: ReturnType<typeof setTimeout> }) => {
+    clearTimeout(item.timer);
+    setPendingDelete((cur) => (cur?.session.id === item.session.id ? null : cur));
     try {
-      await bridge.deleteSessionData(session.id);
-      if (playingId === session.id) {
+      await bridge.deleteSessionData(item.session.id);
+      if (playingId === item.session.id) {
         if (audioUrl && audioUrl.startsWith('blob:')) {
           URL.revokeObjectURL(audioUrl);
         }
         setAudioUrl(null);
         setPlayingId(null);
       }
-      deleteSession(session.id);
-      setNotice(`已删除录音「${session.title}」`);
+      deleteSession(item.session.id);
     } catch (err) {
       setNotice(`删除失败：${err instanceof Error ? err.message : String(err)}`);
     }
+  };
+
+  const handleDeleteSession = async (session: RecordingSession) => {
+    if (session.id === recordingSessionId && recordingStatus !== 'idle') {
+      setNotice('当前录音正在进行中，无法删除；请先结束录音');
+      return;
+    }
+    if (pendingDelete) {
+      await commitPendingDelete(pendingDelete);
+    }
+    const timer = setTimeout(() => {
+      if (pendingDeleteRef.current?.session.id === session.id) {
+        void commitPendingDelete(pendingDeleteRef.current);
+      }
+    }, 5000);
+    setPendingDelete({ session, timer });
+  };
+
+  const handleUndoDelete = () => {
+    if (!pendingDelete) return;
+    clearTimeout(pendingDelete.timer);
+    const title = pendingDelete.session.title;
+    setPendingDelete(null);
+    setNotice(`已恢复录音「${title}」`);
   };
 
   return (
@@ -194,6 +232,38 @@ export function HistoryView() {
         </label>
       </div>
 
+      {pendingDelete && (
+        <div
+          className="px-4 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between border"
+          style={{
+            background: 'var(--vk-orange-soft)',
+            color: 'var(--vk-orange)',
+            borderColor: 'var(--vk-orange)',
+          }}
+        >
+          <span>
+            即将永久删除「{pendingDelete.session.title}」（5 秒后清除本地音频与记录）
+          </span>
+          <div className="flex items-center gap-3 shrink-0 ml-3">
+            <button
+              type="button"
+              onClick={handleUndoDelete}
+              className="px-2.5 py-1 rounded-lg font-semibold text-white"
+              style={{ background: 'var(--vk-orange)' }}
+            >
+              撤销删除
+            </button>
+            <button
+              type="button"
+              onClick={() => void commitPendingDelete(pendingDelete)}
+              className="underline"
+            >
+              立即删除
+            </button>
+          </div>
+        </div>
+      )}
+
       {notice && (
         <div
           className="px-4 py-2 rounded-xl text-xs font-medium flex items-center justify-between"
@@ -217,10 +287,25 @@ export function HistoryView() {
 
       <div className="flex-1 overflow-y-auto space-y-3 pr-1">
         {filteredSessions.length === 0 ? (
-          <div className="vk-card p-12 text-center text-sm" style={{ color: 'var(--vk-text-tertiary)' }}>
-            {sessions.length === 0
-              ? '暂无录音记录。开始一段录音后，所有双轨音频、逐字稿与总结都会保存在此处。'
-              : '没有匹配搜索条件的录音记录。'}
+          <div
+            className="vk-card p-12 text-center text-sm flex flex-col items-center gap-3"
+            style={{ color: 'var(--vk-text-tertiary)' }}
+          >
+            <span>
+              {sessions.length === 0
+                ? '暂无录音记录。开始一段录音后，所有双轨音频、逐字稿与总结都会保存在此处。'
+                : '没有匹配搜索条件的录音记录。'}
+            </span>
+            {sessions.length === 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('studio')}
+                className="vk-pressable px-4 py-1.5 rounded-xl text-xs font-semibold text-white"
+                style={{ background: 'var(--vk-accent)' }}
+              >
+                前往录音室开始录制
+              </button>
+            )}
           </div>
         ) : (
           filteredSessions.map((session) => {

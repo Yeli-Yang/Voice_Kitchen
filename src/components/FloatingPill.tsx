@@ -1,22 +1,26 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
+  ArrowDown,
   ChevronDown,
   ChevronUp,
   Languages,
   Captions,
+  Mic,
   Square,
   Pause,
   Play,
+  X,
 } from 'lucide-react';
 import { useAppStore } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
-import { formatTimestamp } from '../services/export/text-export';
+import { formatTimestamp } from '../utils/time';
 import {
   MAX_RECORDING_DURATION_MS,
   RECORDING_LIMIT_WARNING_MS,
   pauseRecordingSession,
   resumeRecordingSession,
+  startRecordingSession,
   stopRecordingSession,
 } from '../services/recording-controller';
 import { getPlatformBridge } from '../services/platform';
@@ -60,7 +64,7 @@ export function FloatingPill({
   const updateSettings = useAppStore((s) => s.updateSettings);
   const localRecentKey = useAppStore((s) => {
     const active = s.sessions.find((item) => item.id === s.activeSessionId);
-    return (active?.segments.slice(-5) ?? [])
+    return (active?.segments.slice(-25) ?? [])
       .map((seg) => `${seg.id}:${seg.text}:${seg.translation ?? ''}`)
       .join('|');
   });
@@ -68,8 +72,13 @@ export function FloatingPill({
     useAppStore
       .getState()
       .sessions.find((s) => s.id === useAppStore.getState().activeSessionId)
-      ?.segments.slice(-5) ?? [];
+      ?.segments.slice(-25) ?? [];
   void localRecentKey;
+
+  const pillListRef = useRef<HTMLDivElement | null>(null);
+  const pillStickBottomRef = useRef(true);
+  const pillAutoReturnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [pillShowScrollBottom, setPillShowScrollBottom] = useState(false);
 
   const localStatus = useRuntimeStore((s) => s.recordingStatus);
   const localDurationMs = useRuntimeStore((s) => Math.floor(s.recordingDurationMs / 500) * 500);
@@ -78,16 +87,25 @@ export function FloatingPill({
 
   useEffect(() => {
     if (!isRemoteOverlay) return;
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
     void import('@tauri-apps/api/event').then(async ({ listen }) => {
-      unlisten = await listen<OverlaySyncedState>('vk-overlay-state', (ev) => {
+      const fn = await listen<OverlaySyncedState>('vk-overlay-state', (ev) => {
         setSyncedState(ev.payload);
         if (ev.payload.theme) {
           document.documentElement.setAttribute('data-theme', ev.payload.theme);
         }
       });
+      if (cancelled) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
     });
-    return () => unlisten?.();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
   }, [isRemoteOverlay]);
 
   const recordingStatus = isRemoteOverlay
@@ -111,12 +129,64 @@ export function FloatingPill({
   const recentSegments = isRemoteOverlay
     ? (syncedState?.recentSegments ?? [])
     : localRecentSegments;
+  const recentSegmentsScrollKey = recentSegments
+    .map((s) => `${s.id}:${s.text}:${s.translation ?? ''}`)
+    .join('|');
   const nearLimit =
     recordingStatus !== 'idle' && recordingDurationMs >= RECORDING_LIMIT_WARNING_MS;
   const remainingMs = Math.max(0, MAX_RECORDING_DURATION_MS - recordingDurationMs);
 
+  const clearPillAutoReturn = () => {
+    if (pillAutoReturnTimerRef.current) {
+      clearTimeout(pillAutoReturnTimerRef.current);
+      pillAutoReturnTimerRef.current = null;
+    }
+  };
+
+  const pillScrollToBottom = () => {
+    clearPillAutoReturn();
+    const el = pillListRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+    pillStickBottomRef.current = true;
+    setPillShowScrollBottom(false);
+  };
+
+  const schedulePillAutoReturn = () => {
+    clearPillAutoReturn();
+    pillAutoReturnTimerRef.current = setTimeout(() => {
+      pillScrollToBottom();
+    }, 10_000);
+  };
+
+  const handlePillListScroll = () => {
+    const el = pillListRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    if (nearBottom) {
+      clearPillAutoReturn();
+      pillStickBottomRef.current = true;
+      setPillShowScrollBottom(false);
+    } else {
+      pillStickBottomRef.current = false;
+      setPillShowScrollBottom(recentSegments.length > 1);
+      schedulePillAutoReturn();
+    }
+  };
+
+  useEffect(() => {
+    const el = pillListRef.current;
+    if (!expanded || !el || !pillStickBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [expanded, recentSegmentsScrollKey]);
+
+  useEffect(() => {
+    return () => clearPillAutoReturn();
+  }, []);
+
   const dispatchAction = async (
-    action: 'pause' | 'resume' | 'stop' | 'toggle-stt' | 'toggle-translate',
+    action: 'start' | 'pause' | 'resume' | 'stop' | 'toggle-stt' | 'toggle-translate',
   ) => {
     if (isRemoteOverlay) {
       const { emit } = await import('@tauri-apps/api/event');
@@ -124,6 +194,9 @@ export function FloatingPill({
       return;
     }
     switch (action) {
+      case 'start':
+        await startRecordingSession().catch(() => {});
+        break;
       case 'pause':
         await pauseRecordingSession();
         break;
@@ -131,7 +204,7 @@ export function FloatingPill({
         await resumeRecordingSession();
         break;
       case 'stop':
-        await stopRecordingSession();
+        await stopRecordingSession({ keepOverlay: true });
         break;
       case 'toggle-stt':
         updateSettings({ liveSttEnabled: !liveSttEnabledSetting });
@@ -156,10 +229,10 @@ export function FloatingPill({
     <motion.div
       layout
       transition={APPLE_SPRING_CRISP}
-      className="vk-glass-chrome overflow-hidden select-none"
+      className="vk-glass-pill overflow-hidden select-none"
       style={{
         borderRadius: expanded ? 22 : 9999,
-        width: fullWidth ? '100%' : expanded ? 390 : 284,
+        width: fullWidth ? '100%' : expanded ? 'min(24.5rem, 92vw)' : '17.75rem',
       }}
       data-tauri-drag-region={isStandaloneWindow ? 'true' : undefined}
     >
@@ -171,7 +244,7 @@ export function FloatingPill({
         <div className="flex items-center gap-2 min-w-0">
           <span
             className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-              recordingStatus === 'recording' ? 'animate-pulse' : ''
+              recordingStatus === 'recording' ? 'animate-pulse motion-reduce:animate-none' : ''
             }`}
             style={{
               background:
@@ -203,7 +276,18 @@ export function FloatingPill({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {recordingStatus === 'recording' ? (
+          {recordingStatus === 'idle' ? (
+            <button
+              type="button"
+              onClick={() => void dispatchAction('start')}
+              className="vk-pressable p-1.5 rounded-full text-white"
+              style={{ background: 'var(--vk-red)' }}
+              title="开始录音"
+              aria-label="开始录音"
+            >
+              <Mic className="w-3.5 h-3.5" />
+            </button>
+          ) : recordingStatus === 'recording' ? (
             <button
               type="button"
               onClick={() => void dispatchAction('pause')}
@@ -218,6 +302,7 @@ export function FloatingPill({
               onClick={() => void dispatchAction('resume')}
               className="vk-pressable p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10"
               title="继续"
+              aria-label="继续录音"
             >
               <Play className="w-3.5 h-3.5" />
             </button>
@@ -229,7 +314,8 @@ export function FloatingPill({
               onClick={() => void dispatchAction('stop')}
               className="vk-pressable p-1.5 rounded-full text-white"
               style={{ background: 'var(--vk-red)' }}
-              title="停止录音"
+              title={recordingStatus === 'starting' ? '取消启动' : '停止录音'}
+              aria-label={recordingStatus === 'starting' ? '取消启动录音' : '停止录音'}
             >
               <Square className="w-3 h-3 fill-current" />
             </button>
@@ -237,12 +323,26 @@ export function FloatingPill({
 
           <button
             type="button"
+            aria-expanded={expanded}
+            aria-label={expanded ? '收起悬浮窗' : '展开字幕与翻译开关'}
             onClick={() => void handleToggleExpand()}
             className="vk-pressable p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10"
             title={expanded ? '收起悬浮窗' : '展开字幕与翻译开关'}
           >
             {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </button>
+
+          {isStandaloneWindow && (
+            <button
+              type="button"
+              onClick={() => void getPlatformBridge().setOverlayVisible(false, false)}
+              className="vk-pressable p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+              title="隐藏悬浮窗"
+              aria-label="隐藏悬浮窗"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -261,6 +361,7 @@ export function FloatingPill({
             <div className="flex items-center gap-2 mb-2.5">
               <button
                 type="button"
+                aria-pressed={liveSttEnabled}
                 onClick={() => void dispatchAction('toggle-stt')}
                 className="vk-pressable flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border"
                 style={{
@@ -274,6 +375,7 @@ export function FloatingPill({
               </button>
               <button
                 type="button"
+                aria-pressed={liveTranslateEnabled}
                 onClick={() => void dispatchAction('toggle-translate')}
                 className="vk-pressable flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border"
                 style={{
@@ -305,36 +407,58 @@ export function FloatingPill({
               </div>
             )}
 
-            <div className={`${isPipWindow ? 'max-h-48' : 'max-h-36'} overflow-y-auto space-y-1.5 pr-1 text-xs`}>
-              {recentSegments.length === 0 ? (
-                <div className="py-4 text-center" style={{ color: 'var(--vk-text-tertiary)' }}>
-                  {liveSttEnabled || liveTranslateEnabled
-                    ? '等待语音输入，实时字幕将自动浮现…'
-                    : '当前仅录制双轨音频（未开启实时字幕）'}
-                </div>
-              ) : (
-                recentSegments.map((seg) => (
-                  <div
-                    key={seg.id}
-                    className="rounded-xl px-2.5 py-1.5"
-                    style={{ background: 'var(--vk-surface-subtle)' }}
-                  >
-                    <span
-                      className="font-semibold mr-1.5"
-                      style={{
-                        color: seg.speakerRole === 'me' ? 'var(--vk-accent)' : 'var(--vk-indigo)',
-                      }}
-                    >
-                      {seg.speakerLabel}:
-                    </span>
-                    <span>{seg.text}</span>
-                    {liveTranslateEnabled && seg.translation && (
-                      <div className="mt-0.5 text-[11px]" style={{ color: 'var(--vk-text-secondary)' }}>
-                        → {seg.translation}
-                      </div>
-                    )}
+            <div className="relative">
+              <div
+                ref={pillListRef}
+                onScroll={handlePillListScroll}
+                onWheel={() => {
+                  if (!pillStickBottomRef.current) schedulePillAutoReturn();
+                }}
+                onTouchMove={() => {
+                  if (!pillStickBottomRef.current) schedulePillAutoReturn();
+                }}
+                className={`${isPipWindow ? 'max-h-48' : 'max-h-36'} overflow-y-auto space-y-1.5 pr-1 text-xs`}
+              >
+                {recentSegments.length === 0 ? (
+                  <div className="py-4 text-center" style={{ color: 'var(--vk-text-tertiary)' }}>
+                    {liveSttEnabled || liveTranslateEnabled
+                      ? '等待语音输入，实时字幕将自动浮现…'
+                      : '当前仅录制双轨音频（未开启实时字幕）'}
                   </div>
-                ))
+                ) : (
+                  recentSegments.map((seg) => (
+                    <div
+                      key={seg.id}
+                      className="rounded-xl px-2.5 py-1.5"
+                      style={{ background: 'var(--vk-surface-subtle)' }}
+                    >
+                      <span
+                        className="font-semibold mr-1.5"
+                        style={{
+                          color: seg.speakerRole === 'me' ? 'var(--vk-accent)' : 'var(--vk-indigo)',
+                        }}
+                      >
+                        {seg.speakerLabel}:
+                      </span>
+                      <span>{seg.text}</span>
+                      {liveTranslateEnabled && seg.translation && (
+                        <div className="mt-0.5 text-[11px]" style={{ color: 'var(--vk-text-secondary)' }}>
+                          → {seg.translation}
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+              {pillShowScrollBottom && (
+                <button
+                  type="button"
+                  onClick={pillScrollToBottom}
+                  className="vk-pressable absolute bottom-1 right-1 px-2 py-0.5 rounded-full text-[10px] font-semibold text-white shadow inline-flex items-center gap-0.5"
+                  style={{ background: 'var(--vk-accent)' }}
+                >
+                  <ArrowDown className="w-2.5 h-2.5" /> 最新
+                </button>
               )}
             </div>
           </motion.div>

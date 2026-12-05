@@ -276,11 +276,17 @@ export async function testExternalSearchConnection(
   return `${meta.name} 连接成功（返回 ${results.length} 条结果，首条：${results[0].title}）`;
 }
 
+function sanitizePromptField(text: string): string {
+  return text.replace(/<\/?external_web_search_results\b[^>]*>/gi, '[filtered]');
+}
+
 export function formatWebSearchContextBlock(citations: WebSearchCitation[]): string {
   if (citations.length === 0) return '';
   const lines = citations.map((c, idx) => {
-    const snip = c.snippet ? `\n   摘要：${c.snippet}` : '';
-    return `[${idx + 1}] ${c.title}\n   URL: ${c.url}${snip}`;
+    const safeTitle = sanitizePromptField(c.title);
+    const safeUrl = sanitizePromptField(c.url);
+    const snip = c.snippet ? `\n   摘要：${sanitizePromptField(c.snippet)}` : '';
+    return `[${idx + 1}] ${safeTitle}\n   URL: ${safeUrl}${snip}`;
   });
   return [
     '<external_web_search_results>',
@@ -301,7 +307,8 @@ export function appendCitationsSectionIfMissing(
   const bullets = missing
     .map((c) => {
       const safeTitle = c.title.replace(/[\[\]\r\n]/g, ' ').trim() || c.url;
-      return `- [${safeTitle}](${c.url})`;
+      const mdUrl = c.url.replace(/\(/g, '%28').replace(/\)/g, '%29');
+      return `- [${safeTitle}](${mdUrl})`;
     })
     .join('\n');
   const trimmed = markdown.trimEnd();

@@ -50,6 +50,9 @@ fn validate_model_name(model: &str) -> Result<String, String> {
 
 /// 不经过系统 Shell（sh -c / cmd /C），将用户命令模板拆分为安全参数数组，防止命令注入与路径空格截断。
 pub fn parse_command_args(template: &str) -> Result<Vec<String>, String> {
+    if template.contains(['\r', '\n']) {
+        return Err("本地命令模板不允许包含换行符".into());
+    }
     let mut args = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
@@ -208,7 +211,7 @@ pub async fn run_local_stt(
         let safe_model = validate_model_name(&model)?;
 
         let wav_bytes = STANDARD.decode(wav_base64).map_err(|e| e.to_string())?;
-        let temp_dir = std::env::temp_dir().join("voice_kitchen_stt");
+        let temp_dir = crate::storage::data_root_dir().join("tmp_stt");
         fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
         let seq = STT_CHUNK_SEQ.fetch_add(1, Ordering::Relaxed);
         let wav_file = temp_dir.join(format!("chunk-{}-{seq}.wav", std::process::id()));

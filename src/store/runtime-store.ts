@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import type { SupportedLanguageCode } from '../types/domain';
 
-export type RecordingStatus = 'idle' | 'recording' | 'paused';
+export type RecordingStatus = 'idle' | 'starting' | 'recording' | 'paused';
 
 interface RuntimeState {
   recordingStatus: RecordingStatus;

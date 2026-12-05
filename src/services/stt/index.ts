@@ -59,7 +59,11 @@ export async function testSttConnection(
   const meta = getSttProviderMeta(providerId);
 
   if (providerId === 'iflytek' || providerId === 'tencent') {
-    if (!config.appId.trim() || !config.apiSecret.trim()) {
+    if (
+      !config.appId.trim() ||
+      !config.apiSecret.trim() ||
+      (providerId === 'iflytek' && !config.apiKey.trim())
+    ) {
       throw new Error(`请先填写 ${meta.name} 的凭证信息`);
     }
   } else if (providerId === 'doubao') {

@@ -10,7 +10,7 @@ import type {
   WebSearchSettings,
 } from '../../types/domain';
 import { uint8ArrayToBase64 } from '../audio/wav-encoder';
-import { formatTimestamp } from '../export/text-export';
+import { formatTimestamp } from '../../utils/time';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import {
   appendCitationsSectionIfMissing,
@@ -18,6 +18,7 @@ import {
   executeExternalWebSearch,
   formatWebSearchContextBlock,
   isExternalSearchReady,
+  testExternalSearchConnection,
 } from './web-search';
 
 export interface AiRunOptions {
@@ -228,7 +229,12 @@ export async function runAiTextCompletionRich(
   }
 
   const enableNative = Boolean(webOpts?.enableNativeWebSearch);
-  const model = opts.config.model.trim() || meta.defaultModel;
+  const model = opts.config.model.trim();
+  if (!model) {
+    throw new Error(
+      `请先在「服务与配置 -> AI 大模型」中输入 ${meta.name} 的模型名称，或点击「拉取模型列表」从端点选择`,
+    );
+  }
 
   if (format === 'claude') {
     const url = opts.config.endpoint.trim() || meta.defaultEndpoint!;
@@ -395,7 +401,12 @@ export async function runAiAudioCompletionRich(
 
   if (format === 'gemini') {
     const base = (opts.config.endpoint.trim() || meta.defaultEndpoint!).replace(/\/+$/, '');
-    const model = opts.config.model.trim() || meta.defaultModel;
+    const model = opts.config.model.trim();
+    if (!model) {
+      throw new Error(
+        `请先在「服务与配置 -> AI 大模型」中输入 ${meta.name} 的模型名称，或点击「拉取模型列表」从端点选择`,
+      );
+    }
     const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
     const body: Record<string, unknown> = {
       systemInstruction: { parts: [{ text: systemPrompt }] },
@@ -453,8 +464,15 @@ export async function runAiAudioCompletionRich(
     ? { type: 'input_audio', input_audio: { data: `data:audio/wav;base64,${audioBase64}`, format: 'wav' } }
     : { type: 'input_audio', input_audio: { data: audioBase64, format: 'wav' } };
 
+  const openaiCompatModel = opts.config.model.trim();
+  if (!openaiCompatModel) {
+    throw new Error(
+      `请先在「服务与配置 -> AI 大模型」中输入 ${meta.name} 的模型名称，或点击「拉取模型列表」从端点选择`,
+    );
+  }
+
   const body: Record<string, unknown> = {
-    model: opts.config.model.trim() || meta.defaultModel,
+    model: openaiCompatModel,
     messages: [
       { role: 'system', content: systemPrompt },
       {
@@ -855,4 +873,103 @@ export async function summarizeSessionWithAi(params: {
     }
     throw err;
   }
+}
+
+/**
+ * 根据「联网调度策略」自动测试当前大模型原生联网、外置搜索引擎或双通道连通性。
+ */
+export async function testWebSearchConnection(params: {
+  webSearch: WebSearchSettings;
+  aiProviderId: AiProviderId;
+  aiConfig: AiProviderConfig;
+  bridge: PlatformBridge;
+}): Promise<{ ok: boolean; text: string }> {
+  const { webSearch, aiProviderId, aiConfig, bridge } = params;
+  const aiMeta = getAiProviderMeta(aiProviderId);
+  const nativeCap = supportsNativeWebSearch(aiProviderId, aiConfig.model);
+  const externalReady = isExternalSearchReady(webSearch);
+
+  const testNative = async (): Promise<{ ok: boolean; text: string }> => {
+    if (!nativeCap.supported) {
+      return { ok: false, text: `大模型原生搜索：${nativeCap.label}` };
+    }
+    const model = aiConfig.model.trim();
+    if (!model) {
+      return {
+        ok: false,
+        text: `大模型原生搜索：请先在上方填写或拉取 ${aiMeta.name} 的模型名称`,
+      };
+    }
+    if (aiMeta.requiresKey && !aiConfig.apiKey.trim()) {
+      return { ok: false, text: `大模型原生搜索：请先填写 ${aiMeta.name} 的 API Key` };
+    }
+    try {
+      const res = await runAiTextCompletionRich(
+        { providerId: aiProviderId, config: aiConfig, bridge },
+        '你是一个联网搜索连通性测试助手。必须触发实时网络检索来回答。',
+        '请联网查询 Tauri 框架当前最新稳定主版本号，只用一句话简短回复。',
+        { enableNativeWebSearch: true },
+      );
+      const citeCount = res.citations?.length ?? 0;
+      const preview = res.text.replace(/\s+/g, ' ').slice(0, 60);
+      return {
+        ok: true,
+        text: `大模型原生搜索（${aiMeta.name} / ${model}）通过${citeCount > 0 ? `（引用 ${citeCount} 条）` : ''}：${preview}`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        text: `大模型原生搜索失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  };
+
+  const testExternal = async (): Promise<{ ok: boolean; text: string }> => {
+    try {
+      const msg = await testExternalSearchConnection(webSearch, bridge);
+      return { ok: true, text: `外置搜索（${msg}）` };
+    } catch (err) {
+      return {
+        ok: false,
+        text: `外置搜索失败：${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  };
+
+  if (webSearch.mode === 'native-only') {
+    return await testNative();
+  }
+  if (webSearch.mode === 'external-only') {
+    return await testExternal();
+  }
+
+  // auto：若双方都就绪则同时测试两者，否则测试可用的那一条通道
+  if (nativeCap.supported && externalReady) {
+    const [nativeRes, externalRes] = await Promise.all([testNative(), testExternal()]);
+    return {
+      ok: nativeRes.ok && externalRes.ok,
+      text: [
+        `① ${nativeRes.ok ? '✓' : '✗'} ${nativeRes.text}`,
+        `② ${externalRes.ok ? '✓' : '✗'} ${externalRes.text}`,
+      ].join('\n'),
+    };
+  }
+  if (nativeCap.supported) {
+    const nativeRes = await testNative();
+    return {
+      ok: nativeRes.ok,
+      text: `${nativeRes.text}\n（外置搜索未配置，已跳过降级通道测试）`,
+    };
+  }
+  if (externalReady) {
+    const externalRes = await testExternal();
+    return {
+      ok: externalRes.ok,
+      text: `${externalRes.text}\n（当前 AI ${aiMeta.name} 无原生联网参数，已测试外置搜索通道）`,
+    };
+  }
+  return {
+    ok: false,
+    text: `当前 AI (${aiMeta.name}) 不支持原生联网，且尚未配置外置搜索引擎。请填写外置搜索 Key/端点，或切换支持原生联网的大模型（如 Gemini / Claude / DeepSeek / 通义 / xAI / OpenAI）。`,
+  };
 }

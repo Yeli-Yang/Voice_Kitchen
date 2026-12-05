@@ -7,13 +7,13 @@ import {
 import {
   buildStereoWavHeader,
   computeRms,
-  decodeWavTo16kStereo,
-  downsampleWavTo16kMono,
+  decodeWavBlobTo16kStereo,
+  downsampleWavBlobTo16kMono,
   mergeChannelsToMono,
   resampleLinear,
   uint8ArrayToBase64,
 } from '../audio/wav-encoder';
-import { sanitizeFilename } from '../export/text-export';
+import { sanitizeFilename } from '../../utils/time';
 import {
   clearWavChunksFromBrowserDb,
   createPlaceholderWav,
@@ -21,9 +21,8 @@ import {
   deleteWavFromBrowserDb,
   listOrphanWavChunkSessionIds,
   loadAllSessionsFromBrowserDb,
-  loadWavBlobFromBrowserDb,
+  loadSessionWavBlobFromBrowserDb,
   loadWavChunksFromBrowserDb,
-  loadWavFromBrowserDb,
   putWavChunkToBrowserDb,
   recoverOrphanWavSessionFromBrowserDb,
   saveSessionMetaToBrowserDb,
@@ -254,15 +253,42 @@ function createWebCaptureController() {
 
         if (options.captureSystem) {
           try {
-            sysStream = await navigator.mediaDevices.getDisplayMedia({
-              audio: true,
-              video: true,
-            });
+            const streamlinedDisplayOptions = {
+              video: { displaySurface: 'monitor' },
+              audio: {
+                echoCancellation: false,
+                noiseSuppression: false,
+                autoGainControl: false,
+                suppressLocalAudioPlayback: false,
+              },
+              systemAudio: 'include',
+              surfaceSwitching: 'include',
+              selfBrowserSurface: 'exclude',
+              monitorTypeSurfaces: 'include',
+              preferCurrentTab: false,
+            } as DisplayMediaStreamOptions & Record<string, unknown>;
+            try {
+              sysStream = await navigator.mediaDevices.getDisplayMedia(streamlinedDisplayOptions);
+            } catch (err) {
+              const name = err instanceof Error ? err.name : '';
+              if (name === 'TypeError' || name === 'OverconstrainedError') {
+                sysStream = await navigator.mediaDevices.getDisplayMedia({
+                  audio: true,
+                  video: true,
+                });
+              } else {
+                throw err;
+              }
+            }
             sysStream.getVideoTracks().forEach((t) => t.stop());
             if (sysStream.getAudioTracks().length > 0) {
               const sysSrc = audioCtx.createMediaStreamSource(sysStream);
               sysSrc.connect(merger, 0, 1);
               hasSystemTrack = true;
+            } else {
+              savedOnError?.(
+                '未检测到系统音频轨道（请在共享窗口底部开启「分享系统音频」），本次将仅录制麦克风。',
+              );
             }
           } catch {
             // 用户取消或浏览器不支持系统音共享时，自动降级为仅麦克风录音
@@ -306,7 +332,8 @@ function createWebCaptureController() {
         let workletMounted = false;
         if (typeof AudioWorkletNode !== 'undefined' && typeof audioCtx.audioWorklet?.addModule === 'function') {
           try {
-            const workletUrl = new URL('/worklets/audio-capture-processor.js', window.location.href).href;
+            const basePrefix = ((import.meta as ImportMeta & { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/').replace(/\/?$/, '/');
+            const workletUrl = new URL(`${basePrefix}worklets/audio-capture-processor.js`, window.location.href).href;
             await audioCtx.audioWorklet.addModule(workletUrl);
             workletNode = new AudioWorkletNode(audioCtx, 'voice-kitchen-capture-processor', {
               numberOfInputs: 1,
@@ -396,32 +423,35 @@ function createWebCaptureController() {
       flushStagedPcmToDb(true);
       await flushChain;
 
-      let wavBlob: Blob;
-      const usedIdb = typeof indexedDB !== 'undefined';
-      if (totalPcmBytes > 0) {
-        const header = buildStereoWavHeader(totalPcmBytes, capturedSampleRate);
-        const storedChunks = usedIdb ? await loadWavChunksFromBrowserDb(activeSessionId) : [];
-        const tailParts = memoryFallbackChunks.map(
-          (chunk): BlobPart => (chunk.buffer as ArrayBuffer),
-        );
-        const blobParts: BlobPart[] = [
-          header.buffer as ArrayBuffer,
-          ...storedChunks,
-          ...tailParts,
-        ];
-        wavBlob = new Blob(blobParts, { type: 'audio/wav' });
-      } else {
-        const empty = createPlaceholderWav();
-        wavBlob = new Blob([empty.buffer as ArrayBuffer], { type: 'audio/wav' });
-      }
-      // 先确保完整 WAV 写入成功，再清理分段表，避免保存失败时丢失原始分块
-      await saveWavBlobToBrowserDb(activeSessionId, wavBlob);
-      if (usedIdb) {
-        await clearWavChunksFromBrowserDb(activeSessionId);
-      }
-      memoryFallbackChunks = [];
+      try {
+        const usedIdb = typeof indexedDB !== 'undefined';
+        // 若分块写入全程成功，则直接保留分块表并清理冗余整包，不再把 1.38GB 再拷贝一次引发双倍占用
+        if (usedIdb && !storageWriteFailed && totalPcmBytes > 0) {
+          return { wavSizeBytes: 44 + totalPcmBytes, durationMs };
+        }
 
-      return { wavSizeBytes: wavBlob.size, durationMs };
+        let wavBlob: Blob;
+        if (totalPcmBytes > 0) {
+          const header = buildStereoWavHeader(totalPcmBytes, capturedSampleRate);
+          const storedChunks = usedIdb ? await loadWavChunksFromBrowserDb(activeSessionId).catch(() => []) : [];
+          const tailParts = memoryFallbackChunks.map(
+            (chunk): BlobPart => (chunk.buffer as ArrayBuffer),
+          );
+          wavBlob = new Blob([header.buffer as ArrayBuffer, ...storedChunks, ...tailParts], {
+            type: 'audio/wav',
+          });
+        } else {
+          const empty = createPlaceholderWav();
+          wavBlob = new Blob([empty.buffer as ArrayBuffer], { type: 'audio/wav' });
+        }
+        await saveWavBlobToBrowserDb(activeSessionId, wavBlob);
+        if (usedIdb) {
+          await clearWavChunksFromBrowserDb(activeSessionId).catch(() => {});
+        }
+        return { wavSizeBytes: wavBlob.size, durationMs };
+      } finally {
+        memoryFallbackChunks = [];
+      }
     },
   };
 }
@@ -450,9 +480,35 @@ function concatUint8(arrays: Uint8Array[]): Uint8Array {
 
 export function createWebBridge(): PlatformBridge {
   const recorder = createWebCaptureController();
+  let micPrewarmAttempted = false;
   return {
     isDesktop: false,
     platformName: 'web',
+    async prewarmAudioPermission() {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        return 'unsupported';
+      }
+      try {
+        const perm = await navigator.permissions?.query?.({
+          name: 'microphone' as PermissionName,
+        });
+        if (perm?.state === 'granted') return 'granted';
+        if (perm?.state === 'denied') return 'denied';
+      } catch {
+        // Firefox / Safari 可能不支持 navigator.permissions.query({ name: 'microphone' })
+      }
+      if (micPrewarmAttempted) {
+        return 'denied';
+      }
+      micPrewarmAttempted = true;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((t) => t.stop());
+        return 'granted';
+      } catch {
+        return 'denied';
+      }
+    },
     startCapture: recorder.start,
     pauseCapture: recorder.pause,
     resumeCapture: recorder.resume,
@@ -483,25 +539,25 @@ export function createWebBridge(): PlatformBridge {
       return triggerBrowserDownload(safeName, wavBytes, 'audio/wav');
     },
     async exportSessionWav(sessionId, filename) {
-      const blob = await loadWavBlobFromBrowserDb(sessionId);
+      const blob = await loadSessionWavBlobFromBrowserDb(sessionId);
       if (!blob) return false;
       const safeName = sanitizeFilename(filename.replace(/\.wav$/i, '')) + '.wav';
       return triggerBrowserDownload(safeName, blob, 'audio/wav');
     },
     async getPlaybackAudioUrl(sessionId) {
-      const blob = await loadWavBlobFromBrowserDb(sessionId);
+      const blob = await loadSessionWavBlobFromBrowserDb(sessionId);
       if (!blob) return null;
       return URL.createObjectURL(blob);
     },
     async readSessionWav16k(sessionId) {
-      const wav = await loadWavFromBrowserDb(sessionId);
-      if (!wav) return null;
-      return downsampleWavTo16kMono(wav);
+      const wavBlob = await loadSessionWavBlobFromBrowserDb(sessionId);
+      if (!wavBlob) return null;
+      return await downsampleWavBlobTo16kMono(wavBlob);
     },
     async readSessionWav16kStereo(sessionId) {
-      const wav = await loadWavFromBrowserDb(sessionId);
-      if (!wav) return null;
-      return decodeWavTo16kStereo(wav);
+      const wavBlob = await loadSessionWavBlobFromBrowserDb(sessionId);
+      if (!wavBlob) return null;
+      return await decodeWavBlobTo16kStereo(wavBlob);
     },
     async deleteSessionData(sessionId) {
       await deleteWavFromBrowserDb(sessionId);
@@ -531,6 +587,7 @@ export function createWebBridge(): PlatformBridge {
     async proxyHttp(params): Promise<PlatformHttpResponse> {
       // 1. 回环地址（如本地 Ollama / faster-whisper HTTP）直接由浏览器请求，不经过远程 Workers 代理
       if (!isLoopbackUrl(params.url)) {
+        let proxyResponded = false;
         try {
           const proxyResp = await fetch('/api/proxy', {
             method: 'POST',
@@ -538,16 +595,23 @@ export function createWebBridge(): PlatformBridge {
             body: JSON.stringify(params),
           });
           const contentType = proxyResp.headers.get('content-type') ?? '';
-          if (
-            proxyResp.status !== 403 &&
-            proxyResp.status !== 404 &&
-            proxyResp.status !== 405 &&
-            contentType.includes('application/json')
-          ) {
+          if (proxyResp.status !== 404 && proxyResp.status !== 405 && contentType.includes('application/json')) {
+            proxyResponded = true;
             return (await proxyResp.json()) as PlatformHttpResponse;
           }
-        } catch {
-          // 无同源代理或被代理策略拒收时回退浏览器直连尝试
+          // 同源代理明确返回 400/403/413/502 策略错误时，禁止回退浏览器直连暴露 API Key
+          if (proxyResp.status === 400 || proxyResp.status === 403 || proxyResp.status === 413) {
+            proxyResponded = true;
+            const errBody = await proxyResp.text();
+            return {
+              ok: false,
+              status: proxyResp.status,
+              bodyText: errBody || '请求被同源安全代理拦截',
+            };
+          }
+        } catch (proxyErr) {
+          if (proxyResponded) throw proxyErr;
+          // 仅在未部署同源代理（静态站点直连模式）时回退浏览器直连尝试
         }
       }
 
@@ -580,8 +644,14 @@ export function createWebBridge(): PlatformBridge {
         const bodyText = await response.text();
         return { ok: response.ok, status: response.status, bodyText };
       } catch (err) {
+        let hostLabel = params.url;
+        try {
+          hostLabel = new URL(params.url).hostname || params.url;
+        } catch {
+          // ignore malformed url
+        }
         throw new Error(
-          `浏览器跨域 (CORS) 或网络请求被拦截，无法直连 ${new URL(params.url).hostname}。若使用自建网关，请在 Cloudflare Workers EXTRA_ALLOWED_HOSTS 中放行，或使用桌面端。(${err instanceof Error ? err.message : String(err)})`,
+          `浏览器跨域 (CORS) 或网络请求被拦截，无法直连 ${hostLabel}。若使用自建网关，请在 Cloudflare Workers EXTRA_ALLOWED_HOSTS 中放行，或使用桌面端。(${err instanceof Error ? err.message : String(err)})`,
         );
       }
     },

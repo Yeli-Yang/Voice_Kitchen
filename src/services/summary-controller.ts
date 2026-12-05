@@ -17,6 +17,7 @@ export async function runSessionSummary(params: {
   }
 
   const store = useAppStore.getState();
+  store.updateSettings({ summaryTargetLanguage: params.targetLanguage });
   const bridge = getPlatformBridge();
   const session = store.sessions.find((s) => s.id === params.sessionId);
   if (!session) {
@@ -41,7 +42,19 @@ export async function runSessionSummary(params: {
     throw new Error('尚未配置可用的 AI 大模型服务，请先在「服务与配置」完成设置');
   }
 
-  const useAudioMultimodal = caps.aiMultimodal && params.preferMultimodal;
+  let useAudioMultimodal = caps.aiMultimodal && params.preferMultimodal;
+  const estWav16kBytes = Math.round((session.durationMs / 1000) * 32000) + 44;
+  const hasTranscriptText = session.segments.some(
+    (s) => s.speakerId !== 'system' && Boolean(s.text.trim()),
+  );
+  if (useAudioMultimodal && estWav16kBytes > 18 * 1024 * 1024) {
+    if (!hasTranscriptText) {
+      throw new Error(
+        `当前录音预估 16kHz 音频约 ${(estWav16kBytes / (1024 * 1024)).toFixed(1)}MB（超过 18MB 内联多模态上限），请先在「录音室」或「历史记录」点击「重新转写」生成逐字稿后再总结。`,
+      );
+    }
+    useAudioMultimodal = false;
+  }
 
   runtime.setSummarizingState({
     sessionId: session.id,

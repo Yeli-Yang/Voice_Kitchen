@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>语音厨房需要访问您的麦克风，用于录制您的发言并与系统声音分轨。</string>
+  <string>Voice Kitchen需要访问您的麦克风，用于录制您的发言并与系统声音分轨。</string>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>语音厨房需要通过 ScreenCaptureKit 捕获系统内部音频（不会保存屏幕画面）。</string>
+  <string>Voice Kitchen需要通过 ScreenCaptureKit 捕获系统内部音频（不会保存屏幕画面）。</string>
 </dict>
 </plist>

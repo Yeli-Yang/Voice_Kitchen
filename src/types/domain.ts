@@ -190,6 +190,7 @@ export interface SystemSettings {
   liveTranslateEnabled: boolean;
   sourceLanguage: SupportedLanguageCode;
   targetLanguage: SupportedLanguageCode;
+  summaryTargetLanguage?: SupportedLanguageCode;
   exportDirectory: string;
   sessionOnlyKeys?: boolean;
   onboardingDismissed?: boolean;

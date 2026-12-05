@@ -170,10 +170,46 @@ impl ChannelVadState {
         let hit_soft_split = total_frames >= SOFT_MAX_FRAMES && self.silence_count >= SOFT_PAUSE_FRAMES;
         let hit_hard_cap = total_frames >= HARD_MAX_FRAMES;
 
-        if hit_end_silence || hit_soft_split || hit_hard_cap {
+        if hit_end_silence || hit_soft_split {
             return self.finalize_utterance(base_ms, MIN_UTTERANCE_FRAMES, false);
         }
+        if hit_hard_cap {
+            return self.split_at_energy_trough();
+        }
         None
+    }
+
+    fn split_at_energy_trough(&mut self) -> Option<VadEmittedChunk> {
+        let total_frames = self.active_frames.len();
+        let search_start = total_frames.saturating_sub(40).max(MIN_UTTERANCE_FRAMES);
+        let search_end = total_frames.saturating_sub(4);
+        if search_start >= search_end {
+            let end_ms = self
+                .utterance_start_ms
+                .saturating_add((total_frames as u64) * VAD_FRAME_MS);
+            return self.finalize_utterance(end_ms, MIN_UTTERANCE_FRAMES, false);
+        }
+
+        let mut split_idx = search_end - 1;
+        let mut lowest_rms = f32::INFINITY;
+        for i in search_start..search_end {
+            let (rms, _) = analyze_frame(&self.active_frames[i]);
+            if rms < lowest_rms {
+                lowest_rms = rms;
+                split_idx = i;
+            }
+        }
+
+        let tail_frames = self.active_frames.split_off(split_idx);
+        let head_frames = std::mem::take(&mut self.active_frames);
+        let start_ms = self.utterance_start_ms;
+        let split_end_ms = start_ms.saturating_add((split_idx as u64) * VAD_FRAME_MS);
+
+        self.active_frames = tail_frames;
+        self.utterance_start_ms = split_end_ms;
+        self.silence_count = 0;
+
+        self.build_emitted_chunk(head_frames, start_ms, split_end_ms, MIN_UTTERANCE_FRAMES, false)
     }
 
     fn flush(&mut self, current_time_ms: u64) -> Option<VadEmittedChunk> {
@@ -210,6 +246,17 @@ impl ChannelVadState {
         self.onset_count = 0;
         self.silence_count = 0;
         self.pre_roll.clear();
+        self.build_emitted_chunk(frames, start_ms, end_ms, min_frames, check_rms)
+    }
+
+    fn build_emitted_chunk(
+        &self,
+        frames: Vec<Vec<f32>>,
+        start_ms: u64,
+        end_ms: u64,
+        min_frames: usize,
+        check_rms: bool,
+    ) -> Option<VadEmittedChunk> {
 
         let total_samples: usize = frames.iter().map(|f| f.len()).sum();
         if frames.len() < min_frames || total_samples < min_frames * VAD_FRAME_SAMPLES {
@@ -278,6 +325,11 @@ impl DualChannelVad {
                 }
                 if let Some(chunk) = self.sys.step_frame(sf, frame_time_ms, 0.0) {
                     emitted.push(chunk);
+                }
+            } else if !self.sys_recent_rms.is_empty() {
+                self.sys_recent_rms.push_back(0.0);
+                if self.sys_recent_rms.len() > 5 {
+                    self.sys_recent_rms.pop_front();
                 }
             }
             if let Some(mf) = mic_iter.next() {
@@ -382,5 +434,37 @@ mod tests {
         assert_eq!(chunks.len(), 2);
         assert!(chunks.iter().any(|c| c.channel == VadChannel::Mic));
         assert!(chunks.iter().any(|c| c.channel == VadChannel::Sys));
+    }
+
+    #[test]
+    fn hard_cap_splits_at_energy_trough_and_retains_tail() {
+        let mut vad = DualChannelVad::new(false);
+        let part1 = make_tone(470, 0.20);
+        let quiet_dip = make_tone(5, 0.02);
+        let tail = make_tone(25, 0.22);
+
+        assert!(vad.push(&part1, &[], 14100).is_empty());
+        assert!(vad.push(&quiet_dip, &[], 14250).is_empty());
+        let split_chunks = vad.push(&tail, &[], 15000);
+        assert_eq!(split_chunks.len(), 1);
+
+        let flushed = vad.flush(15000);
+        assert_eq!(flushed.len(), 1);
+    }
+
+    #[test]
+    fn echo_gate_decays_when_system_stream_stops() {
+        let mut vad = DualChannelVad::new(true);
+        let sys_loud = make_tone(5, 0.25);
+        let mic_quiet = make_tone(5, 0.04);
+        let _ = vad.push(&mic_quiet, &sys_loud, 150);
+
+        // System audio stops sending frames while mic speaks normally -> recent peak decays quickly
+        let mic_only = make_tone(30, 0.04);
+        let silence = make_silence(22);
+        let _ = vad.push(&mic_only, &[], 1050);
+        let chunks = vad.push(&silence, &[], 1710);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].channel, VadChannel::Mic);
     }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   AudioLines,
@@ -19,7 +19,7 @@ import { getAiProviderMeta, supportsNativeWebSearch } from '../config/ai-provide
 import { getLanguageOption, SUPPORTED_LANGUAGES } from '../config/languages';
 import { getExternalSearchProviderMeta, isExternalSearchReady } from '../services/ai/web-search';
 import { exportSummaryToPdf } from '../services/export/pdf-export';
-import { formatTimestamp } from '../services/export/text-export';
+import { formatTimestamp } from '../utils/time';
 import { getPlatformBridge } from '../services/platform';
 import { renderSafeMarkdown } from '../services/security/sanitize';
 import { runSessionSummary } from '../services/summary-controller';
@@ -29,77 +29,108 @@ import type { SupportedLanguageCode } from '../types/domain';
 import { APPLE_SPRING_CRISP, MultimodalBadge } from './SpringPrimitives';
 
 export function SummaryView() {
-  const store = useAppStore();
-  const runtime = useRuntimeStore();
+  const sttEnabled = useAppStore((s) => s.sttEnabled);
+  const activeSttId = useAppStore((s) => s.activeSttId);
+  const activeSttConfig = useAppStore((s) => s.sttConfigs[s.activeSttId]);
+  const aiEnabled = useAppStore((s) => s.aiEnabled);
+  const activeAiId = useAppStore((s) => s.activeAiId);
+  const activeAiConfig = useAppStore((s) => s.aiConfigs[s.activeAiId]);
+  const sessions = useAppStore((s) => s.sessions);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const setActiveSessionId = useAppStore((s) => s.setActiveSessionId);
+  const templates = useAppStore((s) => s.templates);
+  const selectedTemplateId = useAppStore((s) => s.selectedTemplateId);
+  const setSelectedTemplateId = useAppStore((s) => s.setSelectedTemplateId);
+  const settingsWebSearch = useAppStore((s) => s.settings.webSearch);
+  const summaryTargetLanguage = useAppStore((s) => s.settings.summaryTargetLanguage);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const updateSessionSummary = useAppStore((s) => s.updateSessionSummary);
+  const setActiveTab = useAppStore((s) => s.setActiveTab);
+
+  const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
+  const summarizingTemplateId = useRuntimeStore((s) => s.summarizingTemplateId);
+  const summarizingTargetLanguage = useRuntimeStore((s) => s.summarizingTargetLanguage);
+  const summarizingWebSearch = useRuntimeStore((s) => s.summarizingWebSearch);
+  const summarizingError = useRuntimeStore((s) => s.summarizingError);
+  const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
+  const recordingSessionId = useRuntimeStore((s) => s.recordingSessionId);
   const bridge = getPlatformBridge();
 
   const [sessionSearch, setSessionSearch] = useState('');
   const [preferMultimodal, setPreferMultimodal] = useState(true);
   const [enableWebSearch, setEnableWebSearch] = useState(false);
   const [targetLanguage, setTargetLanguage] = useState<SupportedLanguageCode>(
-    store.settings.targetLanguage,
+    summaryTargetLanguage ?? 'zh-CN',
   );
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const activeSession =
-    store.sessions.find((s) => s.id === store.activeSessionId) ?? store.sessions[0];
+    sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const activeTemplate =
-    store.templates.find((t) => t.id === store.selectedTemplateId) ?? store.templates[0];
-  const aiMeta = getAiProviderMeta(store.activeAiId);
+    templates.find((t) => t.id === selectedTemplateId) ?? templates[0];
+  const aiMeta = getAiProviderMeta(activeAiId);
 
   const caps = evaluateCapabilities({
-    sttEnabled: store.sttEnabled,
-    activeSttId: store.activeSttId,
-    sttConfig: store.sttConfigs[store.activeSttId],
-    aiEnabled: store.aiEnabled,
-    activeAiId: store.activeAiId,
-    aiConfig: store.aiConfigs[store.activeAiId],
+    sttEnabled,
+    activeSttId,
+    sttConfig: activeSttConfig,
+    aiEnabled,
+    activeAiId,
+    aiConfig: activeAiConfig,
     isDesktop: bridge.isDesktop,
   });
 
   const willUseAudioMultimodal = caps.aiMultimodal && preferMultimodal;
 
-  // 切换选中会话时，自动同步该会话上次总结的模板与目标语言（若无则使用全局默认目标语言）
+  // 切换选中会话时，自动同步该会话上次总结的模板与目标语言（若无则使用用户上次记住的总结默认语言，初始为中文）
   useEffect(() => {
     if (!activeSession) return;
-    setTargetLanguage(activeSession.summaryTargetLanguage ?? store.settings.targetLanguage);
+    setTargetLanguage(
+      activeSession.summaryTargetLanguage ?? summaryTargetLanguage ?? 'zh-CN',
+    );
     if (
       activeSession.summaryTemplateId &&
-      store.templates.some((t) => t.id === activeSession.summaryTemplateId)
+      templates.some((t) => t.id === activeSession.summaryTemplateId)
     ) {
-      store.setSelectedTemplateId(activeSession.summaryTemplateId);
+      setSelectedTemplateId(activeSession.summaryTemplateId);
     }
     setLocalError(null);
   }, [activeSession?.id]);
 
-  // 桌面端挂载时从磁盘同步 MCP / Agent 写回的 summaryMarkdown
+  // 桌面端处于 MCP 模式时，定期轮询磁盘捕获停录后 Agent 写回的 summary.md / summaryMarkdown
   useEffect(() => {
     if (!bridge.isDesktop || !activeSession?.id) return;
-    void bridge.readSessionSummary(activeSession.id).then((synced) => {
-      if (synced?.summaryMarkdown && synced.summaryMarkdown !== activeSession.summaryMarkdown) {
-        store.updateSessionSummary(
-          activeSession.id,
-          synced.summaryMarkdown,
-          synced.summaryTemplateId || 'general-meeting',
-          'mcp-agent',
-        );
-      }
-    });
-  }, [bridge, activeSession?.id]);
+    const syncOnce = () => {
+      void bridge.readSessionSummary(activeSession.id).then((synced) => {
+        if (synced?.summaryMarkdown && synced.summaryMarkdown !== activeSession.summaryMarkdown) {
+          updateSessionSummary(
+            activeSession.id,
+            synced.summaryMarkdown,
+            synced.summaryTemplateId || 'general-meeting',
+            'mcp-agent',
+          );
+        }
+      });
+    };
+    syncOnce();
+    if (activeAiId !== 'claude-code-mcp') return;
+    const timer = setInterval(syncOnce, 3000);
+    return () => clearInterval(timer);
+  }, [bridge, activeAiId, activeSession?.id, activeSession?.summaryMarkdown, updateSessionSummary]);
 
-  const summarizingSession = runtime.summarizingSessionId
-    ? store.sessions.find((s) => s.id === runtime.summarizingSessionId)
+  const summarizingSession = summarizingSessionId
+    ? sessions.find((s) => s.id === summarizingSessionId)
     : undefined;
-  const summarizingTemplate = runtime.summarizingTemplateId
-    ? store.templates.find((t) => t.id === runtime.summarizingTemplateId)
+  const summarizingTemplate = summarizingTemplateId
+    ? templates.find((t) => t.id === summarizingTemplateId)
     : undefined;
   const isCurrentSummarizing = Boolean(
-    activeSession && runtime.summarizingSessionId === activeSession.id,
+    activeSession && summarizingSessionId === activeSession.id,
   );
-  const isBusyAny = Boolean(runtime.summarizingSessionId);
+  const isBusyAny = Boolean(summarizingSessionId);
 
-  const filteredSessions = store.sessions.filter((s) => {
+  const filteredSessions = sessions.filter((s) => {
     const q = sessionSearch.trim().toLowerCase();
     if (!q) return true;
     return s.title.toLowerCase().includes(q);
@@ -121,10 +152,10 @@ export function SummaryView() {
     }
   };
 
-  const webSearchSettings = store.settings.webSearch;
+  const webSearchSettings = settingsWebSearch;
   const nativeSearchCap = supportsNativeWebSearch(
-    store.activeAiId,
-    store.aiConfigs[store.activeAiId]?.model,
+    activeAiId,
+    activeAiConfig?.model,
   );
   const externalSearchReady = isExternalSearchReady(webSearchSettings);
   const externalSearchMeta = getExternalSearchProviderMeta(
@@ -141,10 +172,14 @@ export function SummaryView() {
         : nativeSearchCap.supported || externalSearchReady;
 
   const activeUsedTemplateName = activeSession?.summaryTemplateId
-    ? store.templates.find((t) => t.id === activeSession.summaryTemplateId)?.name ??
+    ? templates.find((t) => t.id === activeSession.summaryTemplateId)?.name ??
       activeSession.summaryTemplateId
     : null;
-  const displayError = localError || runtime.summarizingError;
+  const displayError = localError || summarizingError;
+  const renderedSummaryHtml = useMemo(
+    () => (activeSession?.summaryMarkdown ? renderSafeMarkdown(activeSession.summaryMarkdown) : ''),
+    [activeSession?.summaryMarkdown],
+  );
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full min-h-0">
@@ -157,12 +192,12 @@ export function SummaryView() {
               className="px-2 py-0.5 rounded-full text-[11px] font-medium"
               style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-secondary)' }}
             >
-              {store.sessions.length} 条
+              {sessions.length} 条
             </span>
           </div>
           <button
             type="button"
-            onClick={() => store.setActiveTab('templates')}
+            onClick={() => setActiveTab('templates')}
             className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border"
             style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
           >
@@ -172,13 +207,13 @@ export function SummaryView() {
         </div>
 
         {/* 正在执行总结的实时状态条 */}
-        {runtime.summarizingSessionId && (
+        {summarizingSessionId && (
           <motion.button
             type="button"
             initial={{ opacity: 0, y: -4 }}
             animate={{ opacity: 1, y: 0 }}
             transition={APPLE_SPRING_CRISP}
-            onClick={() => store.setActiveSessionId(runtime.summarizingSessionId!)}
+            onClick={() => setActiveSessionId(summarizingSessionId)}
             className="vk-pressable mb-3 p-3 rounded-xl border text-left space-y-1 w-full"
             style={{
               borderColor: 'var(--vk-indigo)',
@@ -190,12 +225,12 @@ export function SummaryView() {
               <span>正在执行总结</span>
             </div>
             <div className="text-xs font-medium truncate">
-              {summarizingSession?.title ?? runtime.summarizingSessionId}
+              {summarizingSession?.title ?? summarizingSessionId}
             </div>
             <div className="text-[11px] truncate" style={{ color: 'var(--vk-text-secondary)' }}>
               模板：{summarizingTemplate?.name ?? '默认模板'} · 目标语言：
-              {getLanguageOption(runtime.summarizingTargetLanguage ?? targetLanguage).name}
-              {runtime.summarizingWebSearch ? ' · 联网校对中' : ''}
+              {getLanguageOption(summarizingTargetLanguage ?? targetLanguage).name}
+              {summarizingWebSearch ? ' · 联网校对中' : ''}
             </div>
           </motion.button>
         )}
@@ -216,24 +251,34 @@ export function SummaryView() {
 
         <div className="flex-1 overflow-y-auto space-y-2 pr-1">
           {filteredSessions.length === 0 ? (
-            <div className="text-center py-8 text-xs" style={{ color: 'var(--vk-text-tertiary)' }}>
-              {store.sessions.length === 0 ? '暂无录音，请先在「录音室」开始录制。' : '未找到匹配的录音会话'}
+            <div className="text-center py-8 text-xs space-y-2" style={{ color: 'var(--vk-text-tertiary)' }}>
+              <div>{sessions.length === 0 ? '暂无录音，请先在「录音室」开始录制。' : '未找到匹配的录音会话'}</div>
+              {sessions.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('studio')}
+                  className="vk-pressable px-3 py-1 rounded-xl text-xs font-semibold text-white"
+                  style={{ background: 'var(--vk-accent)' }}
+                >
+                  前往录音室
+                </button>
+              )}
             </div>
           ) : (
             filteredSessions.map((session) => {
               const selected = session.id === activeSession?.id;
-              const isRunningThis = runtime.summarizingSessionId === session.id;
+              const isRunningThis = summarizingSessionId === session.id;
               const isRecordingThis =
-                runtime.recordingStatus !== 'idle' && runtime.recordingSessionId === session.id;
+                recordingStatus !== 'idle' && recordingSessionId === session.id;
               const usedTpl = session.summaryTemplateId
-                ? store.templates.find((t) => t.id === session.summaryTemplateId)?.name
+                ? templates.find((t) => t.id === session.summaryTemplateId)?.name
                 : undefined;
 
               return (
                 <button
                   key={session.id}
                   type="button"
-                  onClick={() => store.setActiveSessionId(session.id)}
+                  onClick={() => setActiveSessionId(session.id)}
                   className="vk-pressable w-full text-left p-3 rounded-xl border transition-colors"
                   style={{
                     borderColor: selected ? 'var(--vk-accent)' : 'var(--vk-border)',
@@ -398,7 +443,11 @@ export function SummaryView() {
                 <select
                   aria-label="总结目标语言"
                   value={targetLanguage}
-                  onChange={(e) => setTargetLanguage(e.target.value as SupportedLanguageCode)}
+                  onChange={(e) => {
+                    const nextLang = e.target.value as SupportedLanguageCode;
+                    setTargetLanguage(nextLang);
+                    updateSettings({ summaryTargetLanguage: nextLang });
+                  }}
                   className="bg-transparent font-medium outline-none cursor-pointer"
                 >
                   {SUPPORTED_LANGUAGES.map((lang) => (
@@ -449,14 +498,14 @@ export function SummaryView() {
                 <select
                   aria-label="总结模板选择"
                   value={activeTemplate?.id ?? ''}
-                  disabled={store.templates.length === 0}
-                  onChange={(e) => store.setSelectedTemplateId(e.target.value)}
+                  disabled={templates.length === 0}
+                  onChange={(e) => setSelectedTemplateId(e.target.value)}
                   className="bg-transparent font-medium outline-none cursor-pointer max-w-[180px]"
                 >
-                  {store.templates.length === 0 ? (
+                  {templates.length === 0 ? (
                     <option value="">暂无模板</option>
                   ) : (
-                    store.templates.map((tpl) => (
+                    templates.map((tpl) => (
                       <option key={tpl.id} value={tpl.id}>
                         {tpl.name}
                         {tpl.isBuiltin ? '' : ' (自定义)'}
@@ -507,7 +556,7 @@ export function SummaryView() {
               {!webSearchAvailable && (
                 <button
                   type="button"
-                  onClick={() => store.setActiveTab('settings')}
+                  onClick={() => setActiveTab('settings')}
                   className="underline font-semibold"
                 >
                   前往配置外置搜索
@@ -528,8 +577,19 @@ export function SummaryView() {
 
         <div className="flex-1 overflow-y-auto pr-2">
           {!activeSession ? (
-            <div className="h-full flex items-center justify-center text-sm" style={{ color: 'var(--vk-text-tertiary)' }}>
-              请先在「录音室」录制一段音频，或在左侧会话列表中选择历史录音。
+            <div
+              className="h-full flex flex-col items-center justify-center gap-3 text-sm"
+              style={{ color: 'var(--vk-text-tertiary)' }}
+            >
+              <span>请先在「录音室」录制一段音频，或在左侧会话列表中选择历史录音。</span>
+              <button
+                type="button"
+                onClick={() => setActiveTab('studio')}
+                className="vk-pressable px-4 py-1.5 rounded-xl text-xs font-semibold text-white"
+                style={{ background: 'var(--vk-accent)' }}
+              >
+                前往录音室开始录制
+              </button>
             </div>
           ) : !activeSession.summaryMarkdown ? (
             <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto">
@@ -538,7 +598,7 @@ export function SummaryView() {
               </p>
               <p className="text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
                 {isCurrentSummarizing
-                  ? `正在使用「${summarizingTemplate?.name ?? activeTemplate?.name ?? ''}」生成${getLanguageOption(runtime.summarizingTargetLanguage ?? targetLanguage).name}总结，可自由浏览其他历史会话。`
+                  ? `正在使用「${summarizingTemplate?.name ?? activeTemplate?.name ?? ''}」生成${getLanguageOption(summarizingTargetLanguage ?? targetLanguage).name}总结，可自由浏览其他历史会话。`
                   : caps.claudeMcpEnabled
                     ? '当前选择的是 Claude Code / MCP 联动模式，请在「Agent 联动」页使用 /voice-summary 写回总结。'
                     : !activeTemplate
@@ -560,7 +620,7 @@ export function SummaryView() {
                 }
               }}
               dangerouslySetInnerHTML={{
-                __html: renderSafeMarkdown(activeSession.summaryMarkdown),
+                __html: renderedSummaryHtml,
               }}
             />
           )}

@@ -184,7 +184,7 @@ export function resolveAiAudioMultimodalDetail(
   >,
 ): { supported: boolean; source: AiMultimodalSource } {
   const meta = getAiProviderMeta(providerId);
-  const model = (config.model || meta.defaultModel || '').trim();
+  const model = config.model.trim();
 
   if (
     typeof config.detectedAudioMultimodal === 'boolean' &&
@@ -203,6 +203,10 @@ export function resolveAiAudioMultimodalDetail(
       supported: Boolean(config.supportsAudioMultimodalOverride),
       source: 'override',
     };
+  }
+
+  if (!model) {
+    return { supported: false, source: 'rule' };
   }
 
   switch (providerId) {
@@ -227,7 +231,7 @@ export function supportsNativeWebSearch(
   model?: string,
 ): { supported: boolean; label: string } {
   const meta = getAiProviderMeta(providerId);
-  const m = (model || meta.defaultModel || '').trim();
+  const m = (model ?? '').trim();
   switch (providerId) {
     case 'gemini':
       return { supported: true, label: 'Google Search 原生联网 (google_search)' };
@@ -250,6 +254,12 @@ export function supportsNativeWebSearch(
       }
       if (/compound/i.test(m)) {
         return { supported: true, label: 'Groq Compound 内置联网' };
+      }
+      if (!m) {
+        return {
+          supported: false,
+          label: '请先输入或拉取 Groq 模型（gpt-oss / compound 系列支持原生联网）',
+        };
       }
       return {
         supported: false,

@@ -5,8 +5,11 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+static STORAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub fn validate_session_id(session_id: &str) -> Result<(), String> {
     let ok = session_id.len() >= 3
@@ -64,12 +67,13 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("data.tmp");
-    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
+    let seq = STORAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
     fs::write(&tmp_path, bytes).map_err(|e| e.to_string())?;
-    if path.exists() {
+    if fs::rename(&tmp_path, path).is_err() {
         let _ = fs::remove_file(path);
+        fs::rename(&tmp_path, path).map_err(|e| e.to_string())?;
     }
-    fs::rename(&tmp_path, path).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -201,7 +205,9 @@ pub async fn read_session_live_queue(session_id: String) -> Result<Vec<LiveQueue
         if !queue_file.exists() {
             return Ok(Vec::new());
         }
-        let consuming_file = dir.join(format!("live_queue.consuming.{}.json", std::process::id()));
+        let seq = STORAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let consuming_file =
+            dir.join(format!("live_queue.consuming.{}.{seq}.json", std::process::id()));
         if consuming_file.exists() {
             let _ = fs::remove_file(&consuming_file);
         }
@@ -368,6 +374,43 @@ pub fn get_mcp_install_paths() -> McpInstallPaths {
     }
 }
 
+fn drain_wav_sample_blocks(
+    reader: &mut hound::WavReader<std::io::BufReader<std::fs::File>>,
+    spec: WavSpec,
+    block_frames: usize,
+    mut on_block: impl FnMut(&[f32]) -> Result<(), String>,
+) -> Result<(), String> {
+    let channels = spec.channels.max(1) as usize;
+    let block_samples = block_frames.max(1).saturating_mul(channels);
+    let mut buf = Vec::with_capacity(block_samples);
+    match spec.sample_format {
+        SampleFormat::Int => {
+            let max_val = ((1_i64 << (spec.bits_per_sample.saturating_sub(1))) - 1) as f32;
+            let denom = max_val.max(1.0);
+            for s in reader.samples::<i32>().filter_map(Result::ok) {
+                buf.push(s as f32 / denom);
+                if buf.len() >= block_samples {
+                    on_block(&buf)?;
+                    buf.clear();
+                }
+            }
+        }
+        SampleFormat::Float => {
+            for s in reader.samples::<f32>().filter_map(Result::ok) {
+                buf.push(s);
+                if buf.len() >= block_samples {
+                    on_block(&buf)?;
+                    buf.clear();
+                }
+            }
+        }
+    }
+    if !buf.is_empty() {
+        on_block(&buf)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn read_session_wav_16k_stereo_base64(
     session_id: String,
@@ -381,40 +424,37 @@ pub async fn read_session_wav_16k_stereo_base64(
             .map_err(|e| format!("读取本地音频失败: {e}"))?;
         let spec = reader.spec();
         let channels = spec.channels.max(1) as usize;
+        let total_frames = (reader.duration() as usize) / 1;
+        let est_16k_frames = ((total_frames as u64)
+            .saturating_mul(16000)
+            / u64::from(spec.sample_rate.max(1))) as usize;
 
-        let floats: Vec<f32> = match spec.sample_format {
-            SampleFormat::Int => {
-                let max_val = ((1_i64 << (spec.bits_per_sample.saturating_sub(1))) - 1) as f32;
-                reader
-                    .samples::<i32>()
-                    .filter_map(Result::ok)
-                    .map(|s| s as f32 / max_val.max(1.0))
-                    .collect()
-            }
-            SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
-        };
-
-        let frame_count = floats.len() / channels;
-        let mut mic_raw = Vec::with_capacity(frame_count);
-        let mut sys_raw = if channels >= 2 {
-            Vec::with_capacity(frame_count)
+        let mut mic_16k = Vec::with_capacity(est_16k_frames);
+        let mut sys_16k = if channels >= 2 {
+            Vec::with_capacity(est_16k_frames)
         } else {
             Vec::new()
         };
 
-        for frame in floats.chunks_exact(channels) {
-            mic_raw.push(frame[0]);
+        let block_frames = spec.sample_rate.max(1600) as usize;
+        let mut mic_block = Vec::with_capacity(block_frames);
+        let mut sys_block = Vec::with_capacity(block_frames);
+
+        drain_wav_sample_blocks(&mut reader, spec, block_frames, |interleaved| {
+            mic_block.clear();
+            sys_block.clear();
+            for frame in interleaved.chunks_exact(channels) {
+                mic_block.push(frame[0]);
+                if channels >= 2 {
+                    sys_block.push(frame[1]);
+                }
+            }
+            mic_16k.extend_from_slice(&resample_channel_linear(&mic_block, spec.sample_rate, 16000));
             if channels >= 2 {
-                sys_raw.push(frame[1]);
+                sys_16k.extend_from_slice(&resample_channel_linear(&sys_block, spec.sample_rate, 16000));
             }
-        }
-
-        let mic_16k = resample_channel_linear(&mic_raw, spec.sample_rate, 16000);
-        let sys_16k = if channels >= 2 {
-            resample_channel_linear(&sys_raw, spec.sample_rate, 16000)
-        } else {
-            Vec::new()
-        };
+            Ok(())
+        })?;
 
         Ok(StereoWav16kPayload {
             mic_i16_base64: encode_f32_to_i16_base64(&mic_16k),
@@ -437,44 +477,9 @@ pub async fn read_session_wav_16k_base64(session_id: String) -> Result<String, S
             .map_err(|e| format!("读取本地音频失败: {e}"))?;
         let spec = reader.spec();
         let channels = spec.channels.max(1) as usize;
-
-        let floats: Vec<f32> = match spec.sample_format {
-            SampleFormat::Int => {
-                let max_val = ((1_i64 << (spec.bits_per_sample.saturating_sub(1))) - 1) as f32;
-                reader
-                    .samples::<i32>()
-                    .filter_map(Result::ok)
-                    .map(|s| s as f32 / max_val.max(1.0))
-                    .collect()
-            }
-            SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
-        };
-
-        let mut mono = Vec::with_capacity(floats.len() / channels + 1);
-        for frame in floats.chunks(channels) {
-            let sum: f32 = frame.iter().copied().sum();
-            mono.push(sum / frame.len() as f32);
-        }
-
-        // 降至 16kHz 单声道 16-bit WAV 供多模态 AI 总结直传（大幅缩减载荷）
         let target_rate = 16000_u32;
-        let resampled: Vec<f32> = if spec.sample_rate == target_rate || mono.is_empty() {
-            mono
-        } else {
-            let ratio = spec.sample_rate as f64 / target_rate as f64;
-            let out_len = ((mono.len() as f64) / ratio).max(1.0) as usize;
-            let mut out = Vec::with_capacity(out_len);
-            for i in 0..out_len {
-                let pos = i as f64 * ratio;
-                let idx = (pos.floor() as usize).min(mono.len() - 1);
-                let next = (idx + 1).min(mono.len() - 1);
-                let frac = (pos - idx as f64) as f32;
-                out.push(mono[idx] * (1.0 - frac) + mono[next] * frac);
-            }
-            out
-        };
 
-        let mut cursor = Cursor::new(Vec::<u8>::with_capacity(resampled.len() * 2 + 64));
+        let mut cursor = Cursor::new(Vec::<u8>::with_capacity(64 * 1024));
         {
             let out_spec = WavSpec {
                 channels: 1,
@@ -483,10 +488,22 @@ pub async fn read_session_wav_16k_base64(session_id: String) -> Result<String, S
                 sample_format: SampleFormat::Int,
             };
             let mut writer = WavWriter::new(&mut cursor, out_spec).map_err(|e| e.to_string())?;
-            for s in resampled {
-                let clamped = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                writer.write_sample(clamped).map_err(|e| e.to_string())?;
-            }
+            let block_frames = spec.sample_rate.max(1600) as usize;
+            let mut mono_block = Vec::with_capacity(block_frames);
+
+            drain_wav_sample_blocks(&mut reader, spec, block_frames, |interleaved| {
+                mono_block.clear();
+                for frame in interleaved.chunks(channels) {
+                    let sum: f32 = frame.iter().copied().sum();
+                    mono_block.push(sum / frame.len() as f32);
+                }
+                let downsampled = resample_channel_linear(&mono_block, spec.sample_rate, target_rate);
+                for s in downsampled {
+                    let clamped = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                    writer.write_sample(clamped).map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            })?;
             writer.finalize().map_err(|e| e.to_string())?;
         }
 
@@ -540,6 +557,7 @@ struct LocalSttCommandFile {
 #[tauri::command]
 pub async fn save_local_stt_command(app: AppHandle, command: String) -> Result<bool, String> {
     if !command.trim().is_empty() {
+        crate::stt_local::parse_command_args(&command)?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         app.dialog()
             .message(format!(

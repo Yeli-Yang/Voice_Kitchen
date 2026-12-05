@@ -39,7 +39,7 @@
 
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
     "PingFang SC", "Segoe UI Variable", "Microsoft YaHei UI", system-ui, sans-serif;
-  font-size: 16px;
+  font-size: 100%;
   line-height: 1.5;
   color: var(--vk-text-primary);
   background-color: var(--vk-bg);
@@ -113,21 +113,39 @@ body.overlay-body #overlay-root {
 .vk-caption {
   font-size: 0.75rem;
   line-height: 1.35;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.015em;
 }
 
 /* Translucent Materials & Specular Top Edge */
 .vk-glass-chrome {
   background: var(--vk-surface-glass);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: blur(14px) saturate(165%);
+  -webkit-backdrop-filter: blur(14px) saturate(165%);
   border: 1px solid var(--vk-border);
   box-shadow: inset 0 1px 0 var(--vk-border-highlight), var(--vk-shadow-md);
 }
 
+.vk-glass-pill {
+  background: var(--vk-surface-glass);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--vk-border);
+  box-shadow: inset 0 1px 0 var(--vk-border-highlight), var(--vk-shadow-lg);
+}
+
 .vk-sidebar-material {
-  background: var(--vk-surface-solid);
+  background: var(--vk-surface-sidebar);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
   border-right: 1px solid var(--vk-border);
+}
+
+body,
+.vk-card,
+.vk-sidebar-material,
+.vk-glass-chrome,
+.vk-glass-pill {
+  transition: background-color 220ms ease, color 220ms ease, border-color 220ms ease;
 }
 
 select option {
@@ -280,6 +298,7 @@ select option {
 
 @media (prefers-reduced-transparency: reduce) {
   .vk-glass-chrome,
+  .vk-glass-pill,
   .vk-sidebar-material {
     background: var(--vk-surface-solid) !important;
     backdrop-filter: none !important;
@@ -291,9 +310,19 @@ select option {
   :root {
     --vk-border: rgba(0, 0, 0, 0.35);
     --vk-text-secondary: #1d1d1f;
+    --vk-text-tertiary: #424245;
   }
   :root[data-theme="dark"] {
     --vk-border: rgba(255, 255, 255, 0.42);
     --vk-text-secondary: #f5f5f7;
+    --vk-text-tertiary: #d1d1d6;
+  }
+  .vk-glass-chrome,
+  .vk-glass-pill,
+  .vk-sidebar-material {
+    background: var(--vk-surface-solid) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    border-width: 1.5px;
   }
 }

@@ -48,8 +48,10 @@ interface TranslateJob {
 }
 
 let mcpPollTimer: ReturnType<typeof setInterval> | null = null;
+let mcpPollInFlight = false;
 let startInFlight = false;
 let stopInFlight = false;
+let stopRequestedDuringStart = false;
 let limitWarningShown = false;
 let autoStopTriggered = false;
 let currentRecordingSessionId: string | null = null;
@@ -121,9 +123,42 @@ function schedulePersistSession(sessionId: string): void {
   if (existing) clearTimeout(existing);
   const timer = setTimeout(() => {
     persistTimers.delete(sessionId);
-    void persistSessionMetadata(sessionId);
+    void persistSessionMetadata(sessionId).catch(() => {});
   }, 1200);
   persistTimers.set(sessionId, timer);
+}
+
+async function pollMcpQueueOnce(sessionId: string): Promise<void> {
+  if (mcpPollInFlight) return;
+  mcpPollInFlight = true;
+  const bridge = getPlatformBridge();
+  try {
+    const updates = await bridge.readSessionLiveQueue(sessionId);
+    if (updates.length > 0) {
+      for (const item of updates) {
+        useAppStore.getState().updateSegmentTranslation(sessionId, item.segmentId, item.translation);
+      }
+      schedulePersistSession(sessionId);
+    }
+    const summarySync = await bridge.readSessionSummary(sessionId);
+    if (summarySync?.summaryMarkdown) {
+      const cur = useAppStore.getState().sessions.find((s) => s.id === sessionId);
+      if (cur && cur.summaryMarkdown !== summarySync.summaryMarkdown) {
+        useAppStore
+          .getState()
+          .updateSessionSummary(
+            sessionId,
+            summarySync.summaryMarkdown,
+            summarySync.summaryTemplateId || 'general-meeting',
+            'mcp-agent',
+          );
+      }
+    }
+  } catch {
+    // 忽略轮询瞬时读冲突
+  } finally {
+    mcpPollInFlight = false;
+  }
 }
 
 async function flushPersistSession(sessionId: string): Promise<void> {
@@ -179,7 +214,44 @@ function pumpChunkWorkers(): void {
   }
 }
 
+const TERMINAL_PUNCTUATION_RE = /[。！？.!?…]+["'”’）)]*\s*$/;
+const CJK_CHAR_RE = /[\u4e00-\u9fff\u3040-\u30ff]/;
+
+export function stitchTranscriptText(prevText: string, nextText: string): string {
+  const a = prevText.trimEnd();
+  const b = nextText.trimStart();
+  if (!a) return b;
+  if (!b) return a;
+  const lastChar = a.slice(-1);
+  const firstChar = b.slice(0, 1);
+  if (CJK_CHAR_RE.test(lastChar) || CJK_CHAR_RE.test(firstChar)) {
+    return `${a}${b}`;
+  }
+  return `${a} ${b}`;
+}
+
+export function shouldStitchSegments(
+  prev: TranscriptSegment | undefined,
+  next: Pick<TranscriptSegment, 'speakerId' | 'speakerRole' | 'startMs' | 'endMs'>,
+): boolean {
+  if (!prev || prev.speakerId === 'system') return false;
+  if (prev.speakerId !== next.speakerId || prev.speakerRole !== next.speakerRole) return false;
+  const gapMs = next.startMs - prev.endMs;
+  if (gapMs > 1800) return false;
+  if (next.endMs - prev.startMs > 25000) return false;
+  const trimmed = prev.text.trim();
+  if (!trimmed || trimmed.length >= 180) return false;
+  return !TERMINAL_PUNCTUATION_RE.test(trimmed);
+}
+
 function enqueueTranslateJob(job: TranslateJob): void {
+  const existingIdx = translateQueue.findIndex(
+    (item) => item.sessionId === job.sessionId && item.segmentId === job.segmentId,
+  );
+  if (existingIdx !== -1) {
+    translateQueue[existingIdx] = job;
+    return;
+  }
   if (translateQueue.length >= MAX_PENDING_TRANSLATIONS) {
     const dropped = translateQueue.shift();
     if (dropped) {
@@ -295,6 +367,7 @@ export async function startRecordingSession(): Promise<void> {
   };
 
   currentRecordingSessionId = sessionId;
+  stopRequestedDuringStart = false;
   limitWarningShown = false;
   autoStopTriggered = false;
   store.upsertSession(newSession);
@@ -302,8 +375,8 @@ export async function startRecordingSession(): Promise<void> {
   runtime.setRecordingSessionId(sessionId);
   runtime.setRecordingDurationMs(0);
   runtime.setAudioLevels(0, 0);
-  runtime.setPipelineStatus(null, null);
-  runtime.setRecordingStatus('recording');
+  runtime.setPipelineStatus('正在请求音频采集权限与初始化硬件…', null);
+  runtime.setRecordingStatus('starting');
 
   try {
     if (store.settings.showFloatingPill) {
@@ -314,32 +387,8 @@ export async function startRecordingSession(): Promise<void> {
 
     // 如果启用了 Claude Code / MCP 联动，定期轮询 MCP 写入的实时翻译队列与回写总结
     if (bridge.isDesktop && store.aiEnabled && store.activeAiId === 'claude-code-mcp') {
-      mcpPollTimer = setInterval(async () => {
-        try {
-          const updates = await bridge.readSessionLiveQueue(sessionId);
-          if (updates.length > 0) {
-            for (const item of updates) {
-              useAppStore.getState().updateSegmentTranslation(sessionId, item.segmentId, item.translation);
-            }
-            schedulePersistSession(sessionId);
-          }
-          const summarySync = await bridge.readSessionSummary(sessionId);
-          if (summarySync?.summaryMarkdown) {
-            const cur = useAppStore.getState().sessions.find((s) => s.id === sessionId);
-            if (cur && cur.summaryMarkdown !== summarySync.summaryMarkdown) {
-              useAppStore
-                .getState()
-                .updateSessionSummary(
-                  sessionId,
-                  summarySync.summaryMarkdown,
-                  summarySync.summaryTemplateId || 'general-meeting',
-                  'mcp-agent',
-                );
-            }
-          }
-        } catch {
-          // 忽略轮询瞬时读冲突
-        }
+      mcpPollTimer = setInterval(() => {
+        void pollMcpQueueOnce(sessionId);
       }, 1500);
     }
 
@@ -365,7 +414,7 @@ export async function startRecordingSession(): Promise<void> {
           limitWarningShown = true;
           autoStopTriggered = true;
           rt.setPipelineStatus('已达到单次录音 2 小时上限，正在自动停止并保存…');
-          void stopRecordingSession({ reason: 'limit-reached' });
+          void stopRecordingSession({ reason: 'limit-reached' }).catch(() => {});
         }
       },
       onChunk: (chunk) => {
@@ -375,6 +424,12 @@ export async function startRecordingSession(): Promise<void> {
         useRuntimeStore.getState().setPipelineStatus(null, msg);
       },
     });
+    runtime.setPipelineStatus(null, null);
+    runtime.setRecordingStatus('recording');
+    if (stopRequestedDuringStart) {
+      stopRequestedDuringStart = false;
+      void stopRecordingSession().catch(() => {});
+    }
   } catch (err) {
     clearMcpPollTimer();
     chunkQueue.length = 0;
@@ -422,20 +477,25 @@ export async function resumeRecordingSession(): Promise<void> {
 
 export async function stopRecordingSession(options?: {
   reason?: 'user' | 'limit-reached';
+  keepOverlay?: boolean;
 }): Promise<void> {
   const runtime = useRuntimeStore.getState();
+  if (runtime.recordingStatus === 'starting') {
+    stopRequestedDuringStart = true;
+    runtime.setPipelineStatus('正在等待授权完成后立即停止录音…');
+    return;
+  }
   if (runtime.recordingStatus === 'idle' || stopInFlight) return;
   stopInFlight = true;
   if (options?.reason === 'limit-reached') {
     autoStopTriggered = true;
   }
 
+  let stopCaptureError: string | null = null;
   try {
     const bridge = getPlatformBridge();
     const targetSessionId =
       currentRecordingSessionId || runtime.recordingSessionId || useAppStore.getState().activeSessionId;
-
-    clearMcpPollTimer();
 
     let captureResult: { wavBytes?: Uint8Array; wavPath?: string; wavSizeBytes?: number; durationMs: number } = {
       durationMs: runtime.recordingDurationMs,
@@ -443,14 +503,17 @@ export async function stopRecordingSession(options?: {
 
     try {
       captureResult = await bridge.stopCapture();
+    } catch (err) {
+      stopCaptureError = err instanceof Error ? err.message : String(err);
     } finally {
       currentRecordingSessionId = null;
+      stopRequestedDuringStart = false;
       limitWarningShown = false;
       autoStopTriggered = false;
       runtime.setRecordingSessionId(null);
       runtime.setRecordingStatus('idle');
       runtime.setAudioLevels(0, 0);
-      if (bridge.isDesktop) {
+      if (bridge.isDesktop && !options?.keepOverlay) {
         try {
           await bridge.setOverlayVisible(false, false);
         } catch {
@@ -458,6 +521,12 @@ export async function stopRecordingSession(options?: {
         }
       }
     }
+
+    // 停录时执行最后一次 MCP 增量拉取并关闭定时器，避免丢掉尾部译文与总结
+    if (bridge.isDesktop && targetSessionId && useAppStore.getState().activeAiId === 'claude-code-mcp') {
+      await pollMcpQueueOnce(targetSessionId);
+    }
+    clearMcpPollTimer();
 
     // 等待已冲刷的最后一段音频及排队中的 STT / 翻译任务完成
     if (
@@ -469,7 +538,9 @@ export async function stopRecordingSession(options?: {
       runtime.setPipelineStatus('正在完成最后一段字幕识别与翻译…');
       await waitForChunkQueueDrain(30000);
     }
-    if (options?.reason === 'limit-reached') {
+    if (stopCaptureError) {
+      runtime.setPipelineStatus(null, `音频封装保存出现异常（已尽量保留转写数据）：${stopCaptureError}`);
+    } else if (options?.reason === 'limit-reached') {
       runtime.setPipelineStatus(null, RECORDING_LIMIT_REACHED_MSG);
     } else {
       runtime.setPipelineStatus(null);
@@ -558,30 +629,65 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
         caps.aiReady &&
         state.activeAiId !== 'claude-code-mcp';
 
-      const seg: TranscriptSegment = {
-        id: `seg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      const latestSession = useAppStore.getState().sessions.find((s) => s.id === chunk.sessionId);
+      const prevSeg = latestSession?.segments[latestSession.segments.length - 1];
+      const nextMeta = {
         speakerId: effectiveSpeakerId,
-        speakerLabel: effectiveLabel,
         speakerRole: role,
         startMs: chunk.startMs,
         endMs: chunk.endMs,
-        text: res.text,
-        language: state.settings.sourceLanguage,
-        provider: state.activeSttId,
-        pendingTranslation: willTranslate,
       };
 
-      useAppStore.getState().appendSegment(chunk.sessionId, seg);
-      schedulePersistSession(chunk.sessionId);
+      if (prevSeg && shouldStitchSegments(prevSeg, nextMeta)) {
+        const mergedText = stitchTranscriptText(prevSeg.text, res.text);
+        const clearForMcp =
+          state.settings.liveTranslateEnabled && state.activeAiId === 'claude-code-mcp';
+        useAppStore
+          .getState()
+          .mergeLastSegment(
+            chunk.sessionId,
+            prevSeg.id,
+            mergedText,
+            chunk.endMs,
+            willTranslate,
+            clearForMcp,
+          );
+        schedulePersistSession(chunk.sessionId);
 
-      // 翻译投递至独立队列，立即释放 STT 并发槽位
-      if (willTranslate) {
-        enqueueTranslateJob({
-          sessionId: chunk.sessionId,
-          segmentId: seg.id,
+        if (willTranslate) {
+          enqueueTranslateJob({
+            sessionId: chunk.sessionId,
+            segmentId: prevSeg.id,
+            text: mergedText,
+            startMs: prevSeg.startMs,
+          });
+        }
+      } else {
+        const seg: TranscriptSegment = {
+          id: `seg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          speakerId: effectiveSpeakerId,
+          speakerLabel: effectiveLabel,
+          speakerRole: role,
+          startMs: chunk.startMs,
+          endMs: chunk.endMs,
           text: res.text,
-          startMs: seg.startMs,
-        });
+          language: state.settings.sourceLanguage,
+          provider: state.activeSttId,
+          pendingTranslation: willTranslate,
+        };
+
+        useAppStore.getState().appendSegment(chunk.sessionId, seg);
+        schedulePersistSession(chunk.sessionId);
+
+        // 翻译投递至独立队列，立即释放 STT 并发槽位
+        if (willTranslate) {
+          enqueueTranslateJob({
+            sessionId: chunk.sessionId,
+            segmentId: seg.id,
+            text: res.text,
+            startMs: seg.startMs,
+          });
+        }
       }
     } catch (err) {
       useRuntimeStore

@@ -131,12 +131,12 @@ pub fn run() {
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
             let toggle_rec = MenuItem::with_id(app, "toggle_rec", "开始 / 停止录音", true, None::<&str>)?;
             let toggle_pill = MenuItem::with_id(app, "toggle_pill", "显示 / 隐藏悬浮窗", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "退出语音厨房", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出 Voice Kitchen", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &toggle_rec, &toggle_pill, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("语音厨房 · Voice Kitchen")
+                .tooltip("Voice Kitchen")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
@@ -188,6 +188,11 @@ pub fn run() {
             }
             tray_builder.build(app)?;
 
+            // 运行时放行自定义 VOICE_KITCHEN_DATA_DIR 与默认数据目录以支持 asset:// / http://asset.localhost 本地 WAV 回放
+            let _ = app
+                .asset_protocol_scope()
+                .allow_directory(storage::data_root_dir(), true);
+
             // 自启传参 --minimized 时隐藏主窗口直接驻留系统托盘
             if std::env::args().any(|arg| arg == "--minimized") {
                 if let Some(w) = app.get_webview_window("main") {
@@ -205,6 +210,9 @@ pub fn run() {
                     }
                 },
             ) {
+                if let Ok(mut guard) = app.state::<AppRuntimeState>().current_shortcut.lock() {
+                    guard.clear();
+                }
                 eprintln!("注册默认全局快捷键 CommandOrControl+Shift+R 失败: {err}");
                 let _ = app.emit(
                     "vk-shortcut-error",
@@ -221,6 +229,9 @@ pub fn run() {
                     if state.minimize_to_tray.load(Ordering::Relaxed) {
                         api.prevent_close();
                         let _ = window.hide();
+                    } else {
+                        let _ = state.audio_manager.finalize_active_capture_sync(None);
+                        window.app_handle().exit(0);
                     }
                 }
             }

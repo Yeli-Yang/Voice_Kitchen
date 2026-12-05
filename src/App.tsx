@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MotionConfig } from 'motion/react';
 import {
@@ -26,11 +26,22 @@ import { useRuntimeStore } from './store/runtime-store';
 import { DraggablePillShell } from './components/SpringPrimitives';
 import { FloatingPill } from './components/FloatingPill';
 import { StudioView } from './components/StudioView';
-import { SummaryView } from './components/SummaryView';
-import { TemplatesView } from './components/TemplatesView';
-import { HistoryView } from './components/HistoryView';
-import { SettingsView } from './components/SettingsView';
-import { McpConnectView } from './components/McpConnectView';
+
+const SummaryView = lazy(() =>
+  import('./components/SummaryView').then((m) => ({ default: m.SummaryView })),
+);
+const TemplatesView = lazy(() =>
+  import('./components/TemplatesView').then((m) => ({ default: m.TemplatesView })),
+);
+const HistoryView = lazy(() =>
+  import('./components/HistoryView').then((m) => ({ default: m.HistoryView })),
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView })),
+);
+const McpConnectView = lazy(() =>
+  import('./components/McpConnectView').then((m) => ({ default: m.McpConnectView })),
+);
 
 const NAV_ITEMS: Array<{ id: ActiveNavTab; label: string; icon: typeof Mic }> = [
   { id: 'studio', label: '录音室', icon: Mic },
@@ -50,78 +61,61 @@ function resolveThemeName(settingTheme: 'system' | 'light' | 'dark'): 'light' | 
 }
 
 /**
- * 隔离高频状态向桌面端独立悬浮窗推送的订阅器：避免根组件 `App` 随 20fps 波形电平重渲染全部导航与主视图。
+ * 无重渲染同步器：通过 Zustand `.subscribe()` 与节流定时器向桌面端独立悬浮窗推送状态，零 React 重渲染开销。
  */
 function DesktopOverlaySync() {
-  const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
-  const recordingDurationMs = useRuntimeStore((s) => s.recordingDurationMs);
-  const micLevel = useRuntimeStore((s) => s.micLevel);
-  const sysLevel = useRuntimeStore((s) => s.sysLevel);
-  const pipelineError = useRuntimeStore((s) => s.pipelineError);
-
-  const sessions = useAppStore((s) => s.sessions);
-  const activeSessionId = useAppStore((s) => s.activeSessionId);
-  const liveSttEnabled = useAppStore((s) => s.settings.liveSttEnabled);
-  const liveTranslateEnabled = useAppStore((s) => s.settings.liveTranslateEnabled);
-  const themeSetting = useAppStore((s) => s.settings.theme);
-
-  const lastSyncRef = useRef(0);
-  const trailingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const activeSession = sessions.find((s) => s.id === activeSessionId);
-  const recentSegments = activeSession?.segments.slice(-5) ?? [];
-  const lastSegKey = recentSegments.map((s) => `${s.id}:${s.translation ?? ''}`).join('|');
-
   useEffect(() => {
+    let lastSentAt = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
     const emitNow = () => {
-      lastSyncRef.current = Date.now();
+      lastSentAt = Date.now();
+      const rt = useRuntimeStore.getState();
+      const app = useAppStore.getState();
+      const activeSession = app.sessions.find((s) => s.id === app.activeSessionId);
+      const recentSegments = activeSession?.segments.slice(-25) ?? [];
       void import('@tauri-apps/api/event').then(({ emit }) =>
         emit('vk-overlay-state', {
-          recordingStatus,
-          recordingDurationMs,
-          micLevel,
-          sysLevel,
-          liveSttEnabled,
-          liveTranslateEnabled,
+          recordingStatus: rt.recordingStatus,
+          recordingDurationMs: rt.recordingDurationMs,
+          micLevel: rt.micLevel,
+          sysLevel: rt.sysLevel,
+          liveSttEnabled: app.settings.liveSttEnabled,
+          liveTranslateEnabled: app.settings.liveTranslateEnabled,
           recentSegments,
-          pipelineError,
-          theme: resolveThemeName(themeSetting),
+          pipelineError: rt.pipelineError,
+          theme: resolveThemeName(app.settings.theme),
         }),
       );
     };
 
-    if (trailingTimerRef.current) {
-      clearTimeout(trailingTimerRef.current);
-      trailingTimerRef.current = null;
-    }
-
-    const elapsed = Date.now() - lastSyncRef.current;
-    if (elapsed >= 150 || recordingStatus !== 'recording') {
-      emitNow();
-    } else {
-      trailingTimerRef.current = setTimeout(() => {
-        trailingTimerRef.current = null;
+    const scheduleEmit = () => {
+      const rt = useRuntimeStore.getState();
+      const elapsed = Date.now() - lastSentAt;
+      if (elapsed >= 150 || rt.recordingStatus !== 'recording') {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
         emitNow();
-      }, 150 - elapsed);
-    }
-
-    return () => {
-      if (trailingTimerRef.current) {
-        clearTimeout(trailingTimerRef.current);
-        trailingTimerRef.current = null;
+      } else if (!timer) {
+        timer = setTimeout(() => {
+          timer = null;
+          emitNow();
+        }, 150 - elapsed);
       }
     };
-  }, [
-    recordingStatus,
-    recordingDurationMs,
-    micLevel,
-    sysLevel,
-    pipelineError,
-    liveSttEnabled,
-    liveTranslateEnabled,
-    themeSetting,
-    lastSegKey,
-  ]);
+
+    emitNow();
+    const unsubRuntime = useRuntimeStore.subscribe(scheduleEmit);
+    const unsubApp = useAppStore.subscribe(scheduleEmit);
+
+    return () => {
+      unsubRuntime();
+      unsubApp();
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
 
   return null;
 }
@@ -301,45 +295,73 @@ export function App() {
     void getPlatformBridge().saveTemplatesToDisk(JSON.stringify(templates));
   }, [isDesktop, templates]);
 
+  // Web 端快捷键支持 Ctrl/Cmd + Shift + R 开始/停止录音
+  useEffect(() => {
+    if (isDesktop) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'r') {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        e.preventDefault();
+        const status = useRuntimeStore.getState().recordingStatus;
+        if (status === 'idle') {
+          void startRecordingSession().catch(() => {});
+        } else if (status !== 'starting') {
+          void stopRecordingSession().catch(() => {});
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isDesktop]);
+
   // 监听桌面全局快捷键 / 托盘菜单 / 独立悬浮窗操作 / 采集异常事件
   useEffect(() => {
     if (!isDesktop) return;
-    let unlistenShortcut: (() => void) | undefined;
-    let unlistenOverlay: (() => void) | undefined;
-    let unlistenAudioErr: (() => void) | undefined;
-    let unlistenAudioLimit: (() => void) | undefined;
-    let unlistenShortcutErr: (() => void) | undefined;
+    let cancelled = false;
+    const unlisteners: Array<() => void> = [];
     void import('@tauri-apps/api/event').then(async ({ listen }) => {
-      unlistenShortcut = await listen('vk-toggle-recording-shortcut', () => {
+      const register = async <T,>(eventName: string, handler: (ev: { payload: T }) => void) => {
+        const fn = await listen<T>(eventName, handler);
+        if (cancelled) {
+          fn();
+        } else {
+          unlisteners.push(fn);
+        }
+      };
+      await register('vk-toggle-recording-shortcut', () => {
         const status = useRuntimeStore.getState().recordingStatus;
         if (status === 'idle') {
-          void startRecordingSession();
+          void startRecordingSession().catch(() => {});
         } else {
-          void stopRecordingSession();
+          void stopRecordingSession().catch(() => {});
         }
       });
-      unlistenAudioErr = await listen<string>('vk-audio-error', (ev) => {
+      await register<string>('vk-audio-error', (ev) => {
         useRuntimeStore.getState().setPipelineStatus(null, ev.payload);
       });
-      unlistenAudioLimit = await listen<number>('vk-audio-limit-reached', () => {
+      await register<number>('vk-audio-limit-reached', () => {
         if (useRuntimeStore.getState().recordingStatus !== 'idle') {
-          void stopRecordingSession({ reason: 'limit-reached' });
+          void stopRecordingSession({ reason: 'limit-reached' }).catch(() => {});
         }
       });
-      unlistenShortcutErr = await listen<string>('vk-shortcut-error', (ev) => {
+      await register<string>('vk-shortcut-error', (ev) => {
         useRuntimeStore.getState().setPipelineStatus(null, ev.payload);
       });
-      unlistenOverlay = await listen<string>('vk-overlay-action', (ev) => {
+      await register<string>('vk-overlay-action', (ev) => {
         const s = useAppStore.getState();
         switch (ev.payload) {
+          case 'start':
+            void startRecordingSession().catch(() => {});
+            break;
           case 'pause':
-            void pauseRecordingSession();
+            void pauseRecordingSession().catch(() => {});
             break;
           case 'resume':
-            void resumeRecordingSession();
+            void resumeRecordingSession().catch(() => {});
             break;
           case 'stop':
-            void stopRecordingSession();
+            void stopRecordingSession({ keepOverlay: true }).catch(() => {});
             break;
           case 'toggle-stt':
             s.updateSettings({ liveSttEnabled: !s.settings.liveSttEnabled });
@@ -351,11 +373,8 @@ export function App() {
       });
     });
     return () => {
-      unlistenShortcut?.();
-      unlistenOverlay?.();
-      unlistenAudioErr?.();
-      unlistenAudioLimit?.();
-      unlistenShortcutErr?.();
+      cancelled = true;
+      unlisteners.forEach((fn) => fn());
     };
   }, [isDesktop]);
 
@@ -375,9 +394,9 @@ export function App() {
                   <AudioWaveform className="w-5 h-5" />
                 </div>
                 <div>
-                  <h1 className="vk-display-title text-base">语音厨房</h1>
+                  <h1 className="vk-display-title text-base">Voice Kitchen</h1>
                   <div className="vk-caption" style={{ color: 'var(--vk-text-tertiary)' }}>
-                    Voice Kitchen · {isDesktop ? '桌面端' : 'Web 版'}
+                    {isDesktop ? '桌面端' : 'Web 版'}
                   </div>
                 </div>
               </div>
@@ -391,6 +410,7 @@ export function App() {
                   <button
                     key={item.id}
                     type="button"
+                    aria-current={active ? 'page' : undefined}
                     onClick={() => setActiveTab(item.id)}
                     className="vk-pressable shrink-0 md:w-full flex items-center gap-2 px-3 py-2 md:py-2.5 rounded-xl text-sm font-medium text-left"
                     style={{
@@ -454,12 +474,23 @@ export function App() {
         <main className="flex-1 min-w-0 p-3 md:p-5 overflow-hidden relative flex flex-col">
           {activeTab !== 'studio' && <NonStudioPipelineAlert />}
           <div className="flex-1 min-h-0">
-            {activeTab === 'studio' && <StudioView onOpenPip={handleOpenPipWindow} />}
-            {activeTab === 'summary' && <SummaryView />}
-            {activeTab === 'templates' && <TemplatesView />}
-            {activeTab === 'history' && <HistoryView />}
-            {activeTab === 'settings' && <SettingsView />}
-            {isDesktop && activeTab === 'mcp' && <McpConnectView />}
+            <Suspense
+              fallback={
+                <div
+                  className="h-full flex items-center justify-center text-xs"
+                  style={{ color: 'var(--vk-text-tertiary)' }}
+                >
+                  正在加载视图…
+                </div>
+              }
+            >
+              {activeTab === 'studio' && <StudioView onOpenPip={handleOpenPipWindow} />}
+              {activeTab === 'summary' && <SummaryView />}
+              {activeTab === 'templates' && <TemplatesView />}
+              {activeTab === 'history' && <HistoryView />}
+              {activeTab === 'settings' && <SettingsView />}
+              {isDesktop && activeTab === 'mcp' && <McpConnectView />}
+            </Suspense>
           </div>
 
           {/* Web 端录音时若未弹出系统 PiP 窗，自动显示页内可拖拽悬浮胶囊 */}

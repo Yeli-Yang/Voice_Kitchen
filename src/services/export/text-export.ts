@@ -1,24 +1,9 @@
-import { Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
+import type { Paragraph as DocxParagraph } from 'docx';
 import { getLanguageOption } from '../../config/languages';
 import type { RecordingSession } from '../../types/domain';
+import { formatTimestamp, sanitizeFilename } from '../../utils/time';
 
-export function sanitizeFilename(name: string): string {
-  const cleaned = name
-    .replace(/[\\/:*?"<>|]+/g, '-')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/^\.+|\.+$/g, '');
-  return cleaned || 'voice-kitchen-export';
-}
-
-export function formatTimestamp(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
-}
+export { formatTimestamp, sanitizeFilename };
 
 /**
  * 导出 STT 文本为 Markdown (.md)
@@ -70,11 +55,12 @@ export function buildMarkdownTranscript(session: RecordingSession): string {
  * 导出 STT 文本为标准 Word (.docx) 文档字节流
  */
 export async function buildDocxTranscript(session: RecordingSession): Promise<Uint8Array> {
+  const { Document, HeadingLevel, Packer, Paragraph, TextRun } = await import('docx');
   const srcLang = getLanguageOption(session.sourceLanguage).name;
   const tgtLang = getLanguageOption(session.targetLanguage).name;
   const created = new Date(session.createdAt).toLocaleString();
 
-  const children: Paragraph[] = [
+  const children: DocxParagraph[] = [
     new Paragraph({
       text: session.title,
       heading: HeadingLevel.HEADING_1,

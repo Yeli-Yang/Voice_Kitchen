@@ -1,4 +1,4 @@
-# 语音厨房 · Voice Kitchen
+# Voice Kitchen
 
 基于 **Tauri v2（Windows + macOS 原生桌面端）** 与 **Web（PWA 网页端）** 双发布架构打造，遵循 Apple Design 流体交互与层次材质设计理念。
 
@@ -16,15 +16,15 @@
 直接把下方任一极简提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI、Hermes、OpenClaw 等），Agent 会自动读取 [Install_for_Agent.md](https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md) 并完成全部下载、安装、部署与校验：
 
 - **本地安装桌面端**：
-  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我本地安装语音厨房客户端。
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我本地安装 Voice Kitchen 客户端。
 - **部署 Web 版到任意静态平台（Cloudflare / Vercel / Netlify 等）**：
-  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，把语音厨房 Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
 - **配置本地 MCP & Skills**：
-  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我配置语音厨房的本地 MCP 服务和配套 Skills。
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我配置 Voice Kitchen 的本地 MCP 服务和配套 Skills。
 - **全套一键部署**：
   > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
 - **学习使用与选配**：
-  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，告诉我语音厨房怎么用，并推荐最省钱的配置。
+  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，告诉我 Voice Kitchen 怎么用，并推荐最省钱的配置。
 
 ## 快速开始
 

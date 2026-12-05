@@ -24,17 +24,18 @@ function getPurifier(): PurifyLike | null {
     hooksRegistered = true;
     cachedPurifier.addHook('afterSanitizeAttributes', (node) => {
       if (node.tagName === 'IMG') {
-        const src = node.getAttribute('src') || '';
-        if (/^https?:\/\//i.test(src) || /^\s*javascript:/i.test(src)) {
+        const src = (node.getAttribute('src') || '').trim();
+        if (!/^data:image\//i.test(src)) {
           node.removeAttribute('src');
           node.setAttribute('alt', '[已拦截外部图片以防数据外泄]');
         }
       } else if (node.tagName === 'A') {
-        const href = node.getAttribute('href') || '';
-        if (/^https?:\/\//i.test(href)) {
+        const href = (node.getAttribute('href') || '').trim();
+        if (/^(?:https?:\/\/|mailto:|#)/i.test(href)) {
+          node.setAttribute('href', href);
           node.setAttribute('target', '_blank');
           node.setAttribute('rel', 'noopener noreferrer');
-        } else if (/^\s*javascript:/i.test(href) || /^\s*data:/i.test(href)) {
+        } else {
           node.removeAttribute('href');
         }
       }
@@ -63,6 +64,7 @@ export function renderSafeMarkdown(markdown: string): string {
   }
   return purifier.sanitize(rawHtml, {
     USE_PROFILES: { html: true },
+    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|#)/i,
     FORBID_TAGS: [
       'script',
       'style',
@@ -77,8 +79,18 @@ export function renderSafeMarkdown(markdown: string): string {
       'meta',
       'link',
       'base',
+      'video',
+      'audio',
+      'source',
+      'track',
+      'svg',
+      'math',
     ],
     FORBID_ATTR: [
+      'style',
+      'srcset',
+      'action',
+      'xlink:href',
       'onerror',
       'onload',
       'onclick',

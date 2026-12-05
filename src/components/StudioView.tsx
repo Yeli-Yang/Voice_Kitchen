@@ -25,11 +25,10 @@ import { getAiProviderMeta } from '../config/ai-providers';
 import { evaluateCapabilities, useAppStore } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
 import { getPlatformBridge } from '../services/platform';
+import { formatTimestamp, sanitizeFilename } from '../utils/time';
 import {
   buildDocxTranscript,
   buildMarkdownTranscript,
-  formatTimestamp,
-  sanitizeFilename,
 } from '../services/export/text-export';
 import { exportSummaryToPdf } from '../services/export/pdf-export';
 import {
@@ -43,6 +42,8 @@ import {
 } from '../services/recording-controller';
 import { WaveformVisualizer } from './WaveformVisualizer';
 import { APPLE_SPRING_CRISP, FreeBadge, MultimodalBadge } from './SpringPrimitives';
+
+export const AUTO_RETURN_LATEST_MS = 10_000;
 
 interface StudioViewProps {
   onOpenPip?: () => Promise<boolean>;
@@ -124,6 +125,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const sessions = useAppStore((s) => s.sessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const setSettingsSubTab = useAppStore((s) => s.setSettingsSubTab);
   const setActiveSttId = useAppStore((s) => s.setActiveSttId);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const renameSpeaker = useAppStore((s) => s.renameSpeaker);
@@ -144,10 +146,16 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const [textDraft, setTextDraft] = useState('');
   const [translationDraft, setTranslationDraft] = useState('');
   const [retranscribing, setRetranscribing] = useState(false);
+  const [segmentQuery, setSegmentQuery] = useState('');
+  const [speakerFilter, setSpeakerFilter] = useState<'all' | 'me' | 'remote'>('all');
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const stickBottomRef = useRef(true);
+  const autoReturnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const editingRef = useRef(false);
+  const hoveringListRef = useRef(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  editingRef.current = Boolean(editingTextSegmentId || editingSegmentId);
 
   const caps = evaluateCapabilities({
     sttEnabled,
@@ -163,12 +171,34 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const aiMeta = getAiProviderMeta(activeAiId);
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const segmentCount = activeSession?.segments.length ?? 0;
+  const lastSeg = activeSession?.segments[segmentCount - 1];
+  const streamScrollKey = `${activeSession?.id ?? ''}:${segmentCount}:${lastSeg?.id ?? ''}:${lastSeg?.text ?? ''}:${lastSeg?.translation ?? ''}`;
+
+  const clearAutoReturnTimer = () => {
+    if (autoReturnTimerRef.current) {
+      clearTimeout(autoReturnTimerRef.current);
+      autoReturnTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (bridge.isDesktop || !settings.captureMicAudio || !bridge.prewarmAudioPermission) return;
+    void bridge.prewarmAudioPermission().then((status) => {
+      if (status === 'denied') {
+        setStatusNotice('浏览器麦克风权限被拒绝，请在地址栏左侧允许麦克风后再开始录音');
+      }
+    });
+  }, [bridge, settings.captureMicAudio]);
 
   useEffect(() => {
     const el = listRef.current;
     if (!el || !stickBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [segmentCount]);
+  }, [streamScrollKey]);
+
+  useEffect(() => {
+    return () => clearAutoReturnTimer();
+  }, []);
 
   useEffect(() => {
     if (!statusNotice) return;
@@ -176,20 +206,45 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
     return () => clearTimeout(t);
   }, [statusNotice]);
 
+  const scrollToBottom = (smooth = true) => {
+    clearAutoReturnTimer();
+    const el = listRef.current;
+    if (!el) return;
+    if (smooth && typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+    stickBottomRef.current = true;
+    setShowScrollBottom(false);
+  };
+
+  const scheduleAutoReturn = () => {
+    clearAutoReturnTimer();
+    autoReturnTimerRef.current = setTimeout(() => {
+      const hasSelection =
+        typeof window !== 'undefined' && Boolean(window.getSelection()?.toString().trim());
+      if (editingRef.current || hoveringListRef.current || hasSelection) {
+        scheduleAutoReturn();
+        return;
+      }
+      scrollToBottom(true);
+    }, AUTO_RETURN_LATEST_MS);
+  };
+
   const handleListScroll = () => {
     const el = listRef.current;
     if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
-    stickBottomRef.current = nearBottom;
-    setShowScrollBottom(!nearBottom && segmentCount > 3);
-  };
-
-  const scrollToBottom = () => {
-    const el = listRef.current;
-    if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    stickBottomRef.current = true;
-    setShowScrollBottom(false);
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (nearBottom) {
+      clearAutoReturnTimer();
+      stickBottomRef.current = true;
+      setShowScrollBottom(false);
+    } else {
+      stickBottomRef.current = false;
+      setShowScrollBottom(segmentCount > 1);
+      scheduleAutoReturn();
+    }
   };
 
   const handleToggleRecord = async () => {
@@ -260,7 +315,6 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
   const handleRestorePrevious = async () => {
     if (!activeSession || !activeSession.previousSegmentsBackup?.length) return;
-    if (!window.confirm('确定恢复到上一次「重新转写」前的逐字稿版本吗？')) return;
     if (restorePreviousSegments(activeSession.id)) {
       const latest = useAppStore.getState().sessions.find((s) => s.id === activeSession.id);
       if (latest) {
@@ -297,7 +351,10 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           </span>
           <button
             type="button"
-            onClick={() => setActiveTab('settings')}
+            onClick={() => {
+              setSettingsSubTab('stt');
+              setActiveTab('settings');
+            }}
             className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium"
             style={{
               background: caps.sttReady ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
@@ -310,7 +367,10 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('settings')}
+            onClick={() => {
+              setSettingsSubTab('ai');
+              setActiveTab('settings');
+            }}
             className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium"
             style={{
               background: caps.aiReady ? 'var(--vk-indigo-soft)' : 'var(--vk-surface-subtle)',
@@ -412,7 +472,14 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
               <Mic className="w-3.5 h-3.5" style={{ color: 'var(--vk-accent)' }} />
               我方 (麦克风)
             </label>
-            <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer">
+            <label
+              className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
+              title={
+                bridge.isDesktop
+                  ? '采集本机系统声音（对方发言）'
+                  : '浏览器安全限制：开始录音时将默认聚焦「整个屏幕」并提示勾选系统音频（桌面端可零弹窗原生内录）'
+              }
+            >
               <input
                 type="checkbox"
                 checked={settings.captureSystemAudio}
@@ -442,10 +509,65 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           <StudioLiveMeter fallbackDurationMs={activeSession?.durationMs ?? 0} />
         </div>
 
+        {segmentCount > 0 && (
+          <div
+            className="px-5 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs"
+            style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
+          >
+            <input
+              type="search"
+              value={segmentQuery}
+              onChange={(e) => setSegmentQuery(e.target.value)}
+              placeholder="筛选本场字幕或译文关键词…"
+              className="px-2.5 py-1 rounded-lg border text-xs w-full sm:w-56"
+              style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)' }}
+            />
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: '全部发言人' },
+                  { id: 'me', label: '我方' },
+                  { id: 'remote', label: '对方' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  aria-pressed={speakerFilter === f.id}
+                  onClick={() => setSpeakerFilter(f.id)}
+                  className="vk-pressable px-2.5 py-1 rounded-lg font-medium border"
+                  style={{
+                    borderColor: speakerFilter === f.id ? 'var(--vk-accent)' : 'var(--vk-border)',
+                    background:
+                      speakerFilter === f.id ? 'var(--vk-accent-soft)' : 'var(--vk-surface-solid)',
+                    color:
+                      speakerFilter === f.id ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
+                  }}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* 字幕流区域 */}
         <div
           ref={listRef}
           onScroll={handleListScroll}
+          onMouseEnter={() => {
+            hoveringListRef.current = true;
+          }}
+          onMouseLeave={() => {
+            hoveringListRef.current = false;
+            if (!stickBottomRef.current) scheduleAutoReturn();
+          }}
+          onWheel={() => {
+            if (!stickBottomRef.current) scheduleAutoReturn();
+          }}
+          onTouchMove={() => {
+            if (!stickBottomRef.current) scheduleAutoReturn();
+          }}
           className="flex-1 overflow-y-auto p-5 space-y-2.5 vk-scroll-fade"
         >
           {!activeSession || activeSession.segments.length === 0 ? (
@@ -461,7 +583,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                         className="inline-block px-2 py-0.5 rounded-full text-xs font-semibold mb-1.5"
                         style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
                       >
-                        欢迎使用语音厨房 · 3 步快速就绪
+                        欢迎使用 Voice Kitchen · 3 步快速就绪
                       </span>
                       <h3 className="vk-section-title text-base">
                         选择最适合你的转写方案，或直接开始无损录音
@@ -520,7 +642,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                         type="button"
                         onClick={() => {
                           setActiveSttId('groq');
-                          updateSettings({ onboardingDismissed: true });
+                          setSettingsSubTab('stt');
                           setActiveTab('settings');
                         }}
                         className="vk-pressable w-full py-1.5 rounded-lg font-semibold text-white"
@@ -589,8 +711,19 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
               </div>
             )
           ) : (
-            activeSession.segments.map((seg, idx) => {
-              const isRecent = idx >= activeSession.segments.length - 6;
+            activeSession.segments
+              .filter((seg) => {
+                if (speakerFilter !== 'all' && seg.speakerRole !== speakerFilter) return false;
+                const q = segmentQuery.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  seg.text.toLowerCase().includes(q) ||
+                  (seg.translation ?? '').toLowerCase().includes(q) ||
+                  seg.speakerLabel.toLowerCase().includes(q)
+                );
+              })
+              .map((seg, idx, arr) => {
+              const isRecent = idx >= arr.length - 6;
               return (
                 <div
                   key={seg.id}
@@ -626,8 +759,8 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                             onKeyDown={(e) => {
                               if (e.key === 'Escape') setEditingSegmentId(null);
                             }}
-                            className="px-2 py-0.5 text-xs rounded-lg border bg-white dark:bg-zinc-900"
-                            style={{ borderColor: 'var(--vk-border)' }}
+                            className="px-2 py-0.5 text-xs rounded-lg border"
+                            style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)' }}
                           />
                           <button type="submit" className="text-xs font-medium" style={{ color: 'var(--vk-accent)' }}>
                             保存
@@ -703,8 +836,8 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                         onKeyDown={(e) => {
                           if (e.key === 'Escape') setEditingTextSegmentId(null);
                         }}
-                        className="w-full px-2.5 py-1.5 text-sm rounded-lg border bg-white dark:bg-zinc-900"
-                        style={{ borderColor: 'var(--vk-border)' }}
+                        className="w-full px-2.5 py-1.5 text-sm rounded-lg border"
+                        style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)' }}
                       />
                       {(seg.translation !== undefined || translationDraft) && (
                         <textarea
@@ -712,8 +845,8 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                           value={translationDraft}
                           onChange={(e) => setTranslationDraft(e.target.value)}
                           placeholder="可选：编辑对应译文"
-                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border bg-white dark:bg-zinc-900"
-                          style={{ borderColor: 'var(--vk-border)' }}
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border"
+                          style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)' }}
                         />
                       )}
                       <div className="flex justify-end gap-2">
@@ -756,11 +889,11 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         {showScrollBottom && (
           <button
             type="button"
-            onClick={scrollToBottom}
+            onClick={() => scrollToBottom(true)}
             className="vk-pressable absolute bottom-4 right-5 px-3 py-1.5 rounded-full text-xs font-semibold text-white shadow-md inline-flex items-center gap-1"
             style={{ background: 'var(--vk-accent)' }}
           >
-            <ArrowDown className="w-3.5 h-3.5" /> 回到最新
+            <ArrowDown className="w-3.5 h-3.5" /> 回到最新（10s 后自动返回）
           </button>
         )}
       </div>
@@ -810,7 +943,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
         {/* 主录音物理按压按钮 */}
         <div className="flex items-center gap-2.5">
-          {recordingStatus !== 'idle' && (
+          {recordingStatus !== 'idle' && recordingStatus !== 'starting' && (
             <button
               type="button"
               onClick={() =>
@@ -843,13 +976,25 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             onClick={() => void handleToggleRecord()}
             className="vk-pressable px-6 py-2.5 rounded-full text-sm font-semibold flex items-center gap-2 shadow-md disabled:opacity-45"
             style={{
-              background: recordingStatus === 'idle' ? 'var(--vk-red)' : 'var(--vk-text-primary)',
-              color: recordingStatus === 'idle' ? '#ffffff' : 'var(--vk-bg)',
+              background:
+                recordingStatus === 'idle'
+                  ? 'var(--vk-red)'
+                  : recordingStatus === 'starting'
+                    ? 'var(--vk-orange)'
+                    : 'var(--vk-text-primary)',
+              color:
+                recordingStatus === 'idle' || recordingStatus === 'starting'
+                  ? '#ffffff'
+                  : 'var(--vk-bg)',
             }}
           >
             {recordingStatus === 'idle' ? (
               <>
                 <Mic className="w-4 h-4" /> 开始录音
+              </>
+            ) : recordingStatus === 'starting' ? (
+              <>
+                <Square className="w-4 h-4 fill-current" /> 启动中 · 取消
               </>
             ) : (
               <>

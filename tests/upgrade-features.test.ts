@@ -39,6 +39,7 @@ import { BUILTIN_TEMPLATES } from '../src/config/templates';
 import {
   parseOpenAiResponsesOutput,
   summarizeSessionWithAi,
+  testWebSearchConnection,
 } from '../src/services/ai/ai-client';
 import {
   deriveModelsEndpoints,
@@ -60,7 +61,9 @@ import {
   RECORDING_LIMIT_REACHED_MSG,
   RECORDING_LIMIT_WARNING_MS,
   evaluateRecordingLimit,
+  shouldStitchSegments,
   startRecordingSession,
+  stitchTranscriptText,
   stopRecordingSession,
 } from '../src/services/recording-controller';
 import { buildAzureSttUrl, normalizeAzureEndpoint } from '../src/services/stt/azure';
@@ -1018,5 +1021,154 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
       useRuntimeStore.getState().resetRuntime();
       useRuntimeStore.getState().setPipelineStatus(null, null);
     }
+  });
+
+  it('supports v1.1.1 improvements: energy-trough VAD split, punctuation stitching, and unified search test', async () => {
+    // 1. Punctuation-aware sentence stitching
+    expect(stitchTranscriptText('我觉得这个方案', '可以先灰度发布')).toBe('我觉得这个方案可以先灰度发布');
+    expect(stitchTranscriptText('We should deploy', 'this change today.')).toBe(
+      'We should deploy this change today.',
+    );
+
+    const unfinishedPrev = {
+      id: 'seg-a',
+      speakerId: 'me',
+      speakerLabel: '我方',
+      speakerRole: 'me' as const,
+      startMs: 0,
+      endMs: 2000,
+      text: '这个需求我们计划明天',
+    };
+    expect(
+      shouldStitchSegments(unfinishedPrev, {
+        speakerId: 'me',
+        speakerRole: 'me',
+        startMs: 2600,
+        endMs: 4200,
+      }),
+    ).toBe(true);
+    expect(
+      shouldStitchSegments(
+        { ...unfinishedPrev, text: '这个需求明天上线。' },
+        { speakerId: 'me', speakerRole: 'me', startMs: 2400, endMs: 4000 },
+      ),
+    ).toBe(false);
+    expect(
+      shouldStitchSegments(unfinishedPrev, {
+        speakerId: 'remote',
+        speakerRole: 'remote',
+        startMs: 2400,
+        endMs: 4000,
+      }),
+    ).toBe(false);
+    expect(
+      shouldStitchSegments(unfinishedPrev, {
+        speakerId: 'me',
+        speakerRole: 'me',
+        startMs: 4500,
+        endMs: 6000,
+      }),
+    ).toBe(false);
+
+    // 2. Hard-cap energy-trough overlap split retains trailing speech without dropping frames
+    const vad = new DualChannelVadSegmenter({ captureSystem: false });
+    const first470 = makeTone(470, 0.2);
+    const quietDip = makeTone(5, 0.02); // low-energy trough inside the last 1.2s window
+    const tail25 = makeTone(25, 0.22); // pushes activeFrames to 500 -> triggers split
+    expect(vad.push(first470, new Float32Array(0), 14100)).toHaveLength(0);
+    expect(vad.push(quietDip, new Float32Array(0), 14250)).toHaveLength(0);
+    const splitChunks = vad.push(tail25, new Float32Array(0), 15000);
+    expect(splitChunks).toHaveLength(1);
+    const flushed = vad.flush(15000);
+    expect(flushed).toHaveLength(1); // tail frames were retained into next active utterance
+
+    // 3. Unified testWebSearchConnection adapts to auto / native-only / external-only
+    const fakeBridge = {
+      isDesktop: false,
+      platformName: 'web',
+      proxyHttp: vi.fn(async ({ url }) => {
+        if (url.includes('tavily.com')) {
+          return {
+            ok: true,
+            status: 200,
+            bodyText: JSON.stringify({
+              results: [{ title: 'Tauri Docs', url: 'https://v2.tauri.app', content: 'v2' }],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          bodyText: JSON.stringify({
+            choices: [{ message: { content: 'Tauri v2' } }],
+          }),
+        };
+      }),
+    } as unknown as PlatformBridge;
+
+    const autoBoth = await testWebSearchConnection({
+      webSearch: {
+        mode: 'auto',
+        externalProvider: 'tavily',
+        apiKey: 'tvly-test',
+        endpoint: '',
+        maxResults: 5,
+      },
+      aiProviderId: 'deepseek',
+      aiConfig: {
+        enabled: true,
+        apiKey: 'sk-ds',
+        endpoint: 'https://api.deepseek.com/chat/completions',
+        model: 'deepseek-chat',
+        customFormat: 'openai',
+      },
+      bridge: fakeBridge,
+    });
+    expect(autoBoth.ok).toBe(true);
+    expect(autoBoth.text).toContain('大模型原生搜索');
+    expect(autoBoth.text).toContain('外置搜索');
+
+    const nativeOnlyNoModel = await testWebSearchConnection({
+      webSearch: {
+        mode: 'native-only',
+        externalProvider: 'tavily',
+        apiKey: '',
+        endpoint: '',
+        maxResults: 5,
+      },
+      aiProviderId: 'gemini',
+      aiConfig: {
+        enabled: true,
+        apiKey: 'gem-key',
+        endpoint: 'https://generativelanguage.googleapis.com/v1beta',
+        model: '',
+        customFormat: 'openai',
+      },
+      bridge: fakeBridge,
+    });
+    expect(nativeOnlyNoModel.ok).toBe(false);
+    expect(nativeOnlyNoModel.text).toContain('模型名称');
+
+    // 4. Persist migrate preserves legacy keys/templates & strips cachedModels on partialize
+    const persistOpts = useAppStore.persist.getOptions();
+    const migrated = (await persistOpts.migrate?.(
+      { activeAiId: 'openai', sttConfigs: { openai: { apiKey: 'sk-legacy' } } },
+      0,
+    )) as Record<string, unknown>;
+    expect(migrated.activeAiId).toBe('openai');
+    useAppStore.getState().updateAiConfig('openai', {
+      cachedModels: [{ id: 'gpt-4o', supportsAudio: false, source: 'endpoint' }],
+    });
+    const partial = persistOpts.partialize?.(useAppStore.getState()) as {
+      aiConfigs?: Record<string, { cachedModels?: unknown }>;
+    };
+    expect(partial.aiConfigs?.openai?.cachedModels).toBeUndefined();
+
+    // 5. Echo gate decays when system track stops sending frames
+    const vadDecay = new DualChannelVadSegmenter({ captureSystem: true, echoGateEnabled: true });
+    vadDecay.push(makeTone(5, 0.04), makeTone(5, 0.25), 150);
+    vadDecay.push(makeTone(30, 0.04), new Float32Array(0), 1050);
+    const decayOut = vadDecay.push(new Float32Array(22 * VAD_FRAME_SAMPLES), new Float32Array(0), 1710);
+    expect(decayOut.map((c) => c.channel)).toEqual(['mic']);
   });
 });

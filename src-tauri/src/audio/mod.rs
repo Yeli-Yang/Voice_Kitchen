@@ -69,6 +69,8 @@ pub struct ActiveSessionBuffer {
     pub pause_started_at: Option<Instant>,
     pub last_chunk_ms: u64,
     pub limit_reached: bool,
+    pub mic_frames_seen: u64,
+    pub sys_frames_seen: u64,
 }
 
 impl ActiveSessionBuffer {
@@ -88,9 +90,9 @@ impl ActiveSessionBuffer {
     pub fn flush_audio_frames(&mut self, flush_all: bool) -> Result<(), String> {
         let count = if flush_all {
             self.write_mic.len().max(self.write_sys.len())
-        } else if !self.capture_mic {
+        } else if !self.capture_mic || (self.mic_frames_seen == 0 && self.write_sys.len() > 48000) {
             self.write_sys.len()
-        } else if !self.capture_system {
+        } else if !self.capture_system || (self.sys_frames_seen == 0 && self.write_mic.len() > 48000) {
             self.write_mic.len()
         } else {
             let common = self.write_mic.len().min(self.write_sys.len());
@@ -131,6 +133,8 @@ pub struct AudioCaptureManager {
     pub paused: Arc<AtomicBool>,
     pub generation: Arc<AtomicU64>,
     pub buffer: Arc<Mutex<Option<ActiveSessionBuffer>>>,
+    pub incoming_mic: Arc<Mutex<Vec<f32>>>,
+    pub incoming_sys: Arc<Mutex<Vec<f32>>>,
 }
 
 impl AudioCaptureManager {
@@ -140,7 +144,23 @@ impl AudioCaptureManager {
             paused: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
             buffer: Arc::new(Mutex::new(None)),
+            incoming_mic: Arc::new(Mutex::new(Vec::new())),
+            incoming_sys: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    pub fn drain_incoming_samples(&self) -> (Vec<f32>, Vec<f32>) {
+        let mic = self
+            .incoming_mic
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        let sys = self
+            .incoming_sys
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        (mic, sys)
     }
 
     pub fn active_session_id(&self) -> Option<String> {
@@ -161,6 +181,7 @@ impl AudioCaptureManager {
         let was_paused = self.paused.load(Ordering::SeqCst);
         self.running.store(false, Ordering::SeqCst);
         self.generation.fetch_add(1, Ordering::SeqCst);
+        let (tail_in_mic, tail_in_sys) = self.drain_incoming_samples();
 
         let mut session_buf = {
             let mut guard = self.buffer.lock().map_err(|e| e.to_string())?;
@@ -170,6 +191,19 @@ impl AudioCaptureManager {
         let Some(ref mut buf) = session_buf else {
             return Ok(None);
         };
+
+        if !buf.limit_reached {
+            if !tail_in_mic.is_empty() {
+                buf.mic_frames_seen = buf.mic_frames_seen.saturating_add(tail_in_mic.len() as u64);
+                buf.write_mic.extend_from_slice(&tail_in_mic);
+                buf.pending_mic.extend_from_slice(&tail_in_mic);
+            }
+            if !tail_in_sys.is_empty() {
+                buf.sys_frames_seen = buf.sys_frames_seen.saturating_add(tail_in_sys.len() as u64);
+                buf.write_sys.extend_from_slice(&tail_in_sys);
+                buf.pending_sys.extend_from_slice(&tail_in_sys);
+            }
+        }
 
         let duration_ms = buf.active_duration_ms(was_paused);
 
@@ -255,19 +289,15 @@ pub fn push_captured_samples(
     {
         return;
     }
-    if let Ok(mut guard) = mgr.buffer.lock() {
-        if let Some(buf) = guard.as_mut() {
-            if buf.limit_reached {
-                return;
-            }
-            if is_mic {
-                buf.write_mic.extend_from_slice(resampled);
-                buf.pending_mic.extend_from_slice(resampled);
-            } else {
-                buf.write_sys.extend_from_slice(resampled);
-                buf.pending_sys.extend_from_slice(resampled);
-            }
-        }
+    let target = if is_mic {
+        &mgr.incoming_mic
+    } else {
+        &mgr.incoming_sys
+    };
+    if let Ok(mut guard) = target.try_lock() {
+        guard.extend_from_slice(resampled);
+    } else if let Ok(mut guard) = target.lock() {
+        guard.extend_from_slice(resampled);
     }
 }
 
@@ -391,239 +421,285 @@ fn compute_rms(samples: &[f32]) -> f32 {
 }
 
 #[tauri::command]
-pub fn start_audio_capture(
+pub async fn start_audio_capture(
     app: AppHandle,
-    state: State<AppRuntimeState>,
+    state: State<'_, AppRuntimeState>,
     session_id: String,
     capture_mic: bool,
     capture_system: bool,
     echo_gate_enabled: Option<bool>,
 ) -> Result<(), String> {
     let mgr = state.audio_manager.clone();
-    if mgr.running.load(Ordering::SeqCst) {
-        return Err("已有正在进行的录音会话".into());
-    }
+    tokio::task::spawn_blocking(move || {
+        if mgr
+            .running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("已有正在进行的录音会话".into());
+        }
 
-    let session_dir = session_dir_checked(&session_id)?;
-    fs::create_dir_all(&session_dir).map_err(|e| e.to_string())?;
-    let wav_path = session_dir.join("audio.wav");
-    let spec = WavSpec {
-        channels: 2,
-        sample_rate: 48000,
-        bits_per_sample: 16,
-        sample_format: SampleFormat::Int,
-    };
-    let file = File::create(&wav_path).map_err(|e| format!("创建录音文件失败: {e}"))?;
-    let wav_writer =
-        WavWriter::new(BufWriter::new(file), spec).map_err(|e| format!("初始化 WAV 写入器失败: {e}"))?;
+        let init_res: Result<u64, String> = (|| {
+            let session_dir = session_dir_checked(&session_id)?;
+            fs::create_dir_all(&session_dir).map_err(|e| e.to_string())?;
+            let wav_path = session_dir.join("audio.wav");
+            let spec = WavSpec {
+                channels: 2,
+                sample_rate: 48000,
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+            };
+            let file = File::create(&wav_path).map_err(|e| format!("创建录音文件失败: {e}"))?;
+            let wav_writer = WavWriter::new(BufWriter::new(file), spec)
+                .map_err(|e| format!("初始化 WAV 写入器失败: {e}"))?;
 
-    let my_gen = mgr.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = mgr.drain_incoming_samples();
+            let my_gen = mgr.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            {
+                let mut guard = mgr.buffer.lock().map_err(|e| e.to_string())?;
+                *guard = Some(ActiveSessionBuffer {
+                    session_id: session_id.clone(),
+                    wav_path,
+                    wav_writer,
+                    frames_written: 0,
+                    write_mic: Vec::new(),
+                    write_sys: Vec::new(),
+                    pending_mic: Vec::new(),
+                    pending_sys: Vec::new(),
+                    last_mic_rms: 0.0,
+                    last_sys_rms: 0.0,
+                    capture_mic,
+                    capture_system,
+                    vad: DualChannelVad::new(echo_gate_enabled.unwrap_or(capture_system)),
+                    started_at: Instant::now(),
+                    paused_accum_ms: 0,
+                    pause_started_at: None,
+                    last_chunk_ms: 0,
+                    limit_reached: false,
+                    mic_frames_seen: 0,
+                    sys_frames_seen: 0,
+                });
+            }
+            mgr.paused.store(false, Ordering::SeqCst);
+            Ok(my_gen)
+        })();
 
-    {
-        let mut guard = mgr.buffer.lock().map_err(|e| e.to_string())?;
-        *guard = Some(ActiveSessionBuffer {
-            session_id: session_id.clone(),
-            wav_path,
-            wav_writer,
-            frames_written: 0,
-            write_mic: Vec::new(),
-            write_sys: Vec::new(),
-            pending_mic: Vec::new(),
-            pending_sys: Vec::new(),
-            last_mic_rms: 0.0,
-            last_sys_rms: 0.0,
+        let my_gen = match init_res {
+            Ok(g) => g,
+            Err(e) => {
+                mgr.running.store(false, Ordering::SeqCst);
+                return Err(e);
+            }
+        };
+
+        #[cfg(target_os = "windows")]
+        if let Err(e) = windows_loopback::spawn_windows_capture(
+            app.clone(),
+            mgr.clone(),
+            my_gen,
             capture_mic,
             capture_system,
-            vad: DualChannelVad::new(echo_gate_enabled.unwrap_or(capture_system)),
-            started_at: Instant::now(),
-            paused_accum_ms: 0,
-            pause_started_at: None,
-            last_chunk_ms: 0,
-            limit_reached: false,
+        ) {
+            mgr.running.store(false, Ordering::SeqCst);
+            if let Ok(mut guard) = mgr.buffer.lock() {
+                *guard = None;
+            }
+            return Err(e);
+        }
+
+        #[cfg(target_os = "macos")]
+        if let Err(e) = macos_loopback::spawn_macos_capture(
+            app.clone(),
+            mgr.clone(),
+            my_gen,
+            capture_mic,
+            capture_system,
+        ) {
+            mgr.running.store(false, Ordering::SeqCst);
+            if let Ok(mut guard) = mgr.buffer.lock() {
+                *guard = None;
+            }
+            return Err(e);
+        }
+
+        // 定期将无锁前置缓冲搬运至落盘 WAV、刷新文件头、发射实时电平并通过双轨独立 VAD 按句封片发送
+        let mgr_tick = mgr.clone();
+        std::thread::spawn(move || {
+            let mut last_header_flush = Instant::now();
+            let mut was_paused_loop = false;
+            let mut limit_emitted = false;
+            while mgr_tick.running.load(Ordering::SeqCst)
+                && mgr_tick.generation.load(Ordering::SeqCst) == my_gen
+            {
+                std::thread::sleep(Duration::from_millis(60));
+                let (in_mic, in_sys) = mgr_tick.drain_incoming_samples();
+                let is_paused_now = mgr_tick.paused.load(Ordering::SeqCst);
+                if is_paused_now {
+                    if !was_paused_loop {
+                        was_paused_loop = true;
+                        let mut pause_flush: Option<(String, Vec<VadEmittedChunk>)> = None;
+                        if let Ok(mut guard) = mgr_tick.buffer.lock() {
+                            if let Some(buf) = guard.as_mut() {
+                                let dur = buf.active_duration_ms(true);
+                                let mic_take = (buf.pending_mic.len() / 3) * 3;
+                                let sys_take = (buf.pending_sys.len() / 3) * 3;
+                                let mut chunks = Vec::new();
+                                if mic_take > 0 || sys_take > 0 {
+                                    let mic_48k: Vec<f32> = buf.pending_mic.drain(..mic_take).collect();
+                                    let sys_48k: Vec<f32> = buf.pending_sys.drain(..sys_take).collect();
+                                    let mic_16k = downsample_48k_box_to_16k(&mic_48k);
+                                    let sys_16k = downsample_48k_box_to_16k(&sys_48k);
+                                    chunks.extend(buf.vad.push(&mic_16k, &sys_16k, dur));
+                                }
+                                chunks.extend(buf.vad.flush(dur));
+                                if !chunks.is_empty() {
+                                    pause_flush = Some((buf.session_id.clone(), chunks));
+                                }
+                            }
+                        }
+                        if let Some((sid, chunks)) = pause_flush {
+                            for chunk in chunks {
+                                emit_vad_chunk(&app, &sid, chunk);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                was_paused_loop = false;
+
+                let mut maybe_level: Option<LevelPayload> = None;
+                let mut vad_chunks: Option<(String, Vec<VadEmittedChunk>)> = None;
+                let mut flush_err: Option<String> = None;
+                let mut hit_limit_now = false;
+
+                if let Ok(mut guard) = mgr_tick.buffer.lock() {
+                    if let Some(buf) = guard.as_mut() {
+                        if !buf.limit_reached {
+                            if !in_mic.is_empty() {
+                                buf.mic_frames_seen =
+                                    buf.mic_frames_seen.saturating_add(in_mic.len() as u64);
+                                buf.write_mic.extend_from_slice(&in_mic);
+                                buf.pending_mic.extend_from_slice(&in_mic);
+                            }
+                            if !in_sys.is_empty() {
+                                buf.sys_frames_seen =
+                                    buf.sys_frames_seen.saturating_add(in_sys.len() as u64);
+                                buf.write_sys.extend_from_slice(&in_sys);
+                                buf.pending_sys.extend_from_slice(&in_sys);
+                            }
+                        }
+
+                        if let Err(e) = buf.flush_audio_frames(false) {
+                            flush_err = Some(e);
+                        }
+                        // 每 2.5s 刷新一次 WAV 文件头，防止托盘退出/崩溃导致长度字段为 0
+                        if last_header_flush.elapsed() >= Duration::from_millis(2500) {
+                            let _ = buf.wav_writer.flush();
+                            last_header_flush = Instant::now();
+                        }
+
+                        let duration_ms = buf.active_duration_ms(false);
+                        if duration_ms >= MAX_RECORDING_DURATION_MS {
+                            buf.limit_reached = true;
+                            if !limit_emitted {
+                                hit_limit_now = true;
+                            }
+                        }
+                        if !buf.pending_mic.is_empty() {
+                            let tail_mic = &buf.pending_mic[buf.pending_mic.len().saturating_sub(2400)..];
+                            buf.last_mic_rms = (compute_rms(tail_mic) * 5.0).min(1.0);
+                        } else {
+                            buf.last_mic_rms *= 0.72;
+                        }
+                        if !buf.pending_sys.is_empty() {
+                            let tail_sys = &buf.pending_sys[buf.pending_sys.len().saturating_sub(2400)..];
+                            buf.last_sys_rms = (compute_rms(tail_sys) * 5.0).min(1.0);
+                        } else {
+                            buf.last_sys_rms *= 0.72;
+                        }
+
+                        maybe_level = Some(LevelPayload {
+                            mic_level: buf.last_mic_rms,
+                            sys_level: buf.last_sys_rms,
+                            duration_ms: duration_ms.min(MAX_RECORDING_DURATION_MS),
+                        });
+
+                        let mic_take = (buf.pending_mic.len() / 3) * 3;
+                        let sys_take = (buf.pending_sys.len() / 3) * 3;
+                        if mic_take > 0 || sys_take > 0 {
+                            let mic_48k: Vec<f32> = buf.pending_mic.drain(..mic_take).collect();
+                            let sys_48k: Vec<f32> = buf.pending_sys.drain(..sys_take).collect();
+                            let mic_16k = downsample_48k_box_to_16k(&mic_48k);
+                            let sys_16k = downsample_48k_box_to_16k(&sys_48k);
+                            let emitted = buf.vad.push(&mic_16k, &sys_16k, duration_ms);
+                            if !emitted.is_empty() {
+                                vad_chunks = Some((buf.session_id.clone(), emitted));
+                            }
+                        }
+                    }
+                }
+
+                if let Some(err) = flush_err {
+                    emit_audio_error(&app, format!("写入磁盘音频失败: {err}"));
+                }
+                if let Some(lvl) = maybe_level {
+                    let _ = app.emit("vk-audio-levels", lvl);
+                }
+                if hit_limit_now {
+                    limit_emitted = true;
+                    let _ = app.emit("vk-audio-limit-reached", MAX_RECORDING_DURATION_MS);
+                }
+                if let Some((sid, chunks)) = vad_chunks {
+                    for chunk in chunks {
+                        emit_vad_chunk(&app, &sid, chunk);
+                    }
+                }
+            }
         });
-    }
 
-    mgr.paused.store(false, Ordering::SeqCst);
-    mgr.running.store(true, Ordering::SeqCst);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 
-    #[cfg(target_os = "windows")]
-    if let Err(e) = windows_loopback::spawn_windows_capture(
-        app.clone(),
-        mgr.clone(),
-        my_gen,
-        capture_mic,
-        capture_system,
-    ) {
-        mgr.running.store(false, Ordering::SeqCst);
-        if let Ok(mut guard) = mgr.buffer.lock() {
-            *guard = None;
-        }
-        return Err(e);
-    }
-
-    #[cfg(target_os = "macos")]
-    if let Err(e) = macos_loopback::spawn_macos_capture(
-        app.clone(),
-        mgr.clone(),
-        my_gen,
-        capture_mic,
-        capture_system,
-    ) {
-        mgr.running.store(false, Ordering::SeqCst);
-        if let Ok(mut guard) = mgr.buffer.lock() {
-            *guard = None;
-        }
-        return Err(e);
-    }
-
-    // 定期流式落盘 WAV、刷新文件头、发射实时电平并通过双轨独立 VAD 按句封片发送
-    let mgr_tick = mgr.clone();
-    std::thread::spawn(move || {
-        let mut last_header_flush = Instant::now();
-        let mut was_paused_loop = false;
-        let mut limit_emitted = false;
-        while mgr_tick.running.load(Ordering::SeqCst)
-            && mgr_tick.generation.load(Ordering::SeqCst) == my_gen
-        {
-            std::thread::sleep(Duration::from_millis(60));
-            let is_paused_now = mgr_tick.paused.load(Ordering::SeqCst);
-            if is_paused_now {
-                if !was_paused_loop {
-                    was_paused_loop = true;
-                    let mut pause_flush: Option<(String, Vec<VadEmittedChunk>)> = None;
-                    if let Ok(mut guard) = mgr_tick.buffer.lock() {
-                        if let Some(buf) = guard.as_mut() {
-                            let dur = buf.active_duration_ms(true);
-                            let mic_take = (buf.pending_mic.len() / 3) * 3;
-                            let sys_take = (buf.pending_sys.len() / 3) * 3;
-                            let mut chunks = Vec::new();
-                            if mic_take > 0 || sys_take > 0 {
-                                let mic_48k: Vec<f32> = buf.pending_mic.drain(..mic_take).collect();
-                                let sys_48k: Vec<f32> = buf.pending_sys.drain(..sys_take).collect();
-                                let mic_16k = downsample_48k_box_to_16k(&mic_48k);
-                                let sys_16k = downsample_48k_box_to_16k(&sys_48k);
-                                chunks.extend(buf.vad.push(&mic_16k, &sys_16k, dur));
-                            }
-                            chunks.extend(buf.vad.flush(dur));
-                            if !chunks.is_empty() {
-                                pause_flush = Some((buf.session_id.clone(), chunks));
-                            }
-                        }
-                    }
-                    if let Some((sid, chunks)) = pause_flush {
-                        for chunk in chunks {
-                            emit_vad_chunk(&app, &sid, chunk);
-                        }
-                    }
-                }
-                continue;
-            }
-            was_paused_loop = false;
-
-            let mut maybe_level: Option<LevelPayload> = None;
-            let mut vad_chunks: Option<(String, Vec<VadEmittedChunk>)> = None;
-            let mut flush_err: Option<String> = None;
-            let mut hit_limit_now = false;
-
-            if let Ok(mut guard) = mgr_tick.buffer.lock() {
+#[tauri::command]
+pub async fn pause_audio_capture(state: State<'_, AppRuntimeState>) -> Result<(), String> {
+    let mgr = state.audio_manager.clone();
+    tokio::task::spawn_blocking(move || {
+        let was_paused = mgr.paused.swap(true, Ordering::SeqCst);
+        if !was_paused {
+            if let Ok(mut guard) = mgr.buffer.lock() {
                 if let Some(buf) = guard.as_mut() {
-                    if let Err(e) = buf.flush_audio_frames(false) {
-                        flush_err = Some(e);
-                    }
-                    // 每 2.5s 刷新一次 WAV 文件头，防止托盘退出/崩溃导致长度字段为 0
-                    if last_header_flush.elapsed() >= Duration::from_millis(2500) {
-                        let _ = buf.wav_writer.flush();
-                        last_header_flush = Instant::now();
-                    }
-
-                    let duration_ms = buf.active_duration_ms(false);
-                    if duration_ms >= MAX_RECORDING_DURATION_MS {
-                        buf.limit_reached = true;
-                        if !limit_emitted {
-                            hit_limit_now = true;
-                        }
-                    }
-                    if !buf.pending_mic.is_empty() {
-                        let tail_mic = &buf.pending_mic[buf.pending_mic.len().saturating_sub(2400)..];
-                        buf.last_mic_rms = (compute_rms(tail_mic) * 5.0).min(1.0);
-                    } else {
-                        buf.last_mic_rms *= 0.72;
-                    }
-                    if !buf.pending_sys.is_empty() {
-                        let tail_sys = &buf.pending_sys[buf.pending_sys.len().saturating_sub(2400)..];
-                        buf.last_sys_rms = (compute_rms(tail_sys) * 5.0).min(1.0);
-                    } else {
-                        buf.last_sys_rms *= 0.72;
-                    }
-
-                    maybe_level = Some(LevelPayload {
-                        mic_level: buf.last_mic_rms,
-                        sys_level: buf.last_sys_rms,
-                        duration_ms: duration_ms.min(MAX_RECORDING_DURATION_MS),
-                    });
-
-                    let mic_take = (buf.pending_mic.len() / 3) * 3;
-                    let sys_take = (buf.pending_sys.len() / 3) * 3;
-                    if mic_take > 0 || sys_take > 0 {
-                        let mic_48k: Vec<f32> = buf.pending_mic.drain(..mic_take).collect();
-                        let sys_48k: Vec<f32> = buf.pending_sys.drain(..sys_take).collect();
-                        let mic_16k = downsample_48k_box_to_16k(&mic_48k);
-                        let sys_16k = downsample_48k_box_to_16k(&sys_48k);
-                        let emitted = buf.vad.push(&mic_16k, &sys_16k, duration_ms);
-                        if !emitted.is_empty() {
-                            vad_chunks = Some((buf.session_id.clone(), emitted));
-                        }
-                    }
-                }
-            }
-
-            if let Some(err) = flush_err {
-                emit_audio_error(&app, format!("写入磁盘音频失败: {err}"));
-            }
-            if let Some(lvl) = maybe_level {
-                let _ = app.emit("vk-audio-levels", lvl);
-            }
-            if hit_limit_now {
-                limit_emitted = true;
-                let _ = app.emit("vk-audio-limit-reached", MAX_RECORDING_DURATION_MS);
-            }
-            if let Some((sid, chunks)) = vad_chunks {
-                for chunk in chunks {
-                    emit_vad_chunk(&app, &sid, chunk);
+                    buf.pause_started_at = Some(Instant::now());
                 }
             }
         }
-    });
-
-    Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn pause_audio_capture(state: State<AppRuntimeState>) {
-    let was_paused = state.audio_manager.paused.swap(true, Ordering::SeqCst);
-    if !was_paused {
-        if let Ok(mut guard) = state.audio_manager.buffer.lock() {
-            if let Some(buf) = guard.as_mut() {
-                buf.pause_started_at = Some(Instant::now());
-            }
-        }
-    }
-}
-
-#[tauri::command]
-pub fn resume_audio_capture(state: State<AppRuntimeState>) {
-    let was_paused = state.audio_manager.paused.swap(false, Ordering::SeqCst);
-    if was_paused {
-        if let Ok(mut guard) = state.audio_manager.buffer.lock() {
-            if let Some(buf) = guard.as_mut() {
-                if let Some(p) = buf.pause_started_at.take() {
-                    buf.paused_accum_ms = buf
-                        .paused_accum_ms
-                        .saturating_add(p.elapsed().as_millis() as u64);
+pub async fn resume_audio_capture(state: State<'_, AppRuntimeState>) -> Result<(), String> {
+    let mgr = state.audio_manager.clone();
+    tokio::task::spawn_blocking(move || {
+        let was_paused = mgr.paused.swap(false, Ordering::SeqCst);
+        if was_paused {
+            let _ = mgr.drain_incoming_samples();
+            if let Ok(mut guard) = mgr.buffer.lock() {
+                if let Some(buf) = guard.as_mut() {
+                    if let Some(p) = buf.pause_started_at.take() {
+                        buf.paused_accum_ms = buf
+                            .paused_accum_ms
+                            .saturating_add(p.elapsed().as_millis() as u64);
+                    }
                 }
             }
         }
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

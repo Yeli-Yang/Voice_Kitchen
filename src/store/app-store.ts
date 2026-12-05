@@ -18,7 +18,45 @@ import { BUILTIN_TEMPLATES } from '../config/templates';
 import { normalizeLanguageCode } from '../config/languages';
 import { isTauriEnvironment } from '../services/platform/platform-bridge';
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
+
+const safeLocalStorage: StateStorage = {
+  getItem: (name) => {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    try {
+      return window.localStorage.getItem(name);
+    } catch {
+      return null;
+    }
+  },
+  setItem: (name, value) => {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      window.localStorage.setItem(name, value);
+    } catch {
+      // 忽略 QuotaExceededError / 隐私模式只读异常，避免崩溃
+    }
+  },
+  removeItem: (name) => {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    try {
+      window.localStorage.removeItem(name);
+    } catch {
+      // ignore
+    }
+  },
+};
+
+function stripCachedModels(
+  aiConfigs: Record<AiProviderId, AiProviderConfig>,
+): Record<AiProviderId, AiProviderConfig> {
+  const out = {} as Record<AiProviderId, AiProviderConfig>;
+  for (const [k, v] of Object.entries(aiConfigs) as Array<[AiProviderId, AiProviderConfig]>) {
+    const { cachedModels: _omitted, ...rest } = v;
+    out[k] = rest;
+  }
+  return out;
+}
 
 const SESSION_SECRETS_KEY = 'voice-kitchen-session-secrets-v1';
 
@@ -116,7 +154,7 @@ function createInitialAiConfigs(): Record<AiProviderId, AiProviderConfig> {
       enabled: provider.id === DEFAULT_AI_PROVIDER,
       apiKey: '',
       endpoint: provider.defaultEndpoint ?? '',
-      model: provider.defaultModel,
+      model: '',
       customFormat: provider.format === 'claude' ? 'claude' : 'openai',
       supportsAudioMultimodalOverride: provider.supportsAudioMultimodal,
     };
@@ -165,13 +203,16 @@ export function evaluateCapabilities(params: {
 
   let aiReady = false;
   const claudeMcpEnabled = params.aiEnabled && params.activeAiId === 'claude-code-mcp';
+  const hasAiModel = Boolean(params.aiConfig.model.trim());
   if (params.aiEnabled) {
-    if (aiMeta.id === 'ollama' || aiMeta.id === 'claude-code-mcp') {
+    if (claudeMcpEnabled) {
       aiReady = true;
+    } else if (aiMeta.id === 'ollama') {
+      aiReady = hasAiModel;
     } else if (aiMeta.id === 'custom-openai' || aiMeta.id === 'custom-claude') {
-      aiReady = Boolean(params.aiConfig.endpoint.trim() && params.aiConfig.apiKey.trim());
+      aiReady = Boolean(params.aiConfig.endpoint.trim() && params.aiConfig.apiKey.trim() && hasAiModel);
     } else {
-      aiReady = Boolean(params.aiConfig.apiKey.trim());
+      aiReady = Boolean(params.aiConfig.apiKey.trim() && hasAiModel);
     }
   }
 
@@ -201,10 +242,13 @@ export function evaluateCapabilities(params: {
 }
 
 export type ActiveNavTab = 'studio' | 'summary' | 'templates' | 'history' | 'settings' | 'mcp';
+export type SettingsSubTab = 'stt' | 'ai' | 'system';
 
 interface AppState {
   activeTab: ActiveNavTab;
   setActiveTab: (tab: ActiveNavTab) => void;
+  settingsSubTab: SettingsSubTab;
+  setSettingsSubTab: (subTab: SettingsSubTab) => void;
 
   sttEnabled: boolean;
   setSttEnabled: (enabled: boolean) => void;
@@ -244,6 +288,14 @@ interface AppState {
   replaceSessionSegments: (sessionId: string, segments: TranscriptSegment[], saveBackup?: boolean) => void;
   restorePreviousSegments: (sessionId: string) => boolean;
   appendSegment: (sessionId: string, segment: TranscriptSegment) => void;
+  mergeLastSegment: (
+    sessionId: string,
+    segmentId: string,
+    mergedText: string,
+    endMs: number,
+    pendingTranslation: boolean,
+    clearTranslation?: boolean,
+  ) => void;
   updateSegmentText: (sessionId: string, segmentId: string, text: string, translation?: string) => void;
   updateSegmentTranslation: (sessionId: string, segmentId: string, translation: string) => void;
   clearSegmentPendingTranslation: (sessionId: string, segmentId: string) => void;
@@ -268,6 +320,8 @@ export const useAppStore = create<AppState>()(
     (set) => ({
       activeTab: 'studio',
       setActiveTab: (activeTab) => set({ activeTab }),
+      settingsSubTab: 'stt',
+      setSettingsSubTab: (settingsSubTab) => set({ settingsSubTab }),
 
       sttEnabled: true,
       setSttEnabled: (sttEnabled) => set({ sttEnabled }),
@@ -306,7 +360,8 @@ export const useAppStore = create<AppState>()(
         liveSttEnabled: true,
         liveTranslateEnabled: false,
         sourceLanguage: 'zh-CN',
-        targetLanguage: 'en-US',
+        targetLanguage: 'zh-CN',
+        summaryTargetLanguage: 'zh-CN',
         exportDirectory: '',
         sessionOnlyKeys: false,
         onboardingDismissed: false,
@@ -478,6 +533,34 @@ export const useAppStore = create<AppState>()(
               : s,
           ),
         })),
+      mergeLastSegment: (
+        sessionId,
+        segmentId,
+        mergedText,
+        endMs,
+        pendingTranslation,
+        clearTranslation = false,
+      ) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  segments: s.segments.map((seg) =>
+                    seg.id === segmentId
+                      ? {
+                          ...seg,
+                          text: mergedText,
+                          endMs: Math.max(seg.endMs, endMs),
+                          pendingTranslation,
+                          ...(pendingTranslation || clearTranslation ? { translation: undefined } : {}),
+                        }
+                      : seg,
+                  ),
+                }
+              : s,
+          ),
+        })),
       updateSegmentText: (sessionId, segmentId, text, translation) =>
         set((state) => ({
           sessions: state.sessions.map((s) =>
@@ -564,6 +647,13 @@ export const useAppStore = create<AppState>()(
     {
       name: 'voice-kitchen-storage-v1',
       version: 2,
+      storage: createJSONStorage(() => safeLocalStorage),
+      migrate: (persistedState: unknown) => {
+        if (!persistedState || typeof persistedState !== 'object') {
+          return {};
+        }
+        return persistedState as Partial<AppState>;
+      },
       partialize: (state) => {
         const useSessionOnly = !isTauriEnvironment() && Boolean(state.settings.sessionOnlyKeys);
         if (useSessionOnly) {
@@ -579,13 +669,14 @@ export const useAppStore = create<AppState>()(
             // ignore
           }
         }
+        const sanitizedAi = stripCachedModels(state.aiConfigs);
         return {
           sttEnabled: state.sttEnabled,
           activeSttId: state.activeSttId,
           sttConfigs: useSessionOnly ? redactSttConfigs(state.sttConfigs) : state.sttConfigs,
           aiEnabled: state.aiEnabled,
           activeAiId: state.activeAiId,
-          aiConfigs: useSessionOnly ? redactAiConfigs(state.aiConfigs) : state.aiConfigs,
+          aiConfigs: useSessionOnly ? redactAiConfigs(sanitizedAi) : sanitizedAi,
           settings: useSessionOnly
             ? {
                 ...state.settings,
@@ -618,7 +709,11 @@ export const useAppStore = create<AppState>()(
           ...currentState.settings,
           ...(persisted.settings ?? {}),
           sourceLanguage: normalizeLanguageCode(persisted.settings?.sourceLanguage, 'zh-CN'),
-          targetLanguage: normalizeLanguageCode(persisted.settings?.targetLanguage, 'en-US'),
+          targetLanguage: normalizeLanguageCode(persisted.settings?.targetLanguage, 'zh-CN'),
+          summaryTargetLanguage: normalizeLanguageCode(
+            persisted.settings?.summaryTargetLanguage,
+            'zh-CN',
+          ),
           webSearch: {
             ...DEFAULT_WEB_SEARCH_SETTINGS,
             ...(persisted.settings?.webSearch ?? {}),

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Check,
@@ -19,7 +19,7 @@ import {
   supportsNativeWebSearch,
 } from '../config/ai-providers';
 import { STT_PROVIDERS, getSttProviderMeta } from '../config/stt-providers';
-import { runAiTextCompletion } from '../services/ai/ai-client';
+import { runAiTextCompletion, testWebSearchConnection } from '../services/ai/ai-client';
 import {
   fetchProviderModels,
   inspectOllamaModelAudioSupport,
@@ -28,7 +28,6 @@ import {
 import {
   EXTERNAL_SEARCH_PROVIDERS,
   getExternalSearchProviderMeta,
-  testExternalSearchConnection,
 } from '../services/ai/web-search';
 import { testSttConnection } from '../services/stt';
 import { normalizeAzureEndpoint } from '../services/stt/azure';
@@ -45,9 +44,46 @@ import type {
 import { APPLE_SPRING_CRISP, FreeBadge, MultimodalBadge } from './SpringPrimitives';
 
 export function SettingsView() {
-  const store = useAppStore();
+  const sttEnabled = useAppStore((s) => s.sttEnabled);
+  const setSttEnabled = useAppStore((s) => s.setSttEnabled);
+  const activeSttId = useAppStore((s) => s.activeSttId);
+  const setActiveSttId = useAppStore((s) => s.setActiveSttId);
+  const activeSttConfig = useAppStore((s) => s.sttConfigs[s.activeSttId]);
+  const updateSttConfig = useAppStore((s) => s.updateSttConfig);
+
+  const aiEnabled = useAppStore((s) => s.aiEnabled);
+  const setAiEnabled = useAppStore((s) => s.setAiEnabled);
+  const activeAiId = useAppStore((s) => s.activeAiId);
+  const setActiveAiId = useAppStore((s) => s.setActiveAiId);
+  const aiConfigs = useAppStore((s) => s.aiConfigs);
+  const activeAiConfig = useAppStore((s) => s.aiConfigs[s.activeAiId]);
+  const updateAiConfig = useAppStore((s) => s.updateAiConfig);
+
+  const settings = useAppStore((s) => s.settings);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const settingsSubTab = useAppStore((s) => s.settingsSubTab);
+  const setSettingsSubTab = useAppStore((s) => s.setSettingsSubTab);
+  const setActiveTab = useAppStore((s) => s.setActiveTab);
+
+  const store = {
+    sttEnabled,
+    setSttEnabled,
+    activeSttId,
+    setActiveSttId,
+    updateSttConfig,
+    aiEnabled,
+    setAiEnabled,
+    activeAiId,
+    setActiveAiId,
+    aiConfigs,
+    updateAiConfig,
+    settings,
+    updateSettings,
+    setActiveTab,
+  };
   const bridge = getPlatformBridge();
-  const [subTab, setSubTab] = useState<'stt' | 'ai' | 'system'>('stt');
+  const subTab = settingsSubTab;
+  const setSubTab = setSettingsSubTab;
   const [testResult, setTestResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [fetchingModels, setFetchingModels] = useState(false);
@@ -75,16 +111,14 @@ export function SettingsView() {
     if (!bridge.isDesktop && (store.activeSttId === 'local-whisper' || store.activeSttId === 'local-command')) {
       store.setActiveSttId('azure-china');
     }
-    if (!bridge.isDesktop && store.activeAiId === 'claude-code-mcp') {
-      store.setActiveAiId('gemini');
+    if (!bridge.isDesktop && activeAiId === 'claude-code-mcp') {
+      setActiveAiId('gemini');
     }
-  }, [bridge.isDesktop, subTab, store]);
+  }, [bridge.isDesktop, subTab, setSubTab, activeSttId, setActiveSttId, activeAiId, setActiveAiId]);
 
   const activeSttMeta = getSttProviderMeta(store.activeSttId);
-  const activeSttConfig = store.sttConfigs[store.activeSttId];
 
   const activeAiMeta = getAiProviderMeta(store.activeAiId);
-  const activeAiConfig = store.aiConfigs[store.activeAiId];
 
   const [sttDraft, setSttDraft] = useState<SttProviderConfig>(activeSttConfig);
   const [aiDraft, setAiDraft] = useState<AiProviderConfig>(activeAiConfig);
@@ -108,9 +142,25 @@ export function SettingsView() {
   }, [store.activeSttId, store.activeAiId, subTab]);
 
   useEffect(() => {
-    setSysDraft(store.settings);
+    setSysDraft((prev) => ({
+      ...prev,
+      theme: store.settings.theme,
+      sessionOnlyKeys: store.settings.sessionOnlyKeys,
+      sourceLanguage: store.settings.sourceLanguage,
+      targetLanguage: store.settings.targetLanguage,
+      summaryTargetLanguage: store.settings.summaryTargetLanguage,
+    }));
+  }, [
+    store.settings.theme,
+    store.settings.sessionOnlyKeys,
+    store.settings.sourceLanguage,
+    store.settings.targetLanguage,
+    store.settings.summaryTargetLanguage,
+  ]);
+
+  useEffect(() => {
     setWebSearchDraft(store.settings.webSearch ?? DEFAULT_WEB_SEARCH_SETTINGS);
-  }, [store.settings]);
+  }, [store.settings.webSearch]);
 
   const isSttDirty = JSON.stringify(sttDraft) !== JSON.stringify(activeSttConfig);
   const isAiDirty = JSON.stringify(aiDraft) !== JSON.stringify(activeAiConfig);
@@ -153,8 +203,13 @@ export function SettingsView() {
     setTestingWebSearch(true);
     setWebSearchTestResult(null);
     try {
-      const msg = await testExternalSearchConnection(webSearchDraft, bridge);
-      setWebSearchTestResult({ ok: true, text: msg });
+      const res = await testWebSearchConnection({
+        webSearch: webSearchDraft,
+        aiProviderId: store.activeAiId,
+        aiConfig: aiDraft,
+        bridge,
+      });
+      setWebSearchTestResult(res);
     } catch (err) {
       setWebSearchTestResult({
         ok: false,
@@ -200,6 +255,10 @@ export function SettingsView() {
   };
 
   const handleTestAi = async () => {
+    if (store.activeAiId !== 'claude-code-mcp' && !aiDraft.model.trim()) {
+      setTestResult('请先输入模型名称，或点击「拉取模型列表」从端点选择模型');
+      return;
+    }
     setTesting(true);
     setTestResult(null);
     try {
@@ -221,8 +280,8 @@ export function SettingsView() {
     setModelNotice(null);
     try {
       const models = await fetchProviderModels(store.activeAiId, aiDraft, bridge);
-      const currentModel = (aiDraft.model || activeAiMeta.defaultModel).trim();
-      const matched = models.find((m) => m.id === currentModel);
+      const currentModel = aiDraft.model.trim();
+      const matched = currentModel ? models.find((m) => m.id === currentModel) : undefined;
       setAiDraft((prev) => ({
         ...prev,
         cachedModels: models,
@@ -297,9 +356,16 @@ export function SettingsView() {
   };
 
   const handleProbeAudio = async () => {
+    const effectiveModel = aiDraft.model.trim();
+    if (!effectiveModel) {
+      setModelNotice({
+        ok: false,
+        text: '请先输入模型名称，或点击「拉取模型列表」从端点选择模型',
+      });
+      return;
+    }
     setProbingAudio(true);
     setModelNotice(null);
-    const effectiveModel = (aiDraft.model || activeAiMeta.defaultModel).trim();
     try {
       const res = await probeModelAudioMultimodal(store.activeAiId, aiDraft, bridge);
       setAiDraft((prev) => ({
@@ -335,6 +401,29 @@ export function SettingsView() {
     override: '手动指定',
     rule: '规则推断',
   };
+
+  const saveHandlerRef = useRef<() => void>(() => {});
+  saveHandlerRef.current = () => {
+    if (subTab === 'stt') {
+      void handleSaveStt();
+    } else if (subTab === 'ai') {
+      if (isWebSearchDirty) handleSaveWebSearch();
+      if (isAiDirty || !isWebSearchDirty) handleSaveAi();
+    } else if (subTab === 'system') {
+      void handleSaveSystem();
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveHandlerRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   return (
     <div className="flex flex-col h-full gap-4 min-h-0">
@@ -789,7 +878,7 @@ export function SettingsView() {
                             : {}),
                         }));
                       }}
-                      placeholder={activeAiMeta.defaultModel}
+                      placeholder="请输入模型名称，或点击上方「拉取模型列表」从端点选择"
                       className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
                       style={{ borderColor: 'var(--vk-border)' }}
                     />
@@ -895,7 +984,7 @@ export function SettingsView() {
                     style={{ borderColor: 'var(--vk-border)' }}
                   >
                     <PlayCircle className="w-3.5 h-3.5" />
-                    {testingWebSearch ? '测试中…' : '测试外置搜索'}
+                    {testingWebSearch ? '测试中…' : '测试搜索'}
                   </button>
                   <button
                     type="button"
@@ -1046,7 +1135,7 @@ export function SettingsView() {
 
               {webSearchTestResult && (
                 <div
-                  className="px-3 py-2 rounded-xl text-xs"
+                  className="px-3 py-2 rounded-xl text-xs whitespace-pre-line"
                   style={{
                     background: webSearchTestResult.ok ? 'var(--vk-green-soft)' : 'var(--vk-red-soft)',
                     color: webSearchTestResult.ok ? 'var(--vk-green)' : 'var(--vk-red)',

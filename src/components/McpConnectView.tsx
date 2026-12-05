@@ -71,7 +71,7 @@ export function McpConnectView() {
           <div>
             <h2 className="vk-section-title text-base">100% 合规本地 MCP 联动（零 OAuth · 零 API 反代）</h2>
             <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--vk-text-secondary)' }}>
-              语音厨房绝不读取或复用任何消费级订阅 OAuth Token，也不会后台代理 Claude 订阅接口。所有联动均通过开放的
+              Voice Kitchen绝不读取或复用任何消费级订阅 OAuth Token，也不会后台代理 Claude 订阅接口。所有联动均通过开放的
               <strong> Model Context Protocol (MCP)</strong> 标准，由你在官方 Claude Code（或其他支持 MCP 的 Agent）中主动发起调用，安全读取本地录音文件与转写结果。
             </p>
             <div className="flex flex-wrap gap-1.5 mt-3">
@@ -151,7 +151,7 @@ export function McpConnectView() {
           <div className="p-3 rounded-xl" style={{ background: 'var(--vk-surface-subtle)' }}>
             <div className="font-semibold mb-1">录后深度总结 · <code>/voice-summary</code></div>
             <p style={{ color: 'var(--vk-text-secondary)' }}>
-              通过 <code>list_recordings</code>、<code>get_transcript</code>、<code>list_templates</code>、<code>save_summary</code> 读取转写与模板，并将 Agent 生成的总结直接写回语音厨房导出 PDF。
+              通过 <code>list_recordings</code>、<code>get_transcript</code>、<code>list_templates</code>、<code>save_summary</code> 读取转写与模板，并将 Agent 生成的总结直接写回Voice Kitchen导出 PDF。
             </p>
           </div>
           <div className="p-3 rounded-xl" style={{ background: 'var(--vk-surface-subtle)' }}>

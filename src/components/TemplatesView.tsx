@@ -239,8 +239,16 @@ export function TemplatesView() {
               return (
                 <div
                   key={tpl.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => handleSelectTemplate(tpl.id)}
-                  className="vk-pressable p-3 rounded-xl border cursor-pointer transition-colors"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleSelectTemplate(tpl.id);
+                    }
+                  }}
+                  className="vk-pressable p-3 rounded-xl border cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--vk-accent)]"
                   style={{
                     borderColor: selected ? 'var(--vk-accent)' : 'var(--vk-border)',
                     background: selected ? 'var(--vk-accent-soft)' : 'transparent',

@@ -8,6 +8,7 @@ interface WorkerEnv {
 }
 
 const MAX_PROXY_BODY_BYTES = 25 * 1024 * 1024;
+const MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
 
 interface ProxyRequestBody {
   url: string;
@@ -31,6 +32,11 @@ const HOP_BY_HOP_HEADERS = new Set([
   'origin',
   'referer',
   'accept-encoding',
+  'cookie',
+  'set-cookie',
+  'forwarded',
+  'x-forwarded-for',
+  'x-real-ip',
 ]);
 
 const DEFAULT_ALLOWED_EXACT_HOSTS = new Set([
@@ -224,7 +230,21 @@ export default {
         }
 
         const upstream = await fetch(target.toString(), init);
-        const bodyText = await upstream.text();
+        const respLen = Number(upstream.headers.get('content-length') || '0');
+        if (Number.isFinite(respLen) && respLen > MAX_RESPONSE_BYTES) {
+          return Response.json(
+            { ok: false, status: 502, bodyText: '上游响应体积超过 20MB 安全上限' },
+            { status: 502 },
+          );
+        }
+        const bodyBuf = new Uint8Array(await upstream.arrayBuffer());
+        if (bodyBuf.byteLength > MAX_RESPONSE_BYTES) {
+          return Response.json(
+            { ok: false, status: 502, bodyText: '上游响应体积超过 20MB 安全上限' },
+            { status: 502 },
+          );
+        }
+        const bodyText = new TextDecoder('utf-8', { fatal: false }).decode(bodyBuf);
         return Response.json({
           ok: upstream.ok,
           status: upstream.status,

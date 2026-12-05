@@ -34,9 +34,9 @@ jobs:
             whisper_arch: "macos-x64"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
@@ -107,9 +107,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ steps.tag.outputs.name }}
-          releaseName: "语音厨房 Voice Kitchen ${{ steps.tag.outputs.name }}"
+          releaseName: "Voice Kitchen ${{ steps.tag.outputs.name }}"
           releaseBody: |
-            ## 语音厨房 · Voice Kitchen ${{ steps.tag.outputs.name }}
+            ## Voice Kitchen ${{ steps.tag.outputs.name }}
 
             Apple Design 风格的跨平台双轨录音、实时 STT、AI 翻译与多模态总结应用。
 
@@ -135,9 +135,9 @@ jobs:
     needs: [publish-desktop]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm

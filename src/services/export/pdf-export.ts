@@ -1,6 +1,6 @@
 import type { RecordingSession } from '../../types/domain';
 import { renderSafeMarkdown } from '../security/sanitize';
-import { formatTimestamp } from './text-export';
+import { formatTimestamp } from '../../utils/time';
 
 /**
  * 构建支持完整中文/英文/意大利语排版与 Apple 字体美学的打印 HTML 并触发矢量 PDF 导出。
@@ -14,7 +14,7 @@ export function buildSummaryPrintableHtml(session: RecordingSession): string {
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <title>${escapeHtml(session.title)} - 语音厨房 AI 总结报告</title>
+  <title>${escapeHtml(session.title)} - Voice Kitchen AI 总结报告</title>
   <style>
     @page { size: A4; margin: 18mm 16mm; }
     body {
@@ -74,7 +74,7 @@ export function buildSummaryPrintableHtml(session: RecordingSession): string {
   </div>
   <main>${renderedHtml}</main>
   <div class="footer">
-    <span>由 语音厨房 (Voice Kitchen) 生成</span>
+    <span>由 Voice Kitchen 生成</span>
     <span>无损音频 · 隐私本地优先</span>
   </div>
 </body>

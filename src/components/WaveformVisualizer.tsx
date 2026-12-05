@@ -62,16 +62,28 @@ export function WaveformVisualizer({
     let lastSampleAt = 0;
     let rafId = 0;
 
-    const resolveColors = () => {
+    let micColor = '#0a84ff';
+    let sysColor = '#5e5ce6';
+    const refreshColors = () => {
       const style = getComputedStyle(canvas);
-      return {
-        micColor: style.getPropertyValue('--vk-accent').trim() || '#0a84ff',
-        sysColor: style.getPropertyValue('--vk-indigo').trim() || '#5e5ce6',
-      };
+      micColor = style.getPropertyValue('--vk-accent').trim() || '#0a84ff';
+      sysColor = style.getPropertyValue('--vk-indigo').trim() || '#5e5ce6';
     };
+    refreshColors();
+
+    let themeObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+      themeObserver = new MutationObserver(() => {
+        refreshColors();
+        draw();
+      });
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-theme'],
+      });
+    }
 
     const draw = () => {
-      const { micColor, sysColor } = resolveColors();
       ctx.save();
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, widthPx, heightPx);
@@ -124,6 +136,7 @@ export function WaveformVisualizer({
     rafId = window.requestAnimationFrame(tick);
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
+      themeObserver?.disconnect();
     };
   }, [active, halfCount, barWidth, barGap, heightPx, widthPx]);
 

@@ -335,6 +335,10 @@ export async function probeModelAudioMultimodal(
   if (meta.requiresKey && !config.apiKey.trim()) {
     throw new Error(`请先填写 ${meta.name} 的 API Key 再实测音频多模态能力`);
   }
+  const targetModel = config.model.trim();
+  if (!targetModel) {
+    throw new Error('请先输入模型名称，或从端点拉取并选择模型后再实测音频能力');
+  }
 
   // 生成 0.25s 16kHz 极小静音测试 WAV
   const samples = new Float32Array(4000);
@@ -352,7 +356,7 @@ export async function probeModelAudioMultimodal(
     );
     return {
       supported: true,
-      detail: `实测通过：模型「${config.model.trim() || meta.defaultModel}」支持直传 WAV 音频多模态`,
+      detail: `实测通过：模型「${targetModel}」支持直传 WAV 音频多模态`,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -362,7 +366,7 @@ export async function probeModelAudioMultimodal(
     if (UNSUPPORTED_AUDIO_ERR_RE.test(msg)) {
       return {
         supported: false,
-        detail: `实测不支持：模型「${config.model.trim() || meta.defaultModel}」仅支持文本输入（请搭配 STT 使用）`,
+        detail: `实测不支持：模型「${targetModel}」仅支持文本输入（请搭配 STT 使用）`,
       };
     }
     throw err instanceof Error ? err : new Error(msg);

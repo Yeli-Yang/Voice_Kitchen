@@ -156,15 +156,48 @@ class ChannelVadState {
     const hitSoftSplit = totalFrames >= SOFT_MAX_FRAMES && this.silenceCount >= SOFT_PAUSE_FRAMES;
     const hitHardCap = totalFrames >= HARD_MAX_FRAMES;
 
-    if (hitEndSilence || hitSoftSplit || hitHardCap) {
+    if (hitEndSilence || hitSoftSplit) {
       return this.finalizeUtterance(baseMs, MIN_UTTERANCE_FRAMES);
+    }
+    if (hitHardCap) {
+      return this.splitAtEnergyTrough();
     }
     return null;
   }
 
+  private splitAtEnergyTrough(): VadEmittedChunk | null {
+    const totalFrames = this.activeFrames.length;
+    const searchStart = Math.max(MIN_UTTERANCE_FRAMES, totalFrames - 40);
+    const searchEnd = totalFrames - 4;
+    if (searchStart >= searchEnd) {
+      return this.finalizeUtterance(
+        this.utteranceStartMs + totalFrames * VAD_FRAME_MS,
+        MIN_UTTERANCE_FRAMES,
+      );
+    }
+    let splitIdx = searchEnd - 1;
+    let lowestRms = Number.POSITIVE_INFINITY;
+    for (let i = searchStart; i < searchEnd; i++) {
+      const { rms } = analyzeFrame(this.activeFrames[i]);
+      if (rms < lowestRms) {
+        lowestRms = rms;
+        splitIdx = i;
+      }
+    }
+    const headFrames = this.activeFrames.slice(0, splitIdx);
+    const tailFrames = this.activeFrames.slice(splitIdx);
+    const startMs = this.utteranceStartMs;
+    const splitEndMs = startMs + splitIdx * VAD_FRAME_MS;
+
+    this.activeFrames = tailFrames;
+    this.utteranceStartMs = splitEndMs;
+    this.silenceCount = 0;
+    return this.buildEmittedChunk(headFrames, startMs, splitEndMs, MIN_UTTERANCE_FRAMES, false);
+  }
+
   flush(currentTimeMs: number): VadEmittedChunk | null {
     const tailFrames: Float32Array[] = [];
-    if (this.pendingStaging.length > 0 && this.speaking) {
+    if (this.pendingStaging.length > 0 && (this.speaking || this.onsetCount > 0)) {
       tailFrames.push(this.pendingStaging);
     }
     this.pendingStaging = new Float32Array(0);
@@ -199,6 +232,16 @@ class ChannelVadState {
     this.activeFrames = [];
     this.preRoll = [];
     this.hasSpeechInActive = false;
+    return this.buildEmittedChunk(frames, startMs, endMs, minFrames, checkRms);
+  }
+
+  private buildEmittedChunk(
+    frames: Float32Array[],
+    startMs: number,
+    endMs: number,
+    minFrames: number,
+    checkRms: boolean,
+  ): VadEmittedChunk | null {
 
     const totalSamples = frames.reduce((acc, f) => acc + f.length, 0);
     if (frames.length < minFrames || totalSamples < minFrames * VAD_FRAME_SAMPLES) {
@@ -259,6 +302,11 @@ export class DualChannelVadSegmenter {
         }
         const sysOut = this.sys.stepFrame(sf, frameTimeMs, 0);
         if (sysOut) emitted.push(sysOut);
+      } else if (i < micFrames.length && this.sysRecentRms.length > 0) {
+        this.sysRecentRms.push(0);
+        if (this.sysRecentRms.length > 5) {
+          this.sysRecentRms.shift();
+        }
       }
 
       if (i < micFrames.length) {

@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 /**
- * 语音厨房合规本地 MCP Server
+ * Voice Kitchen合规本地 MCP Server
  * - 仅读写本机 VoiceKitchen 数据目录
  * - 严禁接触任何 OAuth Token 或执行任何 API 代理
  * - 兼容 Claude Code、Cursor、Windsurf、Codex CLI、Gemini CLI、Hermes、OpenClaw
@@ -79,12 +79,12 @@ function readSession(sessionId: string): SessionJson | null {
 
 const server = new McpServer({
   name: 'voice-kitchen-mcp',
-  version: '1.1.0',
+  version: '1.1.1',
 });
 
 server.tool(
   'list_recordings',
-  '列出语音厨房本地录制会话（含时长、语言与转写片段数）',
+  '列出Voice Kitchen本地录制会话（含时长、语言与转写片段数）',
   { limit: z.number().int().min(1).max(100).optional() },
   async ({ limit = 20 }) => {
     ensureDirs();
@@ -176,7 +176,7 @@ server.tool(
 
 server.tool(
   'list_templates',
-  '列出语音厨房内置及自定义的 AI 总结模板',
+  '列出Voice Kitchen内置及自定义的 AI 总结模板',
   {},
   async () => {
     const customFile = join(DATA_DIR, 'templates.json');
@@ -225,7 +225,7 @@ server.tool(
 
 server.tool(
   'save_summary',
-  '将 Agent 生成的 Markdown 总结写回语音厨房指定录音会话（前端可直接查看和导出 PDF）',
+  '将 Agent 生成的 Markdown 总结写回Voice Kitchen指定录音会话（前端可直接查看和导出 PDF）',
   {
     sessionId: z.string().min(1),
     templateId: z.string().default('general-meeting'),
@@ -289,7 +289,7 @@ server.tool(
 
 server.tool(
   'push_live_translations',
-  '将 Agent 翻译好的片段写回语音厨房实时队列，悬浮窗与主界面会即时刷新译文',
+  '将 Agent 翻译好的片段写回Voice Kitchen实时队列，悬浮窗与主界面会即时刷新译文',
   {
     sessionId: z.string().min(1),
     translations: z.array(
