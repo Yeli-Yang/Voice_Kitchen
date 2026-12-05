@@ -33,6 +33,7 @@ export interface PlatformBridge {
     captureSystem: boolean;
     echoGateEnabled?: boolean;
     streamPcmEnabled?: boolean;
+    onEchoGateChange?: (enabled: boolean) => void;
     onChunk: (chunk: PlatformAudioChunkEvent) => void;
     onPcmFrame?: (frame: PlatformPcmFrameEvent) => void;
     onLevels: (micLevel: number, sysLevel: number, durationMs: number) => void;

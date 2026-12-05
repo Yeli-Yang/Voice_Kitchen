@@ -113,6 +113,10 @@ export interface SttProviderConfig {
   model: string;
   command: string;
   cachedModels?: SttDiscoveredModel[];
+  verified?: boolean;
+  verifiedAt?: number;
+  lastCheckMessage?: string;
+  lastCheckError?: string;
 }
 
 export interface AiProviderConfig {
@@ -126,6 +130,40 @@ export interface AiProviderConfig {
   detectedAudioMultimodalModel?: string;
   detectedAudioMultimodalSource?: 'endpoint' | 'probe';
   cachedModels?: AiDiscoveredModel[];
+  verified?: boolean;
+  verifiedAt?: number;
+  lastCheckMessage?: string;
+  lastCheckError?: string;
+}
+
+export interface SearchProviderConfig {
+  apiKey: string;
+  endpoint: string;
+  maxResults: number;
+  verified?: boolean;
+  verifiedAt?: number;
+  lastCheckMessage?: string;
+  lastCheckError?: string;
+}
+
+export interface CustomSttProviderEntry {
+  id: string;
+  name: string;
+  config: SttProviderConfig;
+}
+
+export interface CustomAiProviderEntry {
+  id: string;
+  name: string;
+  format: CustomApiFormat;
+  config: AiProviderConfig;
+}
+
+export interface CustomSearchProviderEntry {
+  id: string;
+  name: string;
+  baseType: ExternalSearchProviderId;
+  config: SearchProviderConfig;
 }
 
 export type SpeakerRole = 'me' | 'remote' | 'unknown';
@@ -208,6 +246,7 @@ export interface SystemSettings {
   exportDirectory: string;
   sessionOnlyKeys?: boolean;
   onboardingDismissed?: boolean;
-  usingHeadphones?: boolean;
+  usingHeadphones?: boolean; // 已废弃：桌面端自动按播放设备识别耳机，Web 端使用浏览器原生 AEC
+  updateCheckIntervalHours?: number; // 自动检查更新周期（小时）；0 表示仅手动检查
   webSearch: WebSearchSettings;
 }

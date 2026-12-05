@@ -138,6 +138,12 @@ pub fn spawn_windows_capture(
                     continue;
                 };
                 missing_warned = false;
+                mgr_sys.update_echo_gate_for_output_device(
+                    &app_sys,
+                    &current_sig.name,
+                    capture_mic,
+                    capture_system,
+                );
 
                 let stream_errored = Arc::new(AtomicBool::new(false));
                 match super::build_input_stream_for_format(

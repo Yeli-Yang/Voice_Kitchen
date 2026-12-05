@@ -10,7 +10,7 @@ import {
 } from '../src/services/stt/model-discovery';
 import { extractTitleFromSummary } from '../src/services/summary-controller';
 import type { PlatformBridge } from '../src/services/platform/platform-bridge';
-import { useAppStore } from '../src/store/app-store';
+import { mergePersistedTemplates, useAppStore } from '../src/store/app-store';
 import { formatHttpProviderError } from '../src/utils/http-error';
 import type { RecordingSession, SttProviderConfig } from '../src/types/domain';
 import {
@@ -237,7 +237,7 @@ describe('v1.2 Updater, Azure Streaming & Offline Voiceprint Clustering', () => 
         'general-meeting',
         'transcript-text',
         'zh-CN',
-        { templateName: '通用会议模板', autoTitle: '新版语音模块部署规划' },
+        { templateName: '通用会议', autoTitle: '新版语音模块部署规划' },
       );
 
       useAppStore.getState().updateSessionSummary(
@@ -246,15 +246,15 @@ describe('v1.2 Updater, Azure Streaming & Offline Voiceprint Clustering', () => 
         'tech-support',
         'transcript-text',
         'zh-CN',
-        { templateName: '技术支持模板', autoTitle: '不应覆盖手工标题' },
+        { templateName: '技术支持', autoTitle: '不应覆盖手工标题' },
       );
 
       const s1 = useAppStore.getState().sessions.find((s) => s.id === 'rec-auto-1')!;
       const s2 = useAppStore.getState().sessions.find((s) => s.id === 'rec-manual-2')!;
       expect(s1.title).toBe('新版语音模块部署规划');
-      expect(s1.summaryTemplateName).toBe('通用会议模板');
+      expect(s1.summaryTemplateName).toBe('通用会议');
       expect(s2.title).toBe('我的自定义重要会议');
-      expect(s2.summaryTemplateName).toBe('技术支持模板');
+      expect(s2.summaryTemplateName).toBe('技术支持');
 
       // 再次生成总结时，若曾为自动标题可更新；若用户后续手工重命名则锁定不再覆盖
       useAppStore.getState().updateSessionSummary(
@@ -263,7 +263,7 @@ describe('v1.2 Updater, Azure Streaming & Offline Voiceprint Clustering', () => 
         'tech-support',
         'transcript-text',
         'zh-CN',
-        { templateName: '技术支持模板', autoTitle: '技术排查总结标题' },
+        { templateName: '技术支持', autoTitle: '技术排查总结标题' },
       );
       expect(useAppStore.getState().sessions.find((s) => s.id === 'rec-auto-1')?.title).toBe(
         '技术排查总结标题',
@@ -276,7 +276,7 @@ describe('v1.2 Updater, Azure Streaming & Offline Voiceprint Clustering', () => 
         'general-meeting',
         'transcript-text',
         'zh-CN',
-        { templateName: '通用会议模板', autoTitle: '再次自动命名' },
+        { templateName: '通用会议', autoTitle: '再次自动命名' },
       );
       expect(useAppStore.getState().sessions.find((s) => s.id === 'rec-auto-1')?.title).toBe(
         '用户锁定标题',
@@ -366,5 +366,34 @@ describe('v1.2 Updater, Azure Streaming & Offline Voiceprint Clustering', () => 
     expect(summaryRes.title).toBe('v1.2 蓝牙重连验收');
     expect(summaryRes.markdown).toBe('## 1. 一句话讲明白\n蓝牙耳机断线会自动接上。');
     expect(summaryRes.markdown).not.toContain('[[TITLE:');
+  });
+
+  it('additively merges new builtin templates without overwriting customized or deleted user templates', () => {
+    const editedMeeting = {
+      ...BUILTIN_TEMPLATES[0],
+      name: '用户改过的会议模板',
+      userPromptTemplate: 'custom {{content}}',
+    };
+    const customTpl = {
+      id: 'custom-123',
+      name: '周报模板',
+      description: 'desc',
+      isBuiltin: false,
+      systemPrompt: 'sys',
+      userPromptTemplate: '{{content}}',
+    };
+
+    const merged = mergePersistedTemplates([editedMeeting, BUILTIN_TEMPLATES[1], customTpl], true, []);
+    expect(merged.map((t) => t.id)).toEqual([
+      'general-meeting',
+      'tech-support',
+      'custom-123',
+      'eli5-simple',
+    ]);
+    expect(merged.find((t) => t.id === 'general-meeting')?.name).toBe('用户改过的会议模板');
+    expect(merged.find((t) => t.id === 'eli5-simple')?.name).toBe('Eli5');
+
+    const mergedWithDeleted = mergePersistedTemplates([editedMeeting], true, ['tech-support']);
+    expect(mergedWithDeleted.map((t) => t.id)).toEqual(['general-meeting', 'eli5-simple']);
   });
 });

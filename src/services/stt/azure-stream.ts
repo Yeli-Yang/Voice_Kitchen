@@ -417,6 +417,13 @@ export class AzureDualStreamSession {
     });
   }
 
+  setEchoGateEnabled(enabled: boolean): void {
+    this.options.echoGateEnabled = enabled;
+    if (!enabled) {
+      this.lastSysRms = 0;
+    }
+  }
+
   pushPcm(micSamples: Float32Array, sysSamples: Float32Array, timestampMs: number): void {
     if (this.stopped || this.paused) return;
     this.lastTimestampMs = timestampMs;

@@ -12,6 +12,7 @@ import {
   Sun,
   Moon,
   Monitor,
+  Info,
 } from 'lucide-react';
 import { getPlatformBridge } from './services/platform';
 import { isTauriEnvironment } from './services/platform/platform-bridge';
@@ -21,6 +22,7 @@ import {
   startRecordingSession,
   stopRecordingSession,
 } from './services/recording-controller';
+import { runSharedUpdateCheck } from './services/updater';
 import { useAppStore, type ActiveNavTab } from './store/app-store';
 import { useRuntimeStore } from './store/runtime-store';
 import { DraggablePillShell } from './components/SpringPrimitives';
@@ -43,6 +45,9 @@ const SettingsView = lazy(() =>
 const McpConnectView = lazy(() =>
   import('./components/McpConnectView').then((m) => ({ default: m.McpConnectView })),
 );
+const AboutView = lazy(() =>
+  import('./components/AboutView').then((m) => ({ default: m.AboutView })),
+);
 
 const NAV_ITEMS: Array<{ id: ActiveNavTab; label: string; icon: typeof Mic }> = [
   { id: 'studio', label: '录音室', icon: Mic },
@@ -51,6 +56,7 @@ const NAV_ITEMS: Array<{ id: ActiveNavTab; label: string; icon: typeof Mic }> = 
   { id: 'history', label: '历史记录', icon: History },
   { id: 'settings', label: '服务与配置', icon: Settings },
   { id: 'mcp', label: 'Agent 联动', icon: Cable },
+  { id: 'about', label: '关于与更新', icon: Info },
 ];
 
 function resolveThemeName(settingTheme: 'system' | 'light' | 'dark'): 'light' | 'dark' {
@@ -161,11 +167,13 @@ export function App() {
   const showFloatingPill = useAppStore((s) => s.settings.showFloatingPill);
   const minimizeToTray = useAppStore((s) => s.settings.minimizeToTray);
   const globalShortcut = useAppStore((s) => s.settings.globalShortcut);
+  const updateCheckIntervalHours = useAppStore((s) => s.settings.updateCheckIntervalHours ?? 12);
   const templates = useAppStore((s) => s.templates);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const setSessions = useAppStore((s) => s.setSessions);
 
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
+  const hasAppUpdate = useRuntimeStore((s) => Boolean(s.updateInfo?.hasUpdate));
 
   const isDesktop = isTauriEnvironment();
   const pipWinRef = useRef<Window | null>(null);
@@ -318,6 +326,22 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isDesktop]);
 
+  // 定时自动版本检查（0 表示仅手动检查）
+  useEffect(() => {
+    if (updateCheckIntervalHours <= 0) return;
+    const initTimer = setTimeout(() => {
+      void runSharedUpdateCheck({ silent: true });
+    }, 3000);
+    const intervalMs = Math.max(1, updateCheckIntervalHours) * 60 * 60 * 1000;
+    const periodic = setInterval(() => {
+      void runSharedUpdateCheck({ silent: true });
+    }, intervalMs);
+    return () => {
+      clearTimeout(initTimer);
+      clearInterval(periodic);
+    };
+  }, [updateCheckIntervalHours]);
+
   // 监听桌面全局快捷键 / 托盘菜单 / 独立悬浮窗操作 / 采集异常事件
   useEffect(() => {
     if (!isDesktop) return;
@@ -423,6 +447,13 @@ export function App() {
                   >
                     <Icon className="w-4 h-4 shrink-0" />
                     <span>{item.label}</span>
+                    {item.id === 'about' && hasAppUpdate && (
+                      <span
+                        className="ml-auto w-2 h-2 rounded-full shrink-0"
+                        style={{ background: 'var(--vk-accent)' }}
+                        title="有可用新版本"
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -494,6 +525,7 @@ export function App() {
               {activeTab === 'history' && <HistoryView />}
               {activeTab === 'settings' && <SettingsView />}
               {isDesktop && activeTab === 'mcp' && <McpConnectView />}
+              {activeTab === 'about' && <AboutView />}
             </Suspense>
           </div>
 

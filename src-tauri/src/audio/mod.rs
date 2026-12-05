@@ -71,6 +71,36 @@ pub fn should_reconnect_device(
     }
 }
 
+pub fn is_headphone_device_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "headphone",
+        "headset",
+        "earphone",
+        "earbud",
+        "earpod",
+        "airpod",
+        "freebuds",
+        "buds",
+        "beats",
+        "wh-1000",
+        "wf-1000",
+        "qc35",
+        "qc45",
+        "quietcomfort",
+        "hands-free",
+        "sennheiser",
+        "jabra",
+        "shokz",
+        "aftershokz",
+        "耳机",
+        "耳麦",
+        "头戴",
+        "入耳",
+    ];
+    KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StopCaptureResult {
@@ -204,6 +234,22 @@ impl AudioCaptureManager {
             .lock()
             .ok()
             .and_then(|guard| guard.as_ref().map(|b| b.session_id.clone()))
+    }
+
+    pub fn update_echo_gate_for_output_device(
+        &self,
+        app: &AppHandle,
+        device_name: &str,
+        capture_mic: bool,
+        capture_system: bool,
+    ) {
+        let enabled = capture_mic && capture_system && !is_headphone_device_name(device_name);
+        if let Ok(mut guard) = self.buffer.lock() {
+            if let Some(buf) = guard.as_mut() {
+                buf.vad.set_echo_gate_enabled(enabled);
+            }
+        }
+        emit_echo_gate_state(app, enabled);
     }
 
     /// 原子停止录音：先冲刷尾部未满 3.5s 的最后语音切片（若传入 app），再写入剩余帧并回填 WAV 文件头
@@ -340,6 +386,10 @@ pub fn emit_audio_error(app: &AppHandle, message: impl Into<String>) {
 
 pub fn emit_audio_status(app: &AppHandle, message: impl Into<String>) {
     let _ = app.emit("vk-audio-status", message.into());
+}
+
+pub fn emit_echo_gate_state(app: &AppHandle, enabled: bool) {
+    let _ = app.emit("vk-audio-echo-gate", enabled);
 }
 
 pub fn build_input_stream_for_format(
@@ -795,7 +845,8 @@ pub async fn stop_audio_capture(
 #[cfg(test)]
 mod tests {
     use super::{
-        resample_to_48k_mono, should_reconnect_device, DeviceSignature, MAX_RECORDING_DURATION_MS,
+        is_headphone_device_name, resample_to_48k_mono, should_reconnect_device, DeviceSignature,
+        MAX_RECORDING_DURATION_MS,
     };
 
     #[test]
@@ -831,5 +882,19 @@ mod tests {
         let input = vec![0.25_f32; 160];
         let out = resample_to_48k_mono(&input, 16000, 1);
         assert_eq!(out.len(), 480);
+    }
+
+    #[test]
+    fn detects_headphone_and_headset_device_names() {
+        assert!(is_headphone_device_name("AirPods Pro"));
+        assert!(is_headphone_device_name("Headphones (WH-1000XM5 Stereo)"));
+        assert!(is_headphone_device_name("Headset (Jabra Evolve2 65 Hands-Free)"));
+        assert!(is_headphone_device_name("华为 FreeBuds Pro 蓝牙耳机"));
+        assert!(is_headphone_device_name("头戴式耳麦"));
+
+        assert!(!is_headphone_device_name("Speakers (Realtek(R) Audio)"));
+        assert!(!is_headphone_device_name("扬声器 (High Definition Audio)"));
+        assert!(!is_headphone_device_name("DELL U2720Q (Display Audio)"));
+        assert!(!is_headphone_device_name("MacBook Pro Speakers"));
     }
 }

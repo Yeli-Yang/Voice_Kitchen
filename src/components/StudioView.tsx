@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Mic,
-  Volume2,
   Captions,
   Languages,
   Square,
@@ -16,13 +15,14 @@ import {
   PictureInPicture2,
   RefreshCw,
   ArrowDown,
-  Headphones,
   RotateCcw,
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES } from '../config/languages';
-import { getSttProviderMeta } from '../config/stt-providers';
-import { getAiProviderMeta } from '../config/ai-providers';
-import { evaluateCapabilities, useAppStore } from '../store/app-store';
+import {
+  resolvePrimaryAiDisplay,
+  resolvePrimarySttDisplay,
+} from '../services/provider-registry';
+import { evaluateStoreCapabilities, useAppStore } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
 import { getPlatformBridge } from '../services/platform';
 import { formatTimestamp, sanitizeFilename } from '../utils/time';
@@ -138,9 +138,16 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const sttEnabled = useAppStore((s) => s.sttEnabled);
   const activeSttId = useAppStore((s) => s.activeSttId);
   const sttConfigs = useAppStore((s) => s.sttConfigs);
+  const customSttProviders = useAppStore((s) => s.customSttProviders);
+  const sttFailoverChain = useAppStore((s) => s.sttFailoverChain);
   const aiEnabled = useAppStore((s) => s.aiEnabled);
   const activeAiId = useAppStore((s) => s.activeAiId);
   const aiConfigs = useAppStore((s) => s.aiConfigs);
+  const customAiProviders = useAppStore((s) => s.customAiProviders);
+  const aiFailoverChain = useAppStore((s) => s.aiFailoverChain);
+  const searchConfigs = useAppStore((s) => s.searchConfigs);
+  const customSearchProviders = useAppStore((s) => s.customSearchProviders);
+  const searchFailoverChain = useAppStore((s) => s.searchFailoverChain);
   const settings = useAppStore((s) => s.settings);
   const sessions = useAppStore((s) => s.sessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
@@ -178,18 +185,25 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   editingRef.current = Boolean(editingTextSegmentId || editingSegmentId);
 
-  const caps = evaluateCapabilities({
+  const providerSlice = {
     sttEnabled,
     activeSttId,
-    sttConfig: sttConfigs[activeSttId],
+    sttConfigs,
+    customSttProviders,
+    sttFailoverChain,
     aiEnabled,
     activeAiId,
-    aiConfig: aiConfigs[activeAiId],
-    isDesktop: bridge.isDesktop,
-  });
-
-  const sttMeta = getSttProviderMeta(activeSttId);
-  const aiMeta = getAiProviderMeta(activeAiId);
+    aiConfigs,
+    customAiProviders,
+    aiFailoverChain,
+    searchConfigs,
+    customSearchProviders,
+    searchFailoverChain,
+    settings,
+  };
+  const caps = evaluateStoreCapabilities(providerSlice, bridge.isDesktop);
+  const sttDisplay = resolvePrimarySttDisplay(providerSlice, bridge.isDesktop);
+  const aiDisplay = resolvePrimaryAiDisplay(providerSlice, bridge.isDesktop);
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const segmentCount = activeSession?.segments.length ?? 0;
   const lastSeg = activeSession?.segments[segmentCount - 1];
@@ -386,9 +400,12 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
               color: caps.sttReady ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
             }}
           >
-            STT: {sttMeta.name}
-            {sttMeta.isFree && <FreeBadge />}
-            {!caps.sttReady && <span className="opacity-75">(未启用/缺密钥)</span>}
+            STT: {sttDisplay.name}
+            {sttDisplay.backupCount > 0 && (
+              <span className="opacity-75">+{sttDisplay.backupCount}</span>
+            )}
+            {sttDisplay.isFree && <FreeBadge />}
+            {!caps.sttReady && <span className="opacity-75">(未配置)</span>}
           </button>
           <button
             type="button"
@@ -402,39 +419,52 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
               color: caps.aiReady ? 'var(--vk-indigo)' : 'var(--vk-text-secondary)',
             }}
           >
-            AI: {aiMeta.name}
+            AI: {aiDisplay.name}
+            {aiDisplay.backupCount > 0 && (
+              <span className="opacity-75">+{aiDisplay.backupCount}</span>
+            )}
             {caps.aiMultimodal && <MultimodalBadge />}
           </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={settings.sourceLanguage}
-            onChange={(e) => updateSettings({ sourceLanguage: e.target.value as typeof settings.sourceLanguage })}
-            className="px-2.5 py-1.5 rounded-xl text-xs font-medium border bg-transparent"
-            style={{ borderColor: 'var(--vk-border)' }}
-            aria-label="识别源语言"
-          >
-            {SUPPORTED_LANGUAGES.map((l) => (
-              <option key={l.code} value={l.code}>
-                源：{l.name}
-              </option>
-            ))}
-          </select>
+          <label className="inline-flex items-center gap-1.5 text-xs">
+            <span className="font-medium shrink-0" style={{ color: 'var(--vk-text-secondary)' }}>
+              源：
+            </span>
+            <select
+              value={settings.sourceLanguage}
+              onChange={(e) => updateSettings({ sourceLanguage: e.target.value as typeof settings.sourceLanguage })}
+              className="px-2.5 py-1.5 rounded-xl text-xs font-medium border bg-transparent"
+              style={{ borderColor: 'var(--vk-border)' }}
+              aria-label="源语言"
+            >
+              {SUPPORTED_LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+          </label>
           <span className="text-xs opacity-50">→</span>
-          <select
-            value={settings.targetLanguage}
-            onChange={(e) => updateSettings({ targetLanguage: e.target.value as typeof settings.targetLanguage })}
-            className="px-2.5 py-1.5 rounded-xl text-xs font-medium border bg-transparent"
-            style={{ borderColor: 'var(--vk-border)' }}
-            aria-label="翻译与总结目标语言"
-          >
-            {SUPPORTED_LANGUAGES.map((l) => (
-              <option key={l.code} value={l.code}>
-                译：{l.name}
-              </option>
-            ))}
-          </select>
+          <label className="inline-flex items-center gap-1.5 text-xs">
+            <span className="font-medium shrink-0" style={{ color: 'var(--vk-text-secondary)' }}>
+              译：
+            </span>
+            <select
+              value={settings.targetLanguage}
+              onChange={(e) => updateSettings({ targetLanguage: e.target.value as typeof settings.targetLanguage })}
+              className="px-2.5 py-1.5 rounded-xl text-xs font-medium border bg-transparent"
+              style={{ borderColor: 'var(--vk-border)' }}
+              aria-label="目标语言"
+            >
+              {SUPPORTED_LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
       </div>
 
@@ -486,49 +516,46 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           className="px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-4"
           style={{ borderColor: 'var(--vk-border)' }}
         >
-          <div className="flex items-center gap-4">
-            <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer">
-              <input
-                type="checkbox"
-                checked={settings.captureMicAudio}
-                onChange={(e) => updateSettings({ captureMicAudio: e.target.checked })}
-                disabled={recordingStatus !== 'idle'}
-              />
-              <Mic className="w-3.5 h-3.5" style={{ color: 'var(--vk-accent)' }} />
-              我方 (麦克风)
-            </label>
-            <label
-              className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
-              title={
-                bridge.isDesktop
-                  ? '采集本机系统声音（对方发言）'
-                  : '浏览器安全限制：开始录音时将默认聚焦「整个屏幕」并提示勾选系统音频（桌面端可零弹窗原生内录）'
-              }
-            >
-              <input
-                type="checkbox"
-                checked={settings.captureSystemAudio}
-                onChange={(e) => updateSettings({ captureSystemAudio: e.target.checked })}
-                disabled={recordingStatus !== 'idle'}
-              />
-              <Volume2 className="w-3.5 h-3.5" style={{ color: 'var(--vk-indigo)' }} />
-              对方 (系统内录)
-            </label>
-            {settings.captureSystemAudio && (
-              <label
-                className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer"
-                title="佩戴耳机时开启：关闭回声门限，双方同时插话不会被互相压制"
-              >
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.usingHeadphones)}
-                  onChange={(e) => updateSettings({ usingHeadphones: e.target.checked })}
+          <div
+            className="inline-flex items-center p-0.5 rounded-xl border text-xs"
+            style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
+          >
+            {(
+              [
+                { id: 'dual', label: '双轨', mic: true, sys: true },
+                { id: 'mic', label: '仅麦克风', mic: true, sys: false },
+                { id: 'system', label: '仅电脑音', mic: false, sys: true },
+              ] as const
+            ).map((mode) => {
+              const active =
+                (settings.captureMicAudio === mode.mic &&
+                  settings.captureSystemAudio === mode.sys) ||
+                (mode.id === 'dual' && !settings.captureMicAudio && !settings.captureSystemAudio);
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  aria-pressed={active}
                   disabled={recordingStatus !== 'idle'}
-                />
-                <Headphones className="w-3.5 h-3.5" style={{ color: 'var(--vk-green)' }} />
-                佩戴耳机
-              </label>
-            )}
+                  title={
+                    !bridge.isDesktop && mode.sys
+                      ? '开始录音时请在浏览器弹窗中勾选分享系统音频'
+                      : undefined
+                  }
+                  onClick={() =>
+                    updateSettings({ captureMicAudio: mode.mic, captureSystemAudio: mode.sys })
+                  }
+                  className="vk-pressable px-2.5 py-1 rounded-lg font-medium transition-colors disabled:opacity-60"
+                  style={{
+                    background: active ? 'var(--vk-surface-solid)' : 'transparent',
+                    color: active ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
+                    boxShadow: active ? '0 1px 2px rgba(0, 0, 0, 0.06)' : 'none',
+                  }}
+                >
+                  {mode.label}
+                </button>
+              );
+            })}
           </div>
 
           <StudioLiveMeter fallbackDurationMs={activeSession?.durationMs ?? 0} />
@@ -705,7 +732,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                       ? '提示：macOS 采集本机麦克风外，若需同时录制电脑系统内录声，请安装 BlackHole 2ch 并在「音频 MIDI 设置」启用多输出设备。'
                       : bridge.platformName === 'windows'
                         ? '提示：Windows 端已原生内置 WASAPI Loopback 系统内录 + 麦克风双轨分离，无需额外虚拟声卡。'
-                        : '提示：Web 端勾选「对方 (系统内录)」后，在浏览器分享弹窗中勾选「同时分享标签页/系统音频」即可捕获对方声音。'}
+                        : '提示：Web 端使用「双轨」或「仅电脑音」时，在浏览器弹窗中勾选分享系统音频即可。'}
                   </p>
                 </div>
               </div>
@@ -726,7 +753,10 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                 {!caps.sttReady && (
                   <button
                     type="button"
-                    onClick={() => setActiveTab('settings')}
+                    onClick={() => {
+                      setSettingsSubTab('stt');
+                      setActiveTab('settings');
+                    }}
                     className="vk-pressable mt-3 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white"
                     style={{ background: 'var(--vk-accent)' }}
                   >

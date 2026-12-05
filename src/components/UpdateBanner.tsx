@@ -1,40 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { DownloadCloud, ExternalLink, RefreshCw, X } from 'lucide-react';
 import {
-  applyOneClickUpdate,
-  checkForAppUpdate,
   dismissUpdate,
   isUpdateDismissed,
-  type UpdateInfo,
-  type UpdateProgress,
+  runSharedOneClickUpdate,
 } from '../services/updater';
 import { getPlatformBridge } from '../services/platform';
 import { useRuntimeStore } from '../store/runtime-store';
 
 export function UpdateBanner() {
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
-  const [info, setInfo] = useState<UpdateInfo | null>(null);
+  const info = useRuntimeStore((s) => s.updateInfo);
+  const updating = useRuntimeStore((s) => s.updateApplying);
+  const progress = useRuntimeStore((s) => s.updateProgress);
+  const error = useRuntimeStore((s) => s.updateError);
   const [dismissed, setDismissed] = useState(false);
-  const [updating, setUpdating] = useState(false);
-  const [progress, setProgress] = useState<UpdateProgress | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void checkForAppUpdate()
-        .then((res) => {
-          if (res.hasUpdate && !isUpdateDismissed(res.latestVersion)) {
-            setInfo(res);
-          }
-        })
-        .catch(() => {
-          // 启动自动检查更新失败时静默忽略，不打扰用户
-        });
-    }, 3000);
-    return () => clearTimeout(timer);
-  }, []);
-
-  if (!info?.hasUpdate || dismissed) {
+  if (!info?.hasUpdate || dismissed || isUpdateDismissed(info.latestVersion)) {
     return null;
   }
 
@@ -43,19 +25,6 @@ export function UpdateBanner() {
     .split('\n')
     .map((l) => l.replace(/^#+\s*/, '').replace(/^[-*]\s*/, '').trim())
     .find(Boolean);
-
-  const handleOneClick = async () => {
-    if (updating || (isRecording && info.source === 'desktop-github')) return;
-    setError(null);
-    setUpdating(true);
-    setProgress(null);
-    try {
-      await applyOneClickUpdate(info, (p) => setProgress(p));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      setUpdating(false);
-    }
-  };
 
   return (
     <div
@@ -124,7 +93,7 @@ export function UpdateBanner() {
             type="button"
             disabled={updating || (isRecording && info.source === 'desktop-github')}
             title={isRecording && info.source === 'desktop-github' ? '录音结束后可执行桌面端安装更新' : undefined}
-            onClick={() => void handleOneClick()}
+            onClick={() => void runSharedOneClickUpdate(info)}
             className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1 disabled:opacity-50"
             style={{ background: 'var(--vk-accent)' }}
           >

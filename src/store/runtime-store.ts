@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { SupportedLanguageCode } from '../types/domain';
+import type { UpdateInfo, UpdateProgress } from '../services/updater';
 
 export type RecordingStatus = 'idle' | 'starting' | 'recording' | 'paused';
 
@@ -42,6 +43,20 @@ interface RuntimeState {
     targetLanguage?: SupportedLanguageCode | null;
     webSearch?: boolean;
     error?: string | null;
+  }) => void;
+  updateInfo: UpdateInfo | null;
+  updateChecking: boolean;
+  updateLastCheckedAt: number | null;
+  updateError: string | null;
+  updateApplying: boolean;
+  updateProgress: UpdateProgress | null;
+  setUpdateState: (patch: {
+    updateInfo?: UpdateInfo | null;
+    updateChecking?: boolean;
+    updateLastCheckedAt?: number | null;
+    updateError?: string | null;
+    updateApplying?: boolean;
+    updateProgress?: UpdateProgress | null;
   }) => void;
   resetRuntime: () => void;
 }
@@ -108,6 +123,13 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
           : patch.webSearch,
       summarizingError: patch.error === undefined ? state.summarizingError : patch.error,
     })),
+  updateInfo: null,
+  updateChecking: false,
+  updateLastCheckedAt: null,
+  updateError: null,
+  updateApplying: false,
+  updateProgress: null,
+  setUpdateState: (patch) => set((state) => ({ ...state, ...patch })),
   resetRuntime: () =>
     set({
       recordingStatus: 'idle',

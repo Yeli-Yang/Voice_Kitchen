@@ -2,7 +2,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getPlatformBridge } from './platform';
 import { isTauriEnvironment } from './platform/platform-bridge';
+import { useRuntimeStore } from '../store/runtime-store';
 
+export const GITHUB_REPO_URL = 'https://github.com/Yeli-eu/Voice_Kitchen';
 const GITHUB_LATEST_RELEASE_API =
   'https://api.github.com/repos/Yeli-eu/Voice_Kitchen/releases/latest';
 const DISMISS_STORAGE_KEY = 'voice-kitchen-dismissed-update-v1';
@@ -44,7 +46,7 @@ export function compareSemver(a: string, b: string): number {
 }
 
 export function getCurrentAppVersion(): string {
-  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.2';
+  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.3';
 }
 
 export function getCurrentBuildTime(): string {
@@ -220,5 +222,46 @@ export async function applyOneClickUpdate(
 
   if (info.releaseUrl) {
     await bridge.openExternalUrl(info.releaseUrl);
+  }
+}
+
+export async function runSharedUpdateCheck(options?: { silent?: boolean }): Promise<UpdateInfo | null> {
+  const rt = useRuntimeStore.getState();
+  if (rt.updateChecking) return rt.updateInfo;
+  rt.setUpdateState({ updateChecking: true, ...(options?.silent ? {} : { updateError: null }) });
+  try {
+    const info = await checkForAppUpdate();
+    useRuntimeStore.getState().setUpdateState({
+      updateInfo: info,
+      updateChecking: false,
+      updateLastCheckedAt: Date.now(),
+      updateError: null,
+    });
+    return info;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    useRuntimeStore.getState().setUpdateState({
+      updateChecking: false,
+      updateLastCheckedAt: Date.now(),
+      ...(options?.silent ? {} : { updateError: msg }),
+    });
+    return null;
+  }
+}
+
+export async function runSharedOneClickUpdate(info?: UpdateInfo | null): Promise<void> {
+  const rt = useRuntimeStore.getState();
+  const target = info ?? rt.updateInfo;
+  if (!target?.hasUpdate || rt.updateApplying) return;
+  rt.setUpdateState({ updateApplying: true, updateProgress: null, updateError: null });
+  try {
+    await applyOneClickUpdate(target, (p) => {
+      useRuntimeStore.getState().setUpdateState({ updateProgress: p });
+    });
+  } catch (err) {
+    useRuntimeStore.getState().setUpdateState({
+      updateApplying: false,
+      updateError: err instanceof Error ? err.message : String(err),
+    });
   }
 }

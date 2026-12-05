@@ -17,9 +17,9 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: true,
     supportsStreaming: true,
     fields: [
-      { key: 'apiKey', label: '订阅密钥 (Key)', placeholder: '输入 Azure 中国区 Speech Key', secret: true },
-      { key: 'region', label: '区域 (Region)', placeholder: 'chinaeast2 / chinanorth2 / chinanorth3' },
-      { key: 'endpoint', label: '自定义端点 (可选，留空按区域)', placeholder: 'https://chinaeast2.stt.speech.azure.cn' },
+      { key: 'apiKey', label: '订阅密钥', placeholder: 'Speech Key', secret: true },
+      { key: 'region', label: '区域', placeholder: 'chinaeast2 / chinanorth3' },
+      { key: 'endpoint', label: '自定义端点 (可选)', placeholder: '留空按区域自动拼接' },
     ],
   },
   {
@@ -32,9 +32,9 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: true,
     supportsStreaming: true,
     fields: [
-      { key: 'apiKey', label: '订阅密钥 (Key)', placeholder: '输入 Azure Global Speech Key', secret: true },
-      { key: 'region', label: '区域 (Region)', placeholder: 'eastus / japaneast / southeastasia' },
-      { key: 'endpoint', label: '自定义端点 (可选，留空按区域)', placeholder: 'https://eastus.stt.speech.microsoft.com' },
+      { key: 'apiKey', label: '订阅密钥', placeholder: 'Speech Key', secret: true },
+      { key: 'region', label: '区域', placeholder: 'eastus / japaneast' },
+      { key: 'endpoint', label: '自定义端点 (可选)', placeholder: '留空按区域自动拼接' },
     ],
   },
   {
@@ -50,7 +50,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: false,
     supportsStreaming: false,
     fields: [
-      { key: 'model', label: '量化模型', placeholder: 'ggml-base-q5_1 (~57MB)，支持扫描本地模型' },
+      { key: 'model', label: '量化模型', placeholder: '如 ggml-base-q5_1' },
     ],
   },
   {
@@ -66,7 +66,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: true,
     supportsStreaming: false,
     fields: [
-      { key: 'model', label: '模型名称', placeholder: '输入模型名（CLI 留空默认 base），或填 HTTP 地址后拉取' },
+      { key: 'model', label: '模型名称', placeholder: 'CLI 留空默认 base，如 large-v3-turbo' },
       { key: 'endpoint', label: '本地 HTTP 服务 (可选)', placeholder: 'http://127.0.0.1:8000/v1/audio/transcriptions' },
       { key: 'command', label: 'CLI 路径 (可选)', placeholder: 'python -m faster_whisper_cli' },
     ],
@@ -85,8 +85,8 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: false,
     supportsStreaming: false,
     fields: [
-      { key: 'apiKey', label: 'Groq API Key', placeholder: 'gsk_...', secret: true },
-      { key: 'model', label: '模型', placeholder: '请输入模型名（如 whisper-large-v3-turbo）或从端点拉取' },
+      { key: 'apiKey', label: 'API Key', placeholder: 'gsk_...', secret: true },
+      { key: 'model', label: '模型', placeholder: '如 whisper-large-v3-turbo' },
     ],
   },
   {
@@ -103,8 +103,8 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: false,
     supportsStreaming: true,
     fields: [
-      { key: 'apiKey', label: 'OpenAI API Key', placeholder: 'sk-...', secret: true },
-      { key: 'model', label: '模型', placeholder: '请输入模型名（如 gpt-4o-transcribe）或从端点拉取' },
+      { key: 'apiKey', label: 'API Key', placeholder: 'sk-...', secret: true },
+      { key: 'model', label: '模型', placeholder: '如 gpt-4o-transcribe' },
       { key: 'endpoint', label: '端点 (可选)', placeholder: 'https://api.openai.com/v1/audio/transcriptions' },
     ],
   },
@@ -122,8 +122,8 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: true,
     supportsStreaming: true,
     fields: [
-      { key: 'apiKey', label: 'xAI API Key', placeholder: 'xai-...', secret: true },
-      { key: 'model', label: '模型', placeholder: '请输入模型名（如 grok-voice-transcribe-2.0）或从端点拉取' },
+      { key: 'apiKey', label: 'API Key', placeholder: 'xai-...', secret: true },
+      { key: 'model', label: '模型', placeholder: '如 grok-voice-transcribe-2.0' },
       { key: 'endpoint', label: '端点', placeholder: 'https://api.x.ai/v1/stt' },
     ],
   },
@@ -141,8 +141,8 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: true,
     supportsStreaming: true,
     fields: [
-      { key: 'apiKey', label: 'ElevenLabs API Key', placeholder: 'xi_...', secret: true },
-      { key: 'model', label: '模型', placeholder: '请输入模型名（如 scribe_v2）或从端点拉取' },
+      { key: 'apiKey', label: 'API Key', placeholder: 'xi_...', secret: true },
+      { key: 'model', label: '模型', placeholder: '如 scribe_v2' },
     ],
   },
   {
@@ -159,8 +159,8 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: false,
     supportsStreaming: true,
     fields: [
-      { key: 'apiKey', label: 'Mistral API Key', placeholder: '输入 Mistral API Key', secret: true },
-      { key: 'model', label: '模型', placeholder: '请输入模型名（如 voxtral-mini-transcribe-3）或从端点拉取' },
+      { key: 'apiKey', label: 'API Key', placeholder: '密钥', secret: true },
+      { key: 'model', label: '模型', placeholder: '如 voxtral-mini-transcribe-3' },
     ],
   },
   {
@@ -177,8 +177,8 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: false,
     supportsStreaming: false,
     fields: [
-      { key: 'apiKey', label: 'DeepInfra Token', placeholder: '输入 DeepInfra API Token', secret: true },
-      { key: 'model', label: '模型', placeholder: '请输入模型名（如 openai/whisper-large-v3-turbo）或从端点拉取' },
+      { key: 'apiKey', label: 'API Token', placeholder: 'Token', secret: true },
+      { key: 'model', label: '模型', placeholder: '如 openai/whisper-large-v3-turbo' },
     ],
   },
   {
@@ -192,9 +192,9 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: true,
     supportsStreaming: true,
     fields: [
-      { key: 'appId', label: 'APPID', placeholder: '讯飞开放平台 APPID' },
-      { key: 'apiKey', label: 'APIKey', placeholder: '讯飞 APIKey', secret: true },
-      { key: 'apiSecret', label: 'APISecret', placeholder: '讯飞 APISecret', secret: true },
+      { key: 'appId', label: 'APPID', placeholder: '开放平台 APPID' },
+      { key: 'apiKey', label: 'APIKey', placeholder: 'APIKey', secret: true },
+      { key: 'apiSecret', label: 'APISecret', placeholder: 'APISecret', secret: true },
     ],
   },
   {
@@ -208,8 +208,8 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: true,
     supportsStreaming: true,
     fields: [
-      { key: 'appId', label: 'App ID', placeholder: '火山引擎语音 App ID' },
-      { key: 'apiKey', label: 'Access Token', placeholder: '火山引擎 Access Token', secret: true },
+      { key: 'appId', label: 'App ID', placeholder: '火山引擎 App ID' },
+      { key: 'apiKey', label: 'Access Token', placeholder: 'Access Token', secret: true },
       { key: 'endpoint', label: 'API 端点', placeholder: 'https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash' },
     ],
   },
@@ -224,8 +224,8 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: true,
     supportsStreaming: true,
     fields: [
-      { key: 'appId', label: 'SecretId', placeholder: '腾讯云 SecretId' },
-      { key: 'apiSecret', label: 'SecretKey', placeholder: '腾讯云 SecretKey', secret: true },
+      { key: 'appId', label: 'SecretId', placeholder: 'SecretId' },
+      { key: 'apiSecret', label: 'SecretKey', placeholder: 'SecretKey', secret: true },
       { key: 'region', label: '地域 (可选)', placeholder: 'ap-shanghai' },
     ],
   },
@@ -243,8 +243,8 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: false,
     supportsStreaming: true,
     fields: [
-      { key: 'apiKey', label: '阿里云百炼 API Key', placeholder: 'sk-...', secret: true },
-      { key: 'model', label: '模型', placeholder: '请输入模型名（如 qwen-audio-turbo-latest）或从端点拉取' },
+      { key: 'apiKey', label: 'API Key', placeholder: 'sk-...', secret: true },
+      { key: 'model', label: '模型', placeholder: '如 qwen-audio-turbo-latest' },
     ],
   },
   {
@@ -261,8 +261,8 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsDiarization: true,
     supportsStreaming: true,
     fields: [
-      { key: 'apiKey', label: '阿里云百炼 API Key', placeholder: 'sk-...', secret: true },
-      { key: 'model', label: '模型', placeholder: '请输入模型名（如 qwen3-asr-flash）或从端点拉取' },
+      { key: 'apiKey', label: 'API Key', placeholder: 'sk-...', secret: true },
+      { key: 'model', label: '模型', placeholder: '如 qwen3-asr-flash' },
     ],
   },
   {
@@ -280,8 +280,8 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsStreaming: false,
     fields: [
       { key: 'endpoint', label: 'API 地址', placeholder: 'https://.../v1/audio/transcriptions' },
-      { key: 'apiKey', label: 'Bearer Token (可选)', placeholder: '输入密钥', secret: true },
-      { key: 'model', label: '模型标识', placeholder: '请输入模型标识（如 whisper-1）或从端点拉取' },
+      { key: 'apiKey', label: 'Bearer Token (可选)', placeholder: '可选密钥', secret: true },
+      { key: 'model', label: '模型标识', placeholder: '如 whisper-1' },
     ],
   },
   {

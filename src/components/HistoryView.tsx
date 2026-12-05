@@ -21,7 +21,7 @@ import {
 import { formatTimestamp, sanitizeFilename } from '../utils/time';
 import { getPlatformBridge } from '../services/platform';
 import { retranscribeSession } from '../services/recording-controller';
-import { evaluateCapabilities, useAppStore } from '../store/app-store';
+import { evaluateStoreCapabilities, useAppStore } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
 import type { RecordingSession } from '../types/domain';
 
@@ -31,9 +31,17 @@ export function HistoryView() {
   const sttEnabled = useAppStore((s) => s.sttEnabled);
   const activeSttId = useAppStore((s) => s.activeSttId);
   const sttConfigs = useAppStore((s) => s.sttConfigs);
+  const customSttProviders = useAppStore((s) => s.customSttProviders);
+  const sttFailoverChain = useAppStore((s) => s.sttFailoverChain);
   const aiEnabled = useAppStore((s) => s.aiEnabled);
   const activeAiId = useAppStore((s) => s.activeAiId);
   const aiConfigs = useAppStore((s) => s.aiConfigs);
+  const customAiProviders = useAppStore((s) => s.customAiProviders);
+  const aiFailoverChain = useAppStore((s) => s.aiFailoverChain);
+  const searchConfigs = useAppStore((s) => s.searchConfigs);
+  const customSearchProviders = useAppStore((s) => s.customSearchProviders);
+  const searchFailoverChain = useAppStore((s) => s.searchFailoverChain);
+  const settings = useAppStore((s) => s.settings);
   const setActiveSessionId = useAppStore((s) => s.setActiveSessionId);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const renameSession = useAppStore((s) => s.renameSession);
@@ -78,15 +86,25 @@ export function HistoryView() {
     };
   }, [bridge, deleteSession]);
 
-  const caps = evaluateCapabilities({
-    sttEnabled,
-    activeSttId,
-    sttConfig: sttConfigs[activeSttId],
-    aiEnabled,
-    activeAiId,
-    aiConfig: aiConfigs[activeAiId],
-    isDesktop: bridge.isDesktop,
-  });
+  const caps = evaluateStoreCapabilities(
+    {
+      sttEnabled,
+      activeSttId,
+      sttConfigs,
+      customSttProviders,
+      sttFailoverChain,
+      aiEnabled,
+      activeAiId,
+      aiConfigs,
+      customAiProviders,
+      aiFailoverChain,
+      searchConfigs,
+      customSearchProviders,
+      searchFailoverChain,
+      settings,
+    },
+    bridge.isDesktop,
+  );
 
   const resolveSessionTemplateName = (session: RecordingSession): string | null => {
     if (!session.summaryMarkdown) return null;

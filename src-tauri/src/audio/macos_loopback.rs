@@ -53,6 +53,11 @@ pub fn spawn_macos_capture(
         Some((device, supported, sig))
     }
 
+    fn query_default_output_name() -> Option<String> {
+        let host = cpal::default_host();
+        host.default_output_device()?.name().ok()
+    }
+
     // 1. macOS CoreAudio 麦克风采集（支持热插拔与蓝牙耳机切换自动重连）
     if capture_mic {
         let mgr_mic = mgr.clone();
@@ -172,10 +177,35 @@ pub fn spawn_macos_capture(
                                 format!("macOS 系统回环已恢复：{}", current_sig.name),
                             );
                         }
+                        let mut last_output_name = query_default_output_name();
+                        if let Some(ref name) = last_output_name {
+                            mgr_sys.update_echo_gate_for_output_device(
+                                &app_sys,
+                                name,
+                                capture_mic,
+                                capture_system,
+                            );
+                        }
+                        let mut ticks = 0_u32;
                         while is_active(&mgr_sys, generation) {
                             std::thread::sleep(Duration::from_millis(100));
                             if stream_errored.load(Ordering::SeqCst) {
                                 break;
+                            }
+                            ticks = ticks.wrapping_add(1);
+                            if ticks % 10 == 0 {
+                                let latest_out = query_default_output_name();
+                                if latest_out != last_output_name {
+                                    last_output_name = latest_out;
+                                    if let Some(ref name) = last_output_name {
+                                        mgr_sys.update_echo_gate_for_output_device(
+                                            &app_sys,
+                                            name,
+                                            capture_mic,
+                                            capture_system,
+                                        );
+                                    }
+                                }
                             }
                         }
                         drop(stream);

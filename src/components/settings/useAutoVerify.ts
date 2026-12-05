@@ -1,0 +1,529 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { getAiProviderMeta, resolveAiAudioMultimodal } from '../../config/ai-providers';
+import { getSttProviderMeta } from '../../config/stt-providers';
+import { runAiTextCompletion } from '../../services/ai/ai-client';
+import {
+  fetchProviderModels,
+  inspectOllamaModelAudioSupport,
+  probeModelAudioMultimodal,
+} from '../../services/ai/model-discovery';
+import { testExternalSearchConnection } from '../../services/ai/web-search';
+import { getPlatformBridge } from '../../services/platform';
+import {
+  isAiConfigComplete,
+  isSearchConfigComplete,
+  isSttConfigComplete,
+} from '../../services/provider-registry';
+import { testSttConnection } from '../../services/stt';
+import { fetchSttProviderModels } from '../../services/stt/model-discovery';
+import { useAppStore } from '../../store/app-store';
+import type {
+  AiProviderConfig,
+  AiProviderId,
+  ExternalSearchProviderId,
+  SearchProviderConfig,
+  SttProviderConfig,
+  SttProviderId,
+} from '../../types/domain';
+
+const sttAttemptedFingerprints = new Map<string, string>();
+const sttDiscoveryFingerprints = new Map<string, string>();
+const aiAttemptedFingerprints = new Map<string, string>();
+const aiDiscoveryFingerprints = new Map<string, string>();
+const searchAttemptedFingerprints = new Map<string, string>();
+
+function sttFingerprint(baseId: SttProviderId, cfg: SttProviderConfig): string {
+  return JSON.stringify([
+    baseId,
+    cfg.apiKey.trim(),
+    cfg.appId.trim(),
+    cfg.apiSecret.trim(),
+    cfg.region.trim(),
+    cfg.endpoint.trim(),
+    cfg.model.trim(),
+    cfg.command.trim(),
+  ]);
+}
+
+function sttCredentialFingerprint(baseId: SttProviderId, cfg: SttProviderConfig): string {
+  return JSON.stringify([baseId, cfg.apiKey.trim(), cfg.endpoint.trim()]);
+}
+
+function aiFingerprint(baseId: AiProviderId, cfg: AiProviderConfig): string {
+  return JSON.stringify([
+    baseId,
+    cfg.customFormat,
+    cfg.apiKey.trim(),
+    cfg.endpoint.trim(),
+    cfg.model.trim(),
+  ]);
+}
+
+function aiCredentialFingerprint(baseId: AiProviderId, cfg: AiProviderConfig): string {
+  return JSON.stringify([baseId, cfg.customFormat, cfg.apiKey.trim(), cfg.endpoint.trim()]);
+}
+
+function searchFingerprint(baseType: ExternalSearchProviderId, cfg: SearchProviderConfig): string {
+  return JSON.stringify([baseType, cfg.apiKey.trim(), cfg.endpoint.trim()]);
+}
+
+export function useSttAutoVerify(params: {
+  providerKey: string;
+  baseId: SttProviderId;
+  config: SttProviderConfig;
+  isCustom: boolean;
+}) {
+  const { providerKey, baseId, config, isCustom } = params;
+  const bridge = getPlatformBridge();
+  const meta = getSttProviderMeta(baseId);
+  const [checking, setChecking] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoverNote, setDiscoverNote] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
+  const discoverSeqRef = useRef(0);
+
+  const patchConfig = useCallback(
+    (patch: Partial<SttProviderConfig>) => {
+      const store = useAppStore.getState();
+      if (isCustom) {
+        store.updateCustomSttProvider(providerKey, { config: patch });
+      } else {
+        store.updateSttConfig(baseId, patch);
+      }
+    },
+    [providerKey, baseId, isCustom],
+  );
+
+  const ensureInChainIfEmpty = useCallback(() => {
+    const store = useAppStore.getState();
+    if (store.sttFailoverChain.length === 0) {
+      store.setSttFailoverChain([providerKey]);
+    }
+  }, [providerKey]);
+
+  const fp = sttFingerprint(baseId, config);
+  const credFp = sttCredentialFingerprint(baseId, config);
+
+  useEffect(() => {
+    setDiscoverNote(null);
+    if (!sttAttemptedFingerprints.has(providerKey) && typeof config.verified === 'boolean') {
+      sttAttemptedFingerprints.set(providerKey, fp);
+    }
+    if (
+      !sttDiscoveryFingerprints.has(providerKey) &&
+      Array.isArray(config.cachedModels) &&
+      config.cachedModels.length > 0
+    ) {
+      sttDiscoveryFingerprints.set(providerKey, credFp);
+    }
+  }, [providerKey]);
+
+  // 自动拉取可用语音模型列表
+  useEffect(() => {
+    if (!meta.supportsModelDiscovery) return;
+    if (baseId === 'local-whisper' && !bridge.isDesktop) return;
+    if (meta.requiresKey && !config.apiKey.trim()) return;
+    if (baseId === 'custom-api' && !config.endpoint.trim()) return;
+    if (baseId === 'faster-whisper' && !config.endpoint.trim() && !bridge.isDesktop) return;
+    if (sttDiscoveryFingerprints.get(providerKey) === credFp) return;
+
+    const mySeq = ++discoverSeqRef.current;
+    const timer = setTimeout(() => {
+      sttDiscoveryFingerprints.set(providerKey, credFp);
+      setDiscovering(true);
+      void fetchSttProviderModels(baseId, config, bridge)
+        .then((models) => {
+          if (discoverSeqRef.current !== mySeq) return;
+          const patch: Partial<SttProviderConfig> = { cachedModels: models };
+          if (!config.model.trim() && models.length > 0) {
+            const preferred = models.find((m) => m.isSpeechModel) ?? models[0];
+            patch.model = preferred.id;
+          }
+          patchConfig(patch);
+          setDiscoverNote(`已自动发现 ${models.length} 个模型`);
+        })
+        .catch(() => {
+          if (discoverSeqRef.current !== mySeq) return;
+        })
+        .finally(() => {
+          if (discoverSeqRef.current === mySeq) setDiscovering(false);
+        });
+    }, 650);
+
+    return () => clearTimeout(timer);
+  }, [providerKey, baseId, credFp, bridge.isDesktop]);
+
+  const runCheck = useCallback(async () => {
+    // local-command 需要系统弹窗确认，不自动后台执行任意命令
+    if (baseId === 'local-command') {
+      if (isSttConfigComplete(baseId, config, bridge.isDesktop)) {
+        patchConfig({
+          verified: true,
+          verifiedAt: Date.now(),
+          lastCheckMessage: '本地命令已就绪（需点击授权后执行）',
+          lastCheckError: undefined,
+        });
+      }
+      return;
+    }
+
+    if (!isSttConfigComplete(baseId, config, bridge.isDesktop)) {
+      return;
+    }
+
+    if (baseId === 'local-whisper' && bridge.isDesktop) {
+      patchConfig({
+        verified: true,
+        verifiedAt: Date.now(),
+        lastCheckMessage: '本地内置 Whisper 已就绪（无需网络）',
+        lastCheckError: undefined,
+      });
+      ensureInChainIfEmpty();
+      return;
+    }
+
+    const mySeq = ++reqSeqRef.current;
+    sttAttemptedFingerprints.set(providerKey, fp);
+    setChecking(true);
+    try {
+      const lang = useAppStore.getState().settings.sourceLanguage;
+      const msg = await testSttConnection(baseId, config, lang, bridge);
+      if (reqSeqRef.current !== mySeq) return;
+      patchConfig({
+        verified: true,
+        verifiedAt: Date.now(),
+        lastCheckMessage: msg,
+        lastCheckError: undefined,
+      });
+      ensureInChainIfEmpty();
+    } catch (err) {
+      if (reqSeqRef.current !== mySeq) return;
+      patchConfig({
+        verified: false,
+        verifiedAt: Date.now(),
+        lastCheckMessage: undefined,
+        lastCheckError: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (reqSeqRef.current === mySeq) setChecking(false);
+    }
+  }, [providerKey, baseId, config, fp, bridge, patchConfig, ensureInChainIfEmpty]);
+
+  useEffect(() => {
+    if (!isSttConfigComplete(baseId, config, bridge.isDesktop)) {
+      setChecking(false);
+      return;
+    }
+    if (sttAttemptedFingerprints.get(providerKey) === fp) return;
+    const timer = setTimeout(() => {
+      void runCheck();
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [providerKey, baseId, fp, bridge.isDesktop, runCheck]);
+
+  const recheckNow = useCallback(() => {
+    sttAttemptedFingerprints.delete(providerKey);
+    void runCheck();
+  }, [providerKey, runCheck]);
+
+  return { checking, discovering, discoverNote, recheckNow };
+}
+
+export function useAiAutoVerify(params: {
+  providerKey: string;
+  baseId: AiProviderId;
+  config: AiProviderConfig;
+  isCustom: boolean;
+}) {
+  const { providerKey, baseId, config, isCustom } = params;
+  const bridge = getPlatformBridge();
+  const meta = getAiProviderMeta(baseId);
+  const [checking, setChecking] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoverNote, setDiscoverNote] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
+  const discoverSeqRef = useRef(0);
+
+  const patchConfig = useCallback(
+    (patch: Partial<AiProviderConfig>) => {
+      const store = useAppStore.getState();
+      if (isCustom) {
+        store.updateCustomAiProvider(providerKey, { config: patch });
+      } else {
+        store.updateAiConfig(baseId, patch);
+      }
+    },
+    [providerKey, baseId, isCustom],
+  );
+
+  const ensureInChainIfEmpty = useCallback(() => {
+    const store = useAppStore.getState();
+    if (store.aiFailoverChain.length === 0) {
+      store.setAiFailoverChain([providerKey]);
+    }
+  }, [providerKey]);
+
+  const fp = aiFingerprint(baseId, config);
+  const credFp = aiCredentialFingerprint(baseId, config);
+
+  useEffect(() => {
+    setDiscoverNote(null);
+    if (!aiAttemptedFingerprints.has(providerKey) && typeof config.verified === 'boolean') {
+      aiAttemptedFingerprints.set(providerKey, fp);
+    }
+    if (
+      !aiDiscoveryFingerprints.has(providerKey) &&
+      Array.isArray(config.cachedModels) &&
+      config.cachedModels.length > 0
+    ) {
+      aiDiscoveryFingerprints.set(providerKey, credFp);
+    }
+  }, [providerKey]);
+
+  // 自动拉取可用模型列表
+  useEffect(() => {
+    if (baseId === 'claude-code-mcp') return;
+    if (meta.requiresKey && !config.apiKey.trim()) return;
+    if ((baseId === 'custom-openai' || baseId === 'custom-claude') && !config.endpoint.trim()) return;
+    if (aiDiscoveryFingerprints.get(providerKey) === credFp) return;
+
+    const mySeq = ++discoverSeqRef.current;
+    const timer = setTimeout(() => {
+      aiDiscoveryFingerprints.set(providerKey, credFp);
+      setDiscovering(true);
+      void fetchProviderModels(baseId, config, bridge)
+        .then((models) => {
+          if (discoverSeqRef.current !== mySeq) return;
+          const nextModel = config.model.trim() || models[0]?.id || '';
+          const matched = nextModel ? models.find((m) => m.id === nextModel) : undefined;
+          const patch: Partial<AiProviderConfig> = {
+            cachedModels: models,
+            ...(!config.model.trim() && nextModel ? { model: nextModel } : {}),
+            ...(matched && matched.source === 'endpoint' && typeof matched.supportsAudio === 'boolean'
+              ? {
+                  detectedAudioMultimodal: matched.supportsAudio,
+                  detectedAudioMultimodalModel: nextModel,
+                  detectedAudioMultimodalSource: 'endpoint' as const,
+                  ...(meta.allowMultimodalToggle
+                    ? { supportsAudioMultimodalOverride: matched.supportsAudio }
+                    : {}),
+                }
+              : {}),
+          };
+          patchConfig(patch);
+          setDiscoverNote(`已自动获取 ${models.length} 个模型`);
+        })
+        .catch(() => {
+          if (discoverSeqRef.current !== mySeq) return;
+        })
+        .finally(() => {
+          if (discoverSeqRef.current === mySeq) setDiscovering(false);
+        });
+    }, 650);
+
+    return () => clearTimeout(timer);
+  }, [providerKey, baseId, credFp]);
+
+  const runCheck = useCallback(async () => {
+    if (!isAiConfigComplete(baseId, config, bridge.isDesktop)) {
+      return;
+    }
+
+    if (baseId === 'claude-code-mcp') {
+      if (bridge.isDesktop) {
+        patchConfig({
+          verified: true,
+          verifiedAt: Date.now(),
+          lastCheckMessage: '桌面端本地 MCP 联动已就绪',
+          lastCheckError: undefined,
+        });
+        ensureInChainIfEmpty();
+      }
+      return;
+    }
+
+    const mySeq = ++reqSeqRef.current;
+    aiAttemptedFingerprints.set(providerKey, fp);
+    setChecking(true);
+    try {
+      const reply = await runAiTextCompletion(
+        { providerId: baseId, config, bridge },
+        '你是一个连通性测试助手。',
+        '请只回复：OK',
+      );
+      if (reqSeqRef.current !== mySeq) return;
+
+      // 自动探测多模态音频支持情况
+      let multimodalPatch: Partial<AiProviderConfig> = {};
+      const modelTrimmed = config.model.trim();
+      if (baseId === 'ollama' && modelTrimmed) {
+        const ollamaAudio = await inspectOllamaModelAudioSupport(config, modelTrimmed, bridge).catch(
+          () => null,
+        );
+        if (typeof ollamaAudio === 'boolean') {
+          multimodalPatch = {
+            detectedAudioMultimodal: ollamaAudio,
+            detectedAudioMultimodalModel: modelTrimmed,
+            detectedAudioMultimodalSource: 'endpoint',
+            supportsAudioMultimodalOverride: ollamaAudio,
+          };
+        }
+      } else if (
+        (baseId === 'custom-openai' || baseId === 'custom-claude') &&
+        config.detectedAudioMultimodalModel !== modelTrimmed
+      ) {
+        const probe = await probeModelAudioMultimodal(baseId, config, bridge).catch(() => null);
+        if (probe) {
+          multimodalPatch = {
+            detectedAudioMultimodal: probe.supported,
+            detectedAudioMultimodalModel: modelTrimmed,
+            detectedAudioMultimodalSource: 'probe',
+            supportsAudioMultimodalOverride: probe.supported,
+          };
+        }
+      } else {
+        const ruleSupported = resolveAiAudioMultimodal(baseId, config);
+        multimodalPatch = {
+          detectedAudioMultimodal: ruleSupported,
+          detectedAudioMultimodalModel: modelTrimmed,
+        };
+      }
+
+      if (reqSeqRef.current !== mySeq) return;
+      patchConfig({
+        ...multimodalPatch,
+        verified: true,
+        verifiedAt: Date.now(),
+        lastCheckMessage: `连接正常（${reply.slice(0, 24)}）`,
+        lastCheckError: undefined,
+      });
+      ensureInChainIfEmpty();
+    } catch (err) {
+      if (reqSeqRef.current !== mySeq) return;
+      patchConfig({
+        verified: false,
+        verifiedAt: Date.now(),
+        lastCheckMessage: undefined,
+        lastCheckError: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (reqSeqRef.current === mySeq) setChecking(false);
+    }
+  }, [providerKey, baseId, config, fp, bridge, patchConfig, ensureInChainIfEmpty]);
+
+  useEffect(() => {
+    if (!isAiConfigComplete(baseId, config, bridge.isDesktop)) {
+      setChecking(false);
+      return;
+    }
+    if (aiAttemptedFingerprints.get(providerKey) === fp) return;
+    const timer = setTimeout(() => {
+      void runCheck();
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [providerKey, baseId, fp, bridge.isDesktop, runCheck]);
+
+  const recheckNow = useCallback(() => {
+    aiAttemptedFingerprints.delete(providerKey);
+    void runCheck();
+  }, [providerKey, runCheck]);
+
+  return { checking, discovering, discoverNote, recheckNow };
+}
+
+export function useSearchAutoVerify(params: {
+  providerKey: string;
+  baseType: ExternalSearchProviderId;
+  config: SearchProviderConfig;
+  isCustom: boolean;
+}) {
+  const { providerKey, baseType, config, isCustom } = params;
+  const bridge = getPlatformBridge();
+  const [checking, setChecking] = useState(false);
+  const reqSeqRef = useRef(0);
+
+  const patchConfig = useCallback(
+    (patch: Partial<SearchProviderConfig>) => {
+      const store = useAppStore.getState();
+      if (isCustom) {
+        store.updateCustomSearchProvider(providerKey, { config: patch });
+      } else {
+        store.updateSearchConfig(baseType, patch);
+      }
+    },
+    [providerKey, baseType, isCustom],
+  );
+
+  const ensureInChainIfEmpty = useCallback(() => {
+    const store = useAppStore.getState();
+    if (store.searchFailoverChain.length === 0) {
+      store.setSearchFailoverChain([providerKey]);
+    }
+  }, [providerKey]);
+
+  const fp = searchFingerprint(baseType, config);
+
+  useEffect(() => {
+    if (!searchAttemptedFingerprints.has(providerKey) && typeof config.verified === 'boolean') {
+      searchAttemptedFingerprints.set(providerKey, fp);
+    }
+  }, [providerKey]);
+
+  const runCheck = useCallback(async () => {
+    if (!isSearchConfigComplete(baseType, config)) {
+      return;
+    }
+    const mySeq = ++reqSeqRef.current;
+    searchAttemptedFingerprints.set(providerKey, fp);
+    setChecking(true);
+    try {
+      const msg = await testExternalSearchConnection(
+        {
+          mode: 'external-only',
+          externalProvider: baseType,
+          apiKey: config.apiKey,
+          endpoint: config.endpoint,
+          maxResults: config.maxResults || 5,
+        },
+        bridge,
+      );
+      if (reqSeqRef.current !== mySeq) return;
+      patchConfig({
+        verified: true,
+        verifiedAt: Date.now(),
+        lastCheckMessage: msg,
+        lastCheckError: undefined,
+      });
+      ensureInChainIfEmpty();
+    } catch (err) {
+      if (reqSeqRef.current !== mySeq) return;
+      patchConfig({
+        verified: false,
+        verifiedAt: Date.now(),
+        lastCheckMessage: undefined,
+        lastCheckError: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (reqSeqRef.current === mySeq) setChecking(false);
+    }
+  }, [providerKey, baseType, config, fp, bridge, patchConfig, ensureInChainIfEmpty]);
+
+  useEffect(() => {
+    if (!isSearchConfigComplete(baseType, config)) {
+      setChecking(false);
+      return;
+    }
+    if (searchAttemptedFingerprints.get(providerKey) === fp) return;
+    const timer = setTimeout(() => {
+      void runCheck();
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [providerKey, baseType, fp, runCheck]);
+
+  const recheckNow = useCallback(() => {
+    searchAttemptedFingerprints.delete(providerKey);
+    void runCheck();
+  }, [providerKey, runCheck]);
+
+  return { checking, recheckNow };
+}

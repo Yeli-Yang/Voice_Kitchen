@@ -1,7 +1,13 @@
 import type {
   AiProviderConfig,
   AiProviderId,
+  CustomAiProviderEntry,
+  CustomApiFormat,
+  CustomSearchProviderEntry,
+  CustomSttProviderEntry,
+  ExternalSearchProviderId,
   RecordingSession,
+  SearchProviderConfig,
   SttProviderConfig,
   SttProviderId,
   SummaryTemplate,
@@ -16,6 +22,15 @@ import { DEFAULT_STT_PROVIDER, STT_PROVIDERS, getSttProviderMeta } from '../conf
 import { AI_PROVIDERS, DEFAULT_AI_PROVIDER, getAiProviderMeta, resolveAiAudioMultimodal } from '../config/ai-providers';
 import { BUILTIN_TEMPLATES } from '../config/templates';
 import { normalizeLanguageCode } from '../config/languages';
+import { EXTERNAL_SEARCH_PROVIDERS } from '../services/ai/web-search';
+import {
+  getEffectiveAiChain,
+  getEffectiveSttChain,
+  isAiConfigComplete,
+  isSearchConfigComplete,
+  isSttConfigComplete,
+  type ProviderStoreSlice,
+} from '../services/provider-registry';
 import { isTauriEnvironment } from '../services/platform/platform-bridge';
 import { create } from 'zustand';
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
@@ -53,6 +68,33 @@ export function isDefaultRecordingTitle(title: string): boolean {
   return DEFAULT_RECORDING_TITLE_RE.test(title.trim());
 }
 
+/**
+ * 增量合并持久化模板：
+ * - 始终保留用户修改过的内置模板与自定义模板，绝不覆盖
+ * - 版本更新引入的新增内置模板（不在 persisted 且未被显式删除）自动追加到列表
+ */
+export function mergePersistedTemplates(
+  persistedTemplates: SummaryTemplate[] | undefined,
+  templatesCustomized: boolean,
+  deletedBuiltinIds: string[] = [],
+): SummaryTemplate[] {
+  const deletedSet = new Set(deletedBuiltinIds);
+  const incoming = Array.isArray(persistedTemplates) ? persistedTemplates : [];
+
+  if (templatesCustomized && incoming.length > 0) {
+    const existingIds = new Set(incoming.map((t) => t.id));
+    const newlyAddedBuiltins = BUILTIN_TEMPLATES.filter(
+      (b) => !existingIds.has(b.id) && !deletedSet.has(b.id),
+    ).map((b) => ({ ...b }));
+    return [...incoming, ...newlyAddedBuiltins];
+  }
+
+  const baseBuiltins = BUILTIN_TEMPLATES.filter((b) => !deletedSet.has(b.id)).map((b) => ({ ...b }));
+  const builtinIdSet = new Set(BUILTIN_TEMPLATES.map((b) => b.id));
+  const customOnly = incoming.filter((t) => !t.isBuiltin && !builtinIdSet.has(t.id));
+  return [...baseBuiltins, ...customOnly];
+}
+
 function stripCachedModels(
   aiConfigs: Record<AiProviderId, AiProviderConfig>,
 ): Record<AiProviderId, AiProviderConfig> {
@@ -75,6 +117,20 @@ function stripSttCachedModels(
   return out;
 }
 
+function stripCustomSttCachedModels(entries: CustomSttProviderEntry[]): CustomSttProviderEntry[] {
+  return entries.map((item) => {
+    const { cachedModels: _omitted, ...rest } = item.config;
+    return { ...item, config: rest };
+  });
+}
+
+function stripCustomAiCachedModels(entries: CustomAiProviderEntry[]): CustomAiProviderEntry[] {
+  return entries.map((item) => {
+    const { cachedModels: _omitted, ...rest } = item.config;
+    return { ...item, config: rest };
+  });
+}
+
 const SESSION_SECRETS_KEY = 'voice-kitchen-session-secrets-v1';
 
 export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
@@ -85,9 +141,25 @@ export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
   maxResults: 5,
 };
 
+function createInitialSearchConfigs(): Record<ExternalSearchProviderId, SearchProviderConfig> {
+  const result = {} as Record<ExternalSearchProviderId, SearchProviderConfig>;
+  for (const provider of EXTERNAL_SEARCH_PROVIDERS) {
+    result[provider.id] = {
+      apiKey: '',
+      endpoint: '',
+      maxResults: 5,
+    };
+  }
+  return result;
+}
+
 function readSessionSecrets(): {
   stt?: Record<string, { apiKey?: string; apiSecret?: string }>;
+  customStt?: Record<string, { apiKey?: string; apiSecret?: string }>;
   ai?: Record<string, { apiKey?: string }>;
+  customAi?: Record<string, { apiKey?: string }>;
+  search?: Record<string, { apiKey?: string }>;
+  customSearch?: Record<string, { apiKey?: string }>;
   webSearchApiKey?: string;
 } {
   try {
@@ -99,28 +171,64 @@ function readSessionSecrets(): {
   }
 }
 
-function writeSessionSecrets(
-  sttConfigs: Record<SttProviderId, SttProviderConfig>,
-  aiConfigs: Record<AiProviderId, AiProviderConfig>,
-  webSearchApiKey: string,
-): void {
+function writeSessionSecrets(params: {
+  sttConfigs: Record<SttProviderId, SttProviderConfig>;
+  customSttProviders: CustomSttProviderEntry[];
+  aiConfigs: Record<AiProviderId, AiProviderConfig>;
+  customAiProviders: CustomAiProviderEntry[];
+  searchConfigs: Record<ExternalSearchProviderId, SearchProviderConfig>;
+  customSearchProviders: CustomSearchProviderEntry[];
+  webSearchApiKey: string;
+}): void {
   try {
     if (typeof window === 'undefined' || !window.sessionStorage) return;
     const stt: Record<string, { apiKey: string; apiSecret: string }> = {};
-    for (const [k, v] of Object.entries(sttConfigs)) {
+    for (const [k, v] of Object.entries(params.sttConfigs)) {
       if (v.apiKey || v.apiSecret) {
         stt[k] = { apiKey: v.apiKey, apiSecret: v.apiSecret };
       }
     }
+    const customStt: Record<string, { apiKey: string; apiSecret: string }> = {};
+    for (const entry of params.customSttProviders) {
+      if (entry.config.apiKey || entry.config.apiSecret) {
+        customStt[entry.id] = { apiKey: entry.config.apiKey, apiSecret: entry.config.apiSecret };
+      }
+    }
     const ai: Record<string, { apiKey: string }> = {};
-    for (const [k, v] of Object.entries(aiConfigs)) {
+    for (const [k, v] of Object.entries(params.aiConfigs)) {
       if (v.apiKey) {
         ai[k] = { apiKey: v.apiKey };
       }
     }
+    const customAi: Record<string, { apiKey: string }> = {};
+    for (const entry of params.customAiProviders) {
+      if (entry.config.apiKey) {
+        customAi[entry.id] = { apiKey: entry.config.apiKey };
+      }
+    }
+    const search: Record<string, { apiKey: string }> = {};
+    for (const [k, v] of Object.entries(params.searchConfigs)) {
+      if (v.apiKey) {
+        search[k] = { apiKey: v.apiKey };
+      }
+    }
+    const customSearch: Record<string, { apiKey: string }> = {};
+    for (const entry of params.customSearchProviders) {
+      if (entry.config.apiKey) {
+        customSearch[entry.id] = { apiKey: entry.config.apiKey };
+      }
+    }
     window.sessionStorage.setItem(
       SESSION_SECRETS_KEY,
-      JSON.stringify({ stt, ai, webSearchApiKey }),
+      JSON.stringify({
+        stt,
+        customStt,
+        ai,
+        customAi,
+        search,
+        customSearch,
+        webSearchApiKey: params.webSearchApiKey,
+      }),
     );
   } catch {
     // ignore sessionStorage failure
@@ -142,6 +250,16 @@ function redactAiConfigs(
 ): Record<AiProviderId, AiProviderConfig> {
   const out = {} as Record<AiProviderId, AiProviderConfig>;
   for (const [k, v] of Object.entries(aiConfigs) as Array<[AiProviderId, AiProviderConfig]>) {
+    out[k] = { ...v, apiKey: '' };
+  }
+  return out;
+}
+
+function redactSearchConfigs(
+  searchConfigs: Record<ExternalSearchProviderId, SearchProviderConfig>,
+): Record<ExternalSearchProviderId, SearchProviderConfig> {
+  const out = {} as Record<ExternalSearchProviderId, SearchProviderConfig>;
+  for (const [k, v] of Object.entries(searchConfigs) as Array<[ExternalSearchProviderId, SearchProviderConfig]>) {
     out[k] = { ...v, apiKey: '' };
   }
   return out;
@@ -269,8 +387,47 @@ export function evaluateCapabilities(params: {
   };
 }
 
-export type ActiveNavTab = 'studio' | 'summary' | 'templates' | 'history' | 'settings' | 'mcp';
-export type SettingsSubTab = 'stt' | 'ai' | 'system';
+/**
+ * 基于完整 Store（含多自定义服务商与 Failover 链）评估录音 / STT / AI 当前可用组合。
+ */
+export function evaluateStoreCapabilities(
+  state: ProviderStoreSlice,
+  isDesktop: boolean,
+): SystemCapabilities {
+  const sttChain = getEffectiveSttChain(state, isDesktop);
+  const aiChain = getEffectiveAiChain(state, isDesktop);
+
+  const sttReady = sttChain.length > 0;
+  const aiReady = aiChain.length > 0;
+  const primaryAi = aiChain[0];
+  const aiMultimodal = primaryAi ? primaryAi.aiMultimodal : false;
+  const claudeMcpEnabled = Boolean(primaryAi && primaryAi.baseId === 'claude-code-mcp');
+
+  let modeLabel = '纯录音模式（WAV 双轨离线保存）';
+  if (sttReady && aiReady) {
+    modeLabel = aiMultimodal ? '全能模式（STT 字幕 + 音频多模态 AI）' : '全能模式（STT 字幕 + 文本 AI）';
+  } else if (sttReady) {
+    modeLabel = '仅 STT 模式（实时字幕 + MD/DOCX 导出）';
+  } else if (aiReady && aiMultimodal) {
+    modeLabel = '直传音频 AI 模式（无需 STT 即可实时翻译与总结）';
+  } else if (claudeMcpEnabled) {
+    modeLabel = 'MCP 协同模式（本地连接 Claude Code / Agent）';
+  } else if (aiReady) {
+    modeLabel = 'AI 已配（纯文本模型，建议启用本地 Whisper 配合）';
+  }
+
+  return {
+    recordingReady: true,
+    sttReady,
+    aiReady,
+    aiMultimodal,
+    claudeMcpEnabled,
+    modeLabel,
+  };
+}
+
+export type ActiveNavTab = 'studio' | 'summary' | 'templates' | 'history' | 'settings' | 'mcp' | 'about';
+export type SettingsSubTab = 'routing' | 'stt' | 'ai' | 'search' | 'system';
 
 interface AppState {
   activeTab: ActiveNavTab;
@@ -284,6 +441,12 @@ interface AppState {
   setActiveSttId: (id: SttProviderId) => void;
   sttConfigs: Record<SttProviderId, SttProviderConfig>;
   updateSttConfig: (id: SttProviderId, patch: Partial<SttProviderConfig>) => void;
+  customSttProviders: CustomSttProviderEntry[];
+  addCustomSttProvider: (name?: string) => string;
+  updateCustomSttProvider: (id: string, patch: { name?: string; config?: Partial<SttProviderConfig> }) => void;
+  deleteCustomSttProvider: (id: string) => void;
+  sttFailoverChain: string[];
+  setSttFailoverChain: (chain: string[]) => void;
 
   aiEnabled: boolean;
   setAiEnabled: (enabled: boolean) => void;
@@ -291,12 +454,34 @@ interface AppState {
   setActiveAiId: (id: AiProviderId) => void;
   aiConfigs: Record<AiProviderId, AiProviderConfig>;
   updateAiConfig: (id: AiProviderId, patch: Partial<AiProviderConfig>) => void;
+  customAiProviders: CustomAiProviderEntry[];
+  addCustomAiProvider: (format: CustomApiFormat, name?: string) => string;
+  updateCustomAiProvider: (
+    id: string,
+    patch: { name?: string; format?: CustomApiFormat; config?: Partial<AiProviderConfig> },
+  ) => void;
+  deleteCustomAiProvider: (id: string) => void;
+  aiFailoverChain: string[];
+  setAiFailoverChain: (chain: string[]) => void;
+
+  searchConfigs: Record<ExternalSearchProviderId, SearchProviderConfig>;
+  updateSearchConfig: (id: ExternalSearchProviderId, patch: Partial<SearchProviderConfig>) => void;
+  customSearchProviders: CustomSearchProviderEntry[];
+  addCustomSearchProvider: (baseType: ExternalSearchProviderId, name?: string) => string;
+  updateCustomSearchProvider: (
+    id: string,
+    patch: { name?: string; baseType?: ExternalSearchProviderId; config?: Partial<SearchProviderConfig> },
+  ) => void;
+  deleteCustomSearchProvider: (id: string) => void;
+  searchFailoverChain: string[];
+  setSearchFailoverChain: (chain: string[]) => void;
 
   settings: SystemSettings;
   updateSettings: (patch: Partial<SystemSettings>) => void;
 
   templates: SummaryTemplate[];
   templatesCustomized: boolean;
+  deletedBuiltinTemplateIds: string[];
   selectedTemplateId: string;
   setSelectedTemplateId: (id: string) => void;
   addTemplate: (tpl: Omit<SummaryTemplate, 'id' | 'isBuiltin'>) => string;
@@ -352,7 +537,7 @@ export const useAppStore = create<AppState>()(
     (set) => ({
       activeTab: 'studio',
       setActiveTab: (activeTab) => set({ activeTab }),
-      settingsSubTab: 'stt',
+      settingsSubTab: 'routing',
       setSettingsSubTab: (settingsSubTab) => set({ settingsSubTab }),
 
       sttEnabled: true,
@@ -367,6 +552,59 @@ export const useAppStore = create<AppState>()(
             [id]: { ...state.sttConfigs[id], ...patch },
           },
         })),
+      customSttProviders: [],
+      addCustomSttProvider: (name) => {
+        const id = `custom-stt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        set((state) => ({
+          customSttProviders: [
+            ...state.customSttProviders,
+            {
+              id,
+              name: name?.trim() || `自定义 STT ${state.customSttProviders.length + 1}`,
+              config: {
+                enabled: true,
+                apiKey: '',
+                appId: '',
+                apiSecret: '',
+                region: '',
+                endpoint: '',
+                model: '',
+                command: '',
+              },
+            },
+          ],
+        }));
+        return id;
+      },
+      updateCustomSttProvider: (id, patch) =>
+        set((state) => ({
+          customSttProviders: state.customSttProviders.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  ...(patch.name !== undefined ? { name: patch.name } : {}),
+                  ...(patch.config ? { config: { ...item.config, ...patch.config } } : {}),
+                }
+              : item,
+          ),
+        })),
+      deleteCustomSttProvider: (id) =>
+        set((state) => ({
+          customSttProviders: state.customSttProviders.filter((item) => item.id !== id),
+          sttFailoverChain: state.sttFailoverChain.filter((k) => k !== id),
+        })),
+      sttFailoverChain: [],
+      setSttFailoverChain: (chain) =>
+        set((state) => {
+          const deduped = Array.from(new Set(chain));
+          const head = deduped[0];
+          const isBuiltinHead = head && STT_PROVIDERS.some((p) => p.id === head);
+          return {
+            sttFailoverChain: deduped,
+            ...(isBuiltinHead ? { activeSttId: head as SttProviderId } : {}),
+            ...(deduped.length === 0 ? { activeSttId: state.activeSttId } : {}),
+          };
+        }),
 
       aiEnabled: true,
       setAiEnabled: (aiEnabled) => set({ aiEnabled }),
@@ -380,6 +618,170 @@ export const useAppStore = create<AppState>()(
             [id]: { ...state.aiConfigs[id], ...patch },
           },
         })),
+      customAiProviders: [],
+      addCustomAiProvider: (format, name) => {
+        const id = `custom-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        set((state) => ({
+          customAiProviders: [
+            ...state.customAiProviders,
+            {
+              id,
+              name:
+                name?.trim() ||
+                (format === 'claude'
+                  ? `自定义 Claude ${state.customAiProviders.length + 1}`
+                  : `自定义 OpenAI ${state.customAiProviders.length + 1}`),
+              format,
+              config: {
+                enabled: true,
+                apiKey: '',
+                endpoint: '',
+                model: '',
+                customFormat: format,
+                supportsAudioMultimodalOverride: false,
+              },
+            },
+          ],
+        }));
+        return id;
+      },
+      updateCustomAiProvider: (id, patch) =>
+        set((state) => ({
+          customAiProviders: state.customAiProviders.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  ...(patch.name !== undefined ? { name: patch.name } : {}),
+                  ...(patch.format !== undefined ? { format: patch.format } : {}),
+                  ...(patch.config
+                    ? {
+                        config: {
+                          ...item.config,
+                          ...patch.config,
+                          customFormat: patch.format ?? item.format,
+                        },
+                      }
+                    : {}),
+                }
+              : item,
+          ),
+        })),
+      deleteCustomAiProvider: (id) =>
+        set((state) => ({
+          customAiProviders: state.customAiProviders.filter((item) => item.id !== id),
+          aiFailoverChain: state.aiFailoverChain.filter((k) => k !== id),
+        })),
+      aiFailoverChain: [],
+      setAiFailoverChain: (chain) =>
+        set((state) => {
+          const deduped = Array.from(new Set(chain));
+          const head = deduped[0];
+          const isBuiltinHead = head && AI_PROVIDERS.some((p) => p.id === head);
+          return {
+            aiFailoverChain: deduped,
+            ...(isBuiltinHead ? { activeAiId: head as AiProviderId } : {}),
+            ...(deduped.length === 0 ? { activeAiId: state.activeAiId } : {}),
+          };
+        }),
+
+      searchConfigs: createInitialSearchConfigs(),
+      updateSearchConfig: (id, patch) =>
+        set((state) => {
+          const nextConfigs = {
+            ...state.searchConfigs,
+            [id]: { ...state.searchConfigs[id], ...patch },
+          };
+          const headKey = state.searchFailoverChain[0];
+          const syncLegacy =
+            headKey === id || (!headKey && state.settings.webSearch.externalProvider === id);
+          return {
+            searchConfigs: nextConfigs,
+            ...(syncLegacy
+              ? {
+                  settings: {
+                    ...state.settings,
+                    webSearch: {
+                      ...state.settings.webSearch,
+                      externalProvider: id,
+                      apiKey: nextConfigs[id].apiKey,
+                      endpoint: nextConfigs[id].endpoint,
+                      maxResults: nextConfigs[id].maxResults,
+                    },
+                  },
+                }
+              : {}),
+          };
+        }),
+      customSearchProviders: [],
+      addCustomSearchProvider: (baseType, name) => {
+        const id = `custom-search-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        set((state) => ({
+          customSearchProviders: [
+            ...state.customSearchProviders,
+            {
+              id,
+              name: name?.trim() || `自定义搜索 ${state.customSearchProviders.length + 1}`,
+              baseType,
+              config: {
+                apiKey: '',
+                endpoint: '',
+                maxResults: 5,
+              },
+            },
+          ],
+        }));
+        return id;
+      },
+      updateCustomSearchProvider: (id, patch) =>
+        set((state) => ({
+          customSearchProviders: state.customSearchProviders.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  ...(patch.name !== undefined ? { name: patch.name } : {}),
+                  ...(patch.baseType !== undefined ? { baseType: patch.baseType } : {}),
+                  ...(patch.config ? { config: { ...item.config, ...patch.config } } : {}),
+                }
+              : item,
+          ),
+        })),
+      deleteCustomSearchProvider: (id) =>
+        set((state) => ({
+          customSearchProviders: state.customSearchProviders.filter((item) => item.id !== id),
+          searchFailoverChain: state.searchFailoverChain.filter((k) => k !== id),
+        })),
+      searchFailoverChain: [],
+      setSearchFailoverChain: (chain) =>
+        set((state) => {
+          const deduped = Array.from(new Set(chain));
+          const headKey = deduped[0];
+          const customHead = state.customSearchProviders.find((c) => c.id === headKey);
+          const builtinHead = EXTERNAL_SEARCH_PROVIDERS.find((p) => p.id === headKey);
+          const nextWebSearch = customHead
+            ? {
+                ...state.settings.webSearch,
+                externalProvider: customHead.baseType,
+                apiKey: customHead.config.apiKey,
+                endpoint: customHead.config.endpoint,
+                maxResults: customHead.config.maxResults || 5,
+              }
+            : builtinHead
+              ? {
+                  ...state.settings.webSearch,
+                  externalProvider: builtinHead.id,
+                  apiKey: state.searchConfigs[builtinHead.id].apiKey,
+                  endpoint: state.searchConfigs[builtinHead.id].endpoint,
+                  maxResults: state.searchConfigs[builtinHead.id].maxResults || 5,
+                }
+              : state.settings.webSearch;
+          return {
+            searchFailoverChain: deduped,
+            settings: {
+              ...state.settings,
+              webSearch: nextWebSearch,
+            },
+          };
+        }),
 
       settings: {
         theme: 'system',
@@ -400,6 +802,7 @@ export const useAppStore = create<AppState>()(
         sessionOnlyKeys: false,
         onboardingDismissed: false,
         usingHeadphones: false,
+        updateCheckIntervalHours: 12,
         webSearch: DEFAULT_WEB_SEARCH_SETTINGS,
       },
       updateSettings: (patch) =>
@@ -409,6 +812,7 @@ export const useAppStore = create<AppState>()(
 
       templates: BUILTIN_TEMPLATES,
       templatesCustomized: false,
+      deletedBuiltinTemplateIds: [],
       selectedTemplateId: BUILTIN_TEMPLATES[0].id,
       setSelectedTemplateId: (selectedTemplateId) => set({ selectedTemplateId }),
       addTemplate: (tpl) => {
@@ -434,9 +838,15 @@ export const useAppStore = create<AppState>()(
       deleteTemplate: (id) =>
         set((state) => {
           const remaining = state.templates.filter((item) => item.id !== id);
+          const isBuiltinId = BUILTIN_TEMPLATES.some((b) => b.id === id);
+          const deletedBuiltinTemplateIds =
+            isBuiltinId && !state.deletedBuiltinTemplateIds.includes(id)
+              ? [...state.deletedBuiltinTemplateIds, id]
+              : state.deletedBuiltinTemplateIds;
           return {
             templates: remaining,
             templatesCustomized: true,
+            deletedBuiltinTemplateIds,
             selectedTemplateId:
               state.selectedTemplateId === id ? (remaining[0]?.id ?? '') : state.selectedTemplateId,
           };
@@ -452,6 +862,7 @@ export const useAppStore = create<AppState>()(
           return {
             templates: restored,
             templatesCustomized: false,
+            deletedBuiltinTemplateIds: [],
             selectedTemplateId: validSelected,
           };
         }),
@@ -478,9 +889,15 @@ export const useAppStore = create<AppState>()(
       deleteCustomTemplate: (id) =>
         set((state) => {
           const remaining = state.templates.filter((item) => item.id !== id);
+          const isBuiltinId = BUILTIN_TEMPLATES.some((b) => b.id === id);
+          const deletedBuiltinTemplateIds =
+            isBuiltinId && !state.deletedBuiltinTemplateIds.includes(id)
+              ? [...state.deletedBuiltinTemplateIds, id]
+              : state.deletedBuiltinTemplateIds;
           return {
             templates: remaining,
             templatesCustomized: true,
+            deletedBuiltinTemplateIds,
             selectedTemplateId:
               state.selectedTemplateId === id ? (remaining[0]?.id ?? '') : state.selectedTemplateId,
           };
@@ -729,11 +1146,15 @@ export const useAppStore = create<AppState>()(
       partialize: (state) => {
         const useSessionOnly = !isTauriEnvironment() && Boolean(state.settings.sessionOnlyKeys);
         if (useSessionOnly) {
-          writeSessionSecrets(
-            state.sttConfigs,
-            state.aiConfigs,
-            state.settings.webSearch?.apiKey ?? '',
-          );
+          writeSessionSecrets({
+            sttConfigs: state.sttConfigs,
+            customSttProviders: state.customSttProviders,
+            aiConfigs: state.aiConfigs,
+            customAiProviders: state.customAiProviders,
+            searchConfigs: state.searchConfigs,
+            customSearchProviders: state.customSearchProviders,
+            webSearchApiKey: state.settings.webSearch?.apiKey ?? '',
+          });
         } else if (typeof window !== 'undefined' && window.sessionStorage) {
           try {
             window.sessionStorage.removeItem(SESSION_SECRETS_KEY);
@@ -742,14 +1163,29 @@ export const useAppStore = create<AppState>()(
           }
         }
         const sanitizedStt = stripSttCachedModels(state.sttConfigs);
+        const sanitizedCustomStt = stripCustomSttCachedModels(state.customSttProviders);
         const sanitizedAi = stripCachedModels(state.aiConfigs);
+        const sanitizedCustomAi = stripCustomAiCachedModels(state.customAiProviders);
         return {
           sttEnabled: state.sttEnabled,
           activeSttId: state.activeSttId,
           sttConfigs: useSessionOnly ? redactSttConfigs(sanitizedStt) : sanitizedStt,
+          customSttProviders: useSessionOnly
+            ? sanitizedCustomStt.map((c) => ({ ...c, config: { ...c.config, apiKey: '', apiSecret: '' } }))
+            : sanitizedCustomStt,
+          sttFailoverChain: state.sttFailoverChain,
           aiEnabled: state.aiEnabled,
           activeAiId: state.activeAiId,
           aiConfigs: useSessionOnly ? redactAiConfigs(sanitizedAi) : sanitizedAi,
+          customAiProviders: useSessionOnly
+            ? sanitizedCustomAi.map((c) => ({ ...c, config: { ...c.config, apiKey: '' } }))
+            : sanitizedCustomAi,
+          aiFailoverChain: state.aiFailoverChain,
+          searchConfigs: useSessionOnly ? redactSearchConfigs(state.searchConfigs) : state.searchConfigs,
+          customSearchProviders: useSessionOnly
+            ? state.customSearchProviders.map((c) => ({ ...c, config: { ...c.config, apiKey: '' } }))
+            : state.customSearchProviders,
+          searchFailoverChain: state.searchFailoverChain,
           settings: useSessionOnly
             ? {
                 ...state.settings,
@@ -761,19 +1197,21 @@ export const useAppStore = create<AppState>()(
             : state.settings,
           templates: state.templates,
           templatesCustomized: state.templatesCustomized,
+          deletedBuiltinTemplateIds: state.deletedBuiltinTemplateIds,
           selectedTemplateId: state.selectedTemplateId,
         };
       },
       merge: (persistedState, currentState) => {
         const persisted = (persistedState as Partial<AppState>) ?? {};
         const templatesCustomized = Boolean(persisted.templatesCustomized);
-        let mergedTemplates: SummaryTemplate[];
-        if (templatesCustomized && Array.isArray(persisted.templates)) {
-          mergedTemplates = persisted.templates;
-        } else {
-          const customTemplates = (persisted.templates ?? []).filter((t) => !t.isBuiltin);
-          mergedTemplates = [...BUILTIN_TEMPLATES, ...customTemplates];
-        }
+        const deletedBuiltinTemplateIds = Array.isArray(persisted.deletedBuiltinTemplateIds)
+          ? persisted.deletedBuiltinTemplateIds
+          : [];
+        const mergedTemplates = mergePersistedTemplates(
+          persisted.templates,
+          templatesCustomized,
+          deletedBuiltinTemplateIds,
+        );
         const validSelected = mergedTemplates.some((t) => t.id === persisted.selectedTemplateId)
           ? persisted.selectedTemplateId!
           : (mergedTemplates[0]?.id ?? '');
@@ -816,6 +1254,35 @@ export const useAppStore = create<AppState>()(
           }
         }
 
+        const mergedSearchConfigs = { ...currentState.searchConfigs };
+        for (const p of EXTERNAL_SEARCH_PROVIDERS) {
+          if (persisted.searchConfigs?.[p.id]) {
+            mergedSearchConfigs[p.id] = { ...mergedSearchConfigs[p.id], ...persisted.searchConfigs[p.id] };
+          }
+        }
+        // 从旧版单一 settings.webSearch 迁移到独立的 searchConfigs
+        if (!persisted.searchConfigs && mergedSettings.webSearch) {
+          const legacyId = mergedSettings.webSearch.externalProvider ?? 'tavily';
+          if (mergedSearchConfigs[legacyId]) {
+            mergedSearchConfigs[legacyId] = {
+              ...mergedSearchConfigs[legacyId],
+              apiKey: mergedSettings.webSearch.apiKey || mergedSearchConfigs[legacyId].apiKey,
+              endpoint: mergedSettings.webSearch.endpoint || mergedSearchConfigs[legacyId].endpoint,
+              maxResults: mergedSettings.webSearch.maxResults || mergedSearchConfigs[legacyId].maxResults,
+            };
+          }
+        }
+
+        const mergedCustomStt = Array.isArray(persisted.customSttProviders)
+          ? persisted.customSttProviders
+          : [];
+        const mergedCustomAi = Array.isArray(persisted.customAiProviders)
+          ? persisted.customAiProviders
+          : [];
+        const mergedCustomSearch = Array.isArray(persisted.customSearchProviders)
+          ? persisted.customSearchProviders
+          : [];
+
         if (!isTauriEnvironment() && mergedSettings.sessionOnlyKeys) {
           const secrets = readSessionSecrets();
           for (const [k, s] of Object.entries(secrets.stt ?? {})) {
@@ -828,12 +1295,49 @@ export const useAppStore = create<AppState>()(
               };
             }
           }
+          for (const entry of mergedCustomStt) {
+            const s = secrets.customStt?.[entry.id];
+            if (s) {
+              entry.config = {
+                ...entry.config,
+                apiKey: s.apiKey ?? entry.config.apiKey,
+                apiSecret: s.apiSecret ?? entry.config.apiSecret,
+              };
+            }
+          }
           for (const [k, a] of Object.entries(secrets.ai ?? {})) {
             const id = k as AiProviderId;
             if (mergedAiConfigs[id]) {
               mergedAiConfigs[id] = {
                 ...mergedAiConfigs[id],
                 apiKey: a.apiKey ?? mergedAiConfigs[id].apiKey,
+              };
+            }
+          }
+          for (const entry of mergedCustomAi) {
+            const a = secrets.customAi?.[entry.id];
+            if (a) {
+              entry.config = {
+                ...entry.config,
+                apiKey: a.apiKey ?? entry.config.apiKey,
+              };
+            }
+          }
+          for (const [k, sr] of Object.entries(secrets.search ?? {})) {
+            const id = k as ExternalSearchProviderId;
+            if (mergedSearchConfigs[id]) {
+              mergedSearchConfigs[id] = {
+                ...mergedSearchConfigs[id],
+                apiKey: sr.apiKey ?? mergedSearchConfigs[id].apiKey,
+              };
+            }
+          }
+          for (const entry of mergedCustomSearch) {
+            const sr = secrets.customSearch?.[entry.id];
+            if (sr) {
+              entry.config = {
+                ...entry.config,
+                apiKey: sr.apiKey ?? entry.config.apiKey,
               };
             }
           }
@@ -845,14 +1349,60 @@ export const useAppStore = create<AppState>()(
           }
         }
 
+        const isDesktopEnv = isTauriEnvironment();
+        const activeSttId = STT_PROVIDERS.some((p) => p.id === persisted.activeSttId)
+          ? (persisted.activeSttId as SttProviderId)
+          : currentState.activeSttId;
+        const activeAiId = AI_PROVIDERS.some((p) => p.id === persisted.activeAiId)
+          ? (persisted.activeAiId as AiProviderId)
+          : currentState.activeAiId;
+
+        let mergedSttChain = Array.isArray(persisted.sttFailoverChain)
+          ? persisted.sttFailoverChain
+          : [];
+        if (!Array.isArray(persisted.sttFailoverChain)) {
+          if (isSttConfigComplete(activeSttId, mergedSttConfigs[activeSttId], isDesktopEnv)) {
+            mergedSttChain = [activeSttId];
+          }
+        }
+
+        let mergedAiChain = Array.isArray(persisted.aiFailoverChain)
+          ? persisted.aiFailoverChain
+          : [];
+        if (!Array.isArray(persisted.aiFailoverChain)) {
+          if (isAiConfigComplete(activeAiId, mergedAiConfigs[activeAiId], isDesktopEnv)) {
+            mergedAiChain = [activeAiId];
+          }
+        }
+
+        let mergedSearchChain = Array.isArray(persisted.searchFailoverChain)
+          ? persisted.searchFailoverChain
+          : [];
+        if (!Array.isArray(persisted.searchFailoverChain)) {
+          const legacyId = mergedSettings.webSearch.externalProvider ?? 'tavily';
+          if (isSearchConfigComplete(legacyId, mergedSearchConfigs[legacyId])) {
+            mergedSearchChain = [legacyId];
+          }
+        }
+
         return {
           ...currentState,
           ...persisted,
+          activeSttId,
+          activeAiId,
           settings: mergedSettings,
           sttConfigs: mergedSttConfigs,
+          customSttProviders: mergedCustomStt,
+          sttFailoverChain: mergedSttChain,
           aiConfigs: mergedAiConfigs,
+          customAiProviders: mergedCustomAi,
+          aiFailoverChain: mergedAiChain,
+          searchConfigs: mergedSearchConfigs,
+          customSearchProviders: mergedCustomSearch,
+          searchFailoverChain: mergedSearchChain,
           templates: mergedTemplates,
           templatesCustomized,
+          deletedBuiltinTemplateIds,
           selectedTemplateId: validSelected,
           // 会话与逐字稿改由磁盘 / IndexedDB 独立管理，不从 localStorage 膨胀读取
           sessions: currentState.sessions,

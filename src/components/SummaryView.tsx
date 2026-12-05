@@ -15,15 +15,19 @@ import {
   Search,
   Sparkles,
 } from 'lucide-react';
-import { getAiProviderMeta, supportsNativeWebSearch } from '../config/ai-providers';
+import { supportsNativeWebSearch } from '../config/ai-providers';
 import { getLanguageOption, SUPPORTED_LANGUAGES } from '../config/languages';
-import { getExternalSearchProviderMeta, isExternalSearchReady } from '../services/ai/web-search';
+import {
+  getEffectiveAiChain,
+  getEffectiveSearchChain,
+  resolvePrimaryAiDisplay,
+} from '../services/provider-registry';
 import { exportSummaryToPdf } from '../services/export/pdf-export';
 import { formatTimestamp } from '../utils/time';
 import { getPlatformBridge } from '../services/platform';
 import { renderSafeMarkdown } from '../services/security/sanitize';
 import { extractTitleFromSummary, runSessionSummary } from '../services/summary-controller';
-import { evaluateCapabilities, useAppStore } from '../store/app-store';
+import { evaluateStoreCapabilities, useAppStore } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
 import type { SupportedLanguageCode } from '../types/domain';
 import { APPLE_SPRING_CRISP, MultimodalBadge } from './SpringPrimitives';
@@ -31,21 +35,30 @@ import { APPLE_SPRING_CRISP, MultimodalBadge } from './SpringPrimitives';
 export function SummaryView() {
   const sttEnabled = useAppStore((s) => s.sttEnabled);
   const activeSttId = useAppStore((s) => s.activeSttId);
-  const activeSttConfig = useAppStore((s) => s.sttConfigs[s.activeSttId]);
+  const sttConfigs = useAppStore((s) => s.sttConfigs);
+  const customSttProviders = useAppStore((s) => s.customSttProviders);
+  const sttFailoverChain = useAppStore((s) => s.sttFailoverChain);
   const aiEnabled = useAppStore((s) => s.aiEnabled);
   const activeAiId = useAppStore((s) => s.activeAiId);
-  const activeAiConfig = useAppStore((s) => s.aiConfigs[s.activeAiId]);
+  const aiConfigs = useAppStore((s) => s.aiConfigs);
+  const customAiProviders = useAppStore((s) => s.customAiProviders);
+  const aiFailoverChain = useAppStore((s) => s.aiFailoverChain);
+  const searchConfigs = useAppStore((s) => s.searchConfigs);
+  const customSearchProviders = useAppStore((s) => s.customSearchProviders);
+  const searchFailoverChain = useAppStore((s) => s.searchFailoverChain);
   const sessions = useAppStore((s) => s.sessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const setActiveSessionId = useAppStore((s) => s.setActiveSessionId);
   const templates = useAppStore((s) => s.templates);
   const selectedTemplateId = useAppStore((s) => s.selectedTemplateId);
   const setSelectedTemplateId = useAppStore((s) => s.setSelectedTemplateId);
-  const settingsWebSearch = useAppStore((s) => s.settings.webSearch);
-  const summaryTargetLanguage = useAppStore((s) => s.settings.summaryTargetLanguage);
+  const settings = useAppStore((s) => s.settings);
+  const settingsWebSearch = settings.webSearch;
+  const summaryTargetLanguage = settings.summaryTargetLanguage;
   const updateSettings = useAppStore((s) => s.updateSettings);
   const updateSessionSummary = useAppStore((s) => s.updateSessionSummary);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const setSettingsSubTab = useAppStore((s) => s.setSettingsSubTab);
 
   const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
   const summarizingTemplateId = useRuntimeStore((s) => s.summarizingTemplateId);
@@ -69,17 +82,28 @@ export function SummaryView() {
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const activeTemplate =
     templates.find((t) => t.id === selectedTemplateId) ?? templates[0];
-  const aiMeta = getAiProviderMeta(activeAiId);
 
-  const caps = evaluateCapabilities({
+  const providerSlice = {
     sttEnabled,
     activeSttId,
-    sttConfig: activeSttConfig,
+    sttConfigs,
+    customSttProviders,
+    sttFailoverChain,
     aiEnabled,
     activeAiId,
-    aiConfig: activeAiConfig,
-    isDesktop: bridge.isDesktop,
-  });
+    aiConfigs,
+    customAiProviders,
+    aiFailoverChain,
+    searchConfigs,
+    customSearchProviders,
+    searchFailoverChain,
+    settings,
+  };
+  const caps = evaluateStoreCapabilities(providerSlice, bridge.isDesktop);
+  const aiChain = getEffectiveAiChain(providerSlice, bridge.isDesktop);
+  const primaryAiEntry = aiChain[0];
+  const aiDisplay = resolvePrimaryAiDisplay(providerSlice, bridge.isDesktop);
+  const isMcpMode = primaryAiEntry?.baseId === 'claude-code-mcp';
 
   const willUseAudioMultimodal = caps.aiMultimodal && preferMultimodal;
 
@@ -121,10 +145,10 @@ export function SummaryView() {
       });
     };
     syncOnce();
-    if (activeAiId !== 'claude-code-mcp') return;
+    if (!isMcpMode) return;
     const timer = setInterval(syncOnce, 3000);
     return () => clearInterval(timer);
-  }, [bridge, activeAiId, activeSession?.id, activeSession?.summaryMarkdown, updateSessionSummary]);
+  }, [bridge, isMcpMode, activeSession?.id, activeSession?.summaryMarkdown, updateSessionSummary]);
 
   const summarizingSession = summarizingSessionId
     ? sessions.find((s) => s.id === summarizingSessionId)
@@ -165,13 +189,15 @@ export function SummaryView() {
 
   const webSearchSettings = settingsWebSearch;
   const nativeSearchCap = supportsNativeWebSearch(
-    activeAiId,
-    activeAiConfig?.model,
+    primaryAiEntry?.baseId ?? activeAiId,
+    primaryAiEntry?.config.model ?? aiConfigs[activeAiId]?.model,
   );
-  const externalSearchReady = isExternalSearchReady(webSearchSettings);
-  const externalSearchMeta = getExternalSearchProviderMeta(
-    webSearchSettings?.externalProvider ?? 'tavily',
-  );
+  const searchChain = getEffectiveSearchChain(providerSlice);
+  const externalSearchReady = searchChain.length > 0;
+  const primarySearchName =
+    searchChain.length > 0
+      ? `${searchChain[0].name}${searchChain.length > 1 ? ` +${searchChain.length - 1}` : ''}`
+      : '外置搜索引擎';
   const willUseExternal =
     webSearchSettings?.mode === 'external-only' ||
     (webSearchSettings?.mode !== 'native-only' && !nativeSearchCap.supported);
@@ -255,7 +281,7 @@ export function SummaryView() {
             type="search"
             value={sessionSearch}
             onChange={(e) => setSessionSearch(e.target.value)}
-            placeholder="搜索录音标题…"
+            placeholder="搜索标题或模板…"
             className="w-full bg-transparent outline-none"
           />
         </label>
@@ -406,12 +432,12 @@ export function SummaryView() {
                 {willUseAudioMultimodal ? (
                   <span className="inline-flex items-center gap-1">
                     <AudioLines className="w-3.5 h-3.5" style={{ color: 'var(--vk-indigo)' }} />
-                    将向 {aiMeta.name} 直传 16kHz 单声道 WAV 音频（建议 ≤9 分钟）
+                    将向 {aiDisplay.name} 直传 16kHz 单声道 WAV 音频（建议 ≤9 分钟）
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1">
                     <FileText className="w-3.5 h-3.5" style={{ color: 'var(--vk-accent)' }} />
-                    将基于 STT 转写文本调用 {aiMeta.name} 总结
+                    将基于 STT 转写文本调用 {aiDisplay.name} 总结
                   </span>
                 )}
                 {activeUsedTemplateName && (
@@ -537,7 +563,6 @@ export function SummaryView() {
                     templates.map((tpl) => (
                       <option key={tpl.id} value={tpl.id}>
                         {tpl.name}
-                        {tpl.isBuiltin ? '' : ' (自定义)'}
                       </option>
                     ))
                   )}
@@ -577,15 +602,18 @@ export function SummaryView() {
             >
               <span>
                 {!webSearchAvailable
-                  ? `当前（${aiMeta.name}）未就绪可用的联网途径：${nativeSearchCap.label}。`
+                  ? `当前（${aiDisplay.name}）未就绪可用的联网途径：${nativeSearchCap.label}。`
                   : willUseExternal
-                    ? `联网模式：将由 AI 提取关键词后发送至外置搜索引擎（${externalSearchMeta.name}）检索核查；涉及机密/敏感会议请关闭。`
+                    ? `联网模式：将由 AI 提取关键词后发送至外置搜索引擎（${primarySearchName}）检索核查；涉及机密/敏感会议请关闭。`
                     : `联网模式：将通过 ${nativeSearchCap.label} 联网校对并附带参考来源（会向外联网检索核对术语，机密会议请谨慎开启）。`}
               </span>
               {!webSearchAvailable && (
                 <button
                   type="button"
-                  onClick={() => setActiveTab('settings')}
+                  onClick={() => {
+                    setSettingsSubTab('search');
+                    setActiveTab('settings');
+                  }}
                   className="underline font-semibold"
                 >
                   前往配置外置搜索

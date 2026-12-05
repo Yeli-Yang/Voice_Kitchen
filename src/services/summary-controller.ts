@@ -1,6 +1,13 @@
 import { summarizeSessionWithAi } from './ai/ai-client';
+import { executeExternalWebSearch } from './ai/web-search';
+import { executeFailoverChain } from './failover';
 import { getPlatformBridge } from './platform';
-import { evaluateCapabilities, useAppStore } from '../store/app-store';
+import {
+  getEffectiveAiChain,
+  getEffectiveSearchChain,
+  toWebSearchSettings,
+} from './provider-registry';
+import { evaluateStoreCapabilities, useAppStore } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
 import type { SupportedLanguageCode } from '../types/domain';
 
@@ -122,17 +129,13 @@ export async function runSessionSummary(params: {
     throw new Error('当前没有可用的总结模板，请先在「模板管理」中创建或恢复默认模板');
   }
 
-  const caps = evaluateCapabilities({
-    sttEnabled: store.sttEnabled,
-    activeSttId: store.activeSttId,
-    sttConfig: store.sttConfigs[store.activeSttId],
-    aiEnabled: store.aiEnabled,
-    activeAiId: store.activeAiId,
-    aiConfig: store.aiConfigs[store.activeAiId],
-    isDesktop: bridge.isDesktop,
-  });
+  const caps = evaluateStoreCapabilities(store, bridge.isDesktop);
+  const aiChain = getEffectiveAiChain(store, bridge.isDesktop).filter(
+    (item) => item.baseId !== 'claude-code-mcp',
+  );
+  const searchChain = getEffectiveSearchChain(store);
 
-  if (!caps.aiReady) {
+  if (!caps.aiReady || aiChain.length === 0) {
     throw new Error('尚未配置可用的 AI 大模型服务，请先在「服务与配置」完成设置');
   }
 
@@ -163,21 +166,47 @@ export async function runSessionSummary(params: {
       ? (await bridge.readSessionWav16k(session.id)) ?? undefined
       : undefined;
 
-    const result = await summarizeSessionWithAi({
-      opts: {
-        providerId: store.activeAiId,
-        config: store.aiConfigs[store.activeAiId],
-        bridge,
-      },
-      template,
-      sourceLang: session.sourceLanguage,
-      targetLang: params.targetLanguage,
-      segments: session.segments,
-      wavBytes,
-      preferMultimodalAudio: useAudioMultimodal,
-      webSearch: {
-        enabled: Boolean(params.enableWebSearch),
-        settings: store.settings.webSearch,
+    const searchRunner =
+      searchChain.length > 0
+        ? async (query: string) => {
+            const { result: citations } = await executeFailoverChain({
+              items: searchChain,
+              getLabel: (s) => s.name,
+              run: (s) =>
+                executeExternalWebSearch(
+                  query,
+                  toWebSearchSettings(s, store.settings.webSearch.mode),
+                  bridge,
+                ),
+            });
+            return citations;
+          }
+        : undefined;
+
+    const { result } = await executeFailoverChain({
+      items: aiChain,
+      getLabel: (item) => item.name,
+      run: (item) => {
+        const allowAudioForEntry = useAudioMultimodal && item.aiMultimodal;
+        return summarizeSessionWithAi({
+          opts: {
+            providerId: item.baseId,
+            config: item.config,
+            bridge,
+          },
+          template,
+          sourceLang: session.sourceLanguage,
+          targetLang: params.targetLanguage,
+          segments: session.segments,
+          wavBytes: allowAudioForEntry ? wavBytes : undefined,
+          preferMultimodalAudio: allowAudioForEntry,
+          webSearch: {
+            enabled: Boolean(params.enableWebSearch),
+            settings: store.settings.webSearch,
+            externalSearchReadyOverride: searchChain.length > 0,
+            externalSearchRunner: searchRunner,
+          },
+        });
       },
     });
 

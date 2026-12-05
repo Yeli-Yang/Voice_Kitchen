@@ -653,7 +653,12 @@ export async function summarizeSessionWithAi(params: {
   segments: TranscriptSegment[];
   wavBytes?: Uint8Array;
   preferMultimodalAudio: boolean;
-  webSearch?: { enabled: boolean; settings: WebSearchSettings };
+  webSearch?: {
+    enabled: boolean;
+    settings: WebSearchSettings;
+    externalSearchReadyOverride?: boolean;
+    externalSearchRunner?: (query: string) => Promise<WebSearchCitation[]>;
+  };
 }): Promise<{
   markdown: string;
   title?: string;
@@ -777,7 +782,8 @@ export async function summarizeSessionWithAi(params: {
     };
   }
 
-  const externalReady = isExternalSearchReady(webSettings);
+  const externalReady =
+    params.webSearch?.externalSearchReadyOverride ?? isExternalSearchReady(webSettings);
   const nativeCap = supportsNativeWebSearch(params.opts.providerId, params.opts.config.model);
 
   const runExternalPath = async (): Promise<{
@@ -788,7 +794,7 @@ export async function summarizeSessionWithAi(params: {
     citations: WebSearchCitation[];
   }> => {
     if (!externalReady) {
-      throw new Error('未配置可用的外置搜索引擎，请在「服务与配置 -> AI 大模型与翻译」填写 Tavily / 博查 / Brave Key 或 SearXNG 地址。');
+      throw new Error('未配置可用的外置搜索引擎，请在「服务与配置 -> 联网搜索」配置 Tavily / 博查 / Brave / SearXNG。');
     }
 
     let queries: string[] = [];
@@ -814,10 +820,11 @@ export async function summarizeSessionWithAi(params: {
 
     let citations: WebSearchCitation[] = [];
     if (queries.length > 0) {
+      const searchRunner =
+        params.webSearch?.externalSearchRunner ??
+        ((q: string) => executeExternalWebSearch(q, webSettings, params.opts.bridge));
       const batches = await Promise.all(
-        queries.map((q) =>
-          executeExternalWebSearch(q, webSettings, params.opts.bridge).catch(() => []),
-        ),
+        queries.map((q) => searchRunner(q).catch(() => [])),
       );
       citations = deduplicateCitations(batches.flat(), Math.max(5, webSettings.maxResults * 2));
     }

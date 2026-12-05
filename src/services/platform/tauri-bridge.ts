@@ -54,6 +54,7 @@ export function createTauriBridge(): PlatformBridge {
   let unlistenPcm: UnlistenFn | null = null;
   let unlistenStatus: UnlistenFn | null = null;
   let unlistenError: UnlistenFn | null = null;
+  let unlistenEchoGate: UnlistenFn | null = null;
   let savedOnChunk: ((chunk: PlatformAudioChunkEvent) => void) | null = null;
   let savedOnPcmFrame: ((frame: PlatformPcmFrameEvent) => void) | null = null;
   const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
@@ -64,11 +65,13 @@ export function createTauriBridge(): PlatformBridge {
     unlistenPcm?.();
     unlistenStatus?.();
     unlistenError?.();
+    unlistenEchoGate?.();
     unlistenChunk = null;
     unlistenLevel = null;
     unlistenPcm = null;
     unlistenStatus = null;
     unlistenError = null;
+    unlistenEchoGate = null;
     savedOnChunk = null;
     savedOnPcmFrame = null;
   };
@@ -116,6 +119,12 @@ export function createTauriBridge(): PlatformBridge {
       unlistenError = await listen<string>('vk-audio-error', (ev) => {
         options.onError?.(ev.payload);
       });
+
+      if (options.onEchoGateChange) {
+        unlistenEchoGate = await listen<boolean>('vk-audio-echo-gate', (ev) => {
+          options.onEchoGateChange?.(Boolean(ev.payload));
+        });
+      }
 
       try {
         await invoke('start_audio_capture', {

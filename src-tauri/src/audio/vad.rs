@@ -300,6 +300,13 @@ impl DualChannelVad {
         }
     }
 
+    pub fn set_echo_gate_enabled(&mut self, enabled: bool) {
+        self.echo_gate_enabled = enabled;
+        if !enabled {
+            self.sys_recent_rms.clear();
+        }
+    }
+
     pub fn push(
         &mut self,
         mic_16k: &[f32],
@@ -466,5 +473,34 @@ mod tests {
         let chunks = vad.push(&silence, &[], 1710);
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].channel, VadChannel::Mic);
+    }
+
+    #[test]
+    fn set_echo_gate_enabled_toggles_suppression_dynamically() {
+        let mut vad = DualChannelVad::new(true);
+        let sys_loud = make_tone(25, 0.25);
+        let mic_quiet = make_tone(25, 0.04);
+        let silence = make_silence(22);
+
+        // With echo gate enabled, quiet mic during loud sys is suppressed
+        let _ = vad.push(&mic_quiet, &sys_loud, 750);
+        let c1 = vad.push(&silence, &silence, 1410);
+        assert_eq!(c1.len(), 1);
+        assert_eq!(c1[0].channel, VadChannel::Sys);
+
+        // Switching to headphones mid-session disables echo gate and preserves quiet mic speech
+        vad.set_echo_gate_enabled(false);
+        let _ = vad.push(&mic_quiet, &sys_loud, 2200);
+        let c2 = vad.push(&silence, &silence, 2860);
+        assert_eq!(c2.len(), 2);
+        assert!(c2.iter().any(|c| c.channel == VadChannel::Mic));
+        assert!(c2.iter().any(|c| c.channel == VadChannel::Sys));
+
+        // Switching back to speakers re-enables suppression
+        vad.set_echo_gate_enabled(true);
+        let _ = vad.push(&mic_quiet, &sys_loud, 3650);
+        let c3 = vad.push(&silence, &silence, 4310);
+        assert_eq!(c3.len(), 1);
+        assert_eq!(c3[0].channel, VadChannel::Sys);
     }
 }

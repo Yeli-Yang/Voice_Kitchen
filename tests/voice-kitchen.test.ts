@@ -217,7 +217,7 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(docxBytes.byteLength).toBeGreaterThan(500);
   });
 
-  it('includes the 3 builtin templates (通用会议模板, 技术支持模板 & 小白秒懂模板 (ELI5)) with exact required sections', () => {
+  it('includes the 3 builtin templates (通用会议, 技术支持 & Eli5) with exact required sections', () => {
     expect(BUILTIN_TEMPLATES.map((t) => t.id)).toEqual([
       'general-meeting',
       'tech-support',
@@ -225,7 +225,7 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     ]);
     const [meeting, support, eli5] = BUILTIN_TEMPLATES;
 
-    expect(meeting.name).toBe('通用会议模板');
+    expect(meeting.name).toBe('通用会议');
     expect(meeting.userPromptTemplate).toContain('1. 核心结论');
     expect(meeting.userPromptTemplate).toContain('140字以内');
     expect(meeting.userPromptTemplate).toContain('2. 会议基本信息');
@@ -236,7 +236,7 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(meeting.userPromptTemplate).toContain('6. 遗留和搁置议题');
     expect(meeting.userPromptTemplate).toContain('7. 其他');
 
-    expect(support.name).toBe('技术支持模板');
+    expect(support.name).toBe('技术支持');
     expect(support.userPromptTemplate).toContain('Hi XXX,');
     expect(support.userPromptTemplate).toContain('问题描述：');
     expect(support.userPromptTemplate).toContain('排查过程：');
@@ -247,7 +247,7 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(support.userPromptTemplate).toContain('官方文档');
     expect(support.userPromptTemplate).toContain('提醒删除或提醒收费');
 
-    expect(eli5.name).toBe('小白秒懂模板 (ELI5)');
+    expect(eli5.name).toBe('Eli5');
     expect(eli5.isBuiltin).toBe(true);
     expect(eli5.userPromptTemplate).toContain('1. 一句话讲明白');
     expect(eli5.userPromptTemplate).toContain('2. 用生活中的例子打个比方');

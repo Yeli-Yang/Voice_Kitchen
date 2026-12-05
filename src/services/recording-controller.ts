@@ -1,5 +1,7 @@
-import { useAppStore, evaluateCapabilities } from '../store/app-store';
+import { useAppStore, evaluateStoreCapabilities } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
+import { executeFailoverChain } from './failover';
+import { getEffectiveAiChain, getEffectiveSttChain } from './provider-registry';
 import {
   DualChannelVadSegmenter,
   VAD_FRAME_MS,
@@ -248,8 +250,10 @@ function clearMcpPollTimer(): void {
 }
 
 function getSttConcurrency(): number {
-  const activeSttId = useAppStore.getState().activeSttId;
-  if (activeSttId === 'local-whisper' || activeSttId === 'local-command') {
+  const state = useAppStore.getState();
+  const chain = getEffectiveSttChain(state, getPlatformBridge().isDesktop);
+  const primaryBase = chain[0]?.baseId ?? state.activeSttId;
+  if (primaryBase === 'local-whisper' || primaryBase === 'local-command') {
     return 1;
   }
   return 3;
@@ -457,16 +461,11 @@ function pumpTranslateWorkers(): void {
 async function processTranslateJob(job: TranslateJob): Promise<void> {
   const state = useAppStore.getState();
   const bridge = getPlatformBridge();
-  const caps = evaluateCapabilities({
-    sttEnabled: state.sttEnabled,
-    activeSttId: state.activeSttId,
-    sttConfig: state.sttConfigs[state.activeSttId],
-    aiEnabled: state.aiEnabled,
-    activeAiId: state.activeAiId,
-    aiConfig: state.aiConfigs[state.activeAiId],
-    isDesktop: bridge.isDesktop,
-  });
-  if (!state.settings.liveTranslateEnabled || !caps.aiReady || state.activeAiId === 'claude-code-mcp') {
+  const caps = evaluateStoreCapabilities(state, bridge.isDesktop);
+  const aiChain = getEffectiveAiChain(state, bridge.isDesktop).filter(
+    (entry) => entry.baseId !== 'claude-code-mcp',
+  );
+  if (!state.settings.liveTranslateEnabled || !caps.aiReady || aiChain.length === 0) {
     useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
     return;
   }
@@ -479,17 +478,27 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
         .slice(-4)
         .map((s) => ({ text: s.text, translation: s.translation })) ?? [];
 
-    const translation = await translateTextWithAi(
-      {
-        providerId: state.activeAiId,
-        config: state.aiConfigs[state.activeAiId],
-        bridge,
+    const { result: translation } = await executeFailoverChain({
+      items: aiChain,
+      getLabel: (item) => item.name,
+      run: (item) =>
+        translateTextWithAi(
+          {
+            providerId: item.baseId,
+            config: item.config,
+            bridge,
+          },
+          job.text,
+          state.settings.sourceLanguage,
+          state.settings.targetLanguage,
+          recent,
+        ),
+      onFailover: (from, to) => {
+        useRuntimeStore
+          .getState()
+          .setPipelineStatus(`实时翻译 ${from} 异常，已切换备选 ${to}`);
       },
-      job.text,
-      state.settings.sourceLanguage,
-      state.settings.targetLanguage,
-      recent,
-    );
+    });
     if (translation) {
       useAppStore.getState().updateSegmentTranslation(job.sessionId, job.segmentId, translation);
       schedulePersistSession(job.sessionId);
@@ -566,37 +575,37 @@ export async function startRecordingSession(): Promise<void> {
 
     await bridge.saveSessionData(sessionId, JSON.stringify(newSession, null, 2));
 
+    const caps = evaluateStoreCapabilities(store, bridge.isDesktop);
+    const sttChain = getEffectiveSttChain(store, bridge.isDesktop);
+    const primaryStt = sttChain[0];
+    const aiChain = getEffectiveAiChain(store, bridge.isDesktop);
+    const isMcpPrimary = aiChain[0]?.baseId === 'claude-code-mcp';
+
     // 如果启用了 Claude Code / MCP 联动，定期轮询 MCP 写入的实时翻译队列与回写总结
-    if (bridge.isDesktop && store.aiEnabled && store.activeAiId === 'claude-code-mcp') {
+    if (bridge.isDesktop && isMcpPrimary) {
       mcpPollTimer = setInterval(() => {
         void pollMcpQueueOnce(sessionId);
       }, 1500);
     }
 
-    const caps = evaluateCapabilities({
-      sttEnabled: store.sttEnabled,
-      activeSttId: store.activeSttId,
-      sttConfig: store.sttConfigs[store.activeSttId],
-      aiEnabled: store.aiEnabled,
-      activeAiId: store.activeAiId,
-      aiConfig: store.aiConfigs[store.activeAiId],
-      isDesktop: bridge.isDesktop,
-    });
     const shouldUseAzureStreaming =
       store.settings.liveSttEnabled &&
       caps.sttReady &&
-      (store.activeSttId === 'azure-china' || store.activeSttId === 'azure-global') &&
+      Boolean(primaryStt && (primaryStt.baseId === 'azure-china' || primaryStt.baseId === 'azure-global')) &&
       (store.settings.liveStreamingSttEnabled ?? true);
 
-    if (shouldUseAzureStreaming) {
+    const initialEchoGateEnabled =
+      bridge.isDesktop && store.settings.captureMicAudio && store.settings.captureSystemAudio;
+
+    if (shouldUseAzureStreaming && primaryStt) {
       runtime.setPipelineStatus('正在连接 Azure 实时逐字流式字幕通道…', null);
       const streamSession = new AzureDualStreamSession({
-        providerId: store.activeSttId === 'azure-global' ? 'azure-global' : 'azure-china',
-        config: store.sttConfigs[store.activeSttId],
+        providerId: primaryStt.baseId === 'azure-global' ? 'azure-global' : 'azure-china',
+        config: primaryStt.config,
         language: store.settings.sourceLanguage,
         captureMic: store.settings.captureMicAudio,
         captureSystem: store.settings.captureSystemAudio,
-        echoGateEnabled: store.settings.captureSystemAudio && !store.settings.usingHeadphones,
+        echoGateEnabled: initialEchoGateEnabled,
         bridge,
         callbacks: {
           onInterim: (channel, text, cloudSpeakerId) => {
@@ -635,15 +644,7 @@ export async function startRecordingSession(): Promise<void> {
           onFinal: (channel, text, startMs, endMs, cloudSpeakerId) => {
             useRuntimeStore.getState().setInterimSegment(channel, null);
             const curState = useAppStore.getState();
-            const curCaps = evaluateCapabilities({
-              sttEnabled: curState.sttEnabled,
-              activeSttId: curState.activeSttId,
-              sttConfig: curState.sttConfigs[curState.activeSttId],
-              aiEnabled: curState.aiEnabled,
-              activeAiId: curState.activeAiId,
-              aiConfig: curState.aiConfigs[curState.activeAiId],
-              isDesktop: bridge.isDesktop,
-            });
+            const curCaps = evaluateStoreCapabilities(curState, bridge.isDesktop);
             if (!curState.settings.liveSttEnabled) return;
 
             const curSession = curState.sessions.find((s) => s.id === sessionId);
@@ -665,12 +666,14 @@ export async function startRecordingSession(): Promise<void> {
               speakerLabel = resolved.speakerLabel;
             }
 
+            const curAiChain = getEffectiveAiChain(curState, bridge.isDesktop);
+            const isMcp = curAiChain[0]?.baseId === 'claude-code-mcp';
             const willTranslate =
               curState.settings.liveTranslateEnabled &&
               curCaps.aiReady &&
-              curState.activeAiId !== 'claude-code-mcp';
+              !isMcp;
             const clearForMcp =
-              curState.settings.liveTranslateEnabled && curState.activeAiId === 'claude-code-mcp';
+              curState.settings.liveTranslateEnabled && isMcp;
 
             commitFinalizedSttResult({
               sessionId,
@@ -680,7 +683,7 @@ export async function startRecordingSession(): Promise<void> {
               startMs,
               endMs,
               text,
-              providerId: `${curState.activeSttId}-stream`,
+              providerId: `${primaryStt.key}-stream`,
               language: curState.settings.sourceLanguage,
               willTranslate,
               clearForMcp,
@@ -712,8 +715,11 @@ export async function startRecordingSession(): Promise<void> {
       sessionId,
       captureMic: store.settings.captureMicAudio,
       captureSystem: store.settings.captureSystemAudio,
-      echoGateEnabled: store.settings.captureSystemAudio && !store.settings.usingHeadphones,
+      echoGateEnabled: initialEchoGateEnabled,
       streamPcmEnabled: Boolean(activeAzureStream),
+      onEchoGateChange: (enabled) => {
+        activeAzureStream?.setEchoGateEnabled(enabled);
+      },
       onLevels: (mic, sys, durationMs) => {
         const rt = useRuntimeStore.getState();
         const clampedDurationMs = Math.min(durationMs, MAX_RECORDING_DURATION_MS);
@@ -876,7 +882,8 @@ export async function stopRecordingSession(options?: {
     }
     useRuntimeStore.getState().clearAllInterimSegments();
 
-    if (bridge.isDesktop && targetSessionId && useAppStore.getState().activeAiId === 'claude-code-mcp') {
+    const postStopChain = getEffectiveAiChain(useAppStore.getState(), bridge.isDesktop);
+    if (bridge.isDesktop && targetSessionId && postStopChain[0]?.baseId === 'claude-code-mcp') {
       await pollMcpQueueOnce(targetSessionId);
     }
     clearMcpPollTimer();
@@ -923,15 +930,9 @@ export async function stopRecordingSession(options?: {
 async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> {
   const state = useAppStore.getState();
   const bridge = getPlatformBridge();
-  const caps = evaluateCapabilities({
-    sttEnabled: state.sttEnabled,
-    activeSttId: state.activeSttId,
-    sttConfig: state.sttConfigs[state.activeSttId],
-    aiEnabled: state.aiEnabled,
-    activeAiId: state.activeAiId,
-    aiConfig: state.aiConfigs[state.activeAiId],
-    isDesktop: bridge.isDesktop,
-  });
+  const caps = evaluateStoreCapabilities(state, bridge.isDesktop);
+  const sttChain = getEffectiveSttChain(state, bridge.isDesktop);
+  const aiChain = getEffectiveAiChain(state, bridge.isDesktop);
 
   let mono: Float32Array;
   let role: 'me' | 'remote' | 'unknown';
@@ -957,18 +958,26 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
   const speakerLabel = session?.speakerNames[speakerId] ?? defaultLabel;
 
   // 路径 1：用户开启了实时 STT 字幕且 STT 就绪（原文立刻上屏，翻译推入独立并发队列，不阻塞后续 STT）
-  if (state.settings.liveSttEnabled && caps.sttReady) {
+  if (state.settings.liveSttEnabled && caps.sttReady && sttChain.length > 0) {
     try {
       useRuntimeStore.getState().setPipelineStatus('正在实时识别整句语音…');
-      const res = await transcribeAudioChunk(
-        {
-          providerId: state.activeSttId,
-          config: state.sttConfigs[state.activeSttId],
-          language: state.settings.sourceLanguage,
-          wav16kMono: wav16k,
+      const { result: res, used: usedStt } = await executeFailoverChain({
+        items: sttChain,
+        getLabel: (item) => item.name,
+        run: (item) =>
+          transcribeAudioChunk(
+            {
+              providerId: item.baseId,
+              config: item.config,
+              language: state.settings.sourceLanguage,
+              wav16kMono: wav16k,
+            },
+            bridge,
+          ),
+        onFailover: (from, to) => {
+          useRuntimeStore.getState().setPipelineStatus(`STT ${from} 失败，已切换备选 ${to}`, null);
         },
-        bridge,
-      );
+      });
       useRuntimeStore.getState().setPipelineStatus(null, null);
       if (!res.text) return;
 
@@ -991,12 +1000,13 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
         effectiveLabel = resolved.speakerLabel;
       }
 
+      const isMcp = aiChain[0]?.baseId === 'claude-code-mcp';
       const willTranslate =
         state.settings.liveTranslateEnabled &&
         caps.aiReady &&
-        state.activeAiId !== 'claude-code-mcp';
+        !isMcp;
       const clearForMcp =
-        state.settings.liveTranslateEnabled && state.activeAiId === 'claude-code-mcp';
+        state.settings.liveTranslateEnabled && isMcp;
 
       commitFinalizedSttResult({
         sessionId: chunk.sessionId,
@@ -1006,7 +1016,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
         startMs: chunk.startMs,
         endMs: chunk.endMs,
         text: res.text,
-        providerId: state.activeSttId,
+        providerId: usedStt.key,
         language: state.settings.sourceLanguage,
         willTranslate,
         clearForMcp,
@@ -1023,19 +1033,29 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
   }
 
   // 路径 2：未配 STT，但配置了支持原生音频多模态的 AI 且开启了实时翻译 -> 直传音频切片实时翻译
-  if (state.settings.liveTranslateEnabled && caps.aiReady && caps.aiMultimodal) {
+  const multimodalChain = aiChain.filter((item) => item.aiMultimodal);
+  if (state.settings.liveTranslateEnabled && caps.aiReady && multimodalChain.length > 0) {
     try {
       useRuntimeStore.getState().setPipelineStatus('正在通过多模态 AI 直接听写翻译…');
-      const { originalText, translation } = await translateAudioDirectWithAi(
-        {
-          providerId: state.activeAiId,
-          config: state.aiConfigs[state.activeAiId],
-          bridge,
+      const { result: directRes, used: usedAi } = await executeFailoverChain({
+        items: multimodalChain,
+        getLabel: (item) => item.name,
+        run: (item) =>
+          translateAudioDirectWithAi(
+            {
+              providerId: item.baseId,
+              config: item.config,
+              bridge,
+            },
+            wav16k,
+            state.settings.sourceLanguage,
+            state.settings.targetLanguage,
+          ),
+        onFailover: (from, to) => {
+          useRuntimeStore.getState().setPipelineStatus(`多模态 AI ${from} 失败，已切换备选 ${to}`, null);
         },
-        wav16k,
-        state.settings.sourceLanguage,
-        state.settings.targetLanguage,
-      );
+      });
+      const { originalText, translation } = directRes;
       useRuntimeStore.getState().setPipelineStatus(null, null);
       if (!originalText && !translation) return;
 
@@ -1049,7 +1069,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
         text: originalText || '（原生音频直传识别）',
         translation,
         language: state.settings.sourceLanguage,
-        provider: `${state.activeAiId}-audio`,
+        provider: `${usedAi.key}-audio`,
       };
       useAppStore.getState().appendSegment(chunk.sessionId, seg);
       schedulePersistSession(chunk.sessionId);
@@ -1101,16 +1121,9 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
   }
   const state = useAppStore.getState();
   const bridge = getPlatformBridge();
-  const caps = evaluateCapabilities({
-    sttEnabled: state.sttEnabled,
-    activeSttId: state.activeSttId,
-    sttConfig: state.sttConfigs[state.activeSttId],
-    aiEnabled: state.aiEnabled,
-    activeAiId: state.activeAiId,
-    aiConfig: state.aiConfigs[state.activeAiId],
-    isDesktop: bridge.isDesktop,
-  });
-  if (!caps.sttReady) {
+  const caps = evaluateStoreCapabilities(state, bridge.isDesktop);
+  const sttChain = getEffectiveSttChain(state, bridge.isDesktop);
+  if (!caps.sttReady || sttChain.length === 0) {
     throw new Error('请先在「服务与配置」中启用并配置可用的语音转写 (STT) 服务');
   }
 
@@ -1222,15 +1235,23 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
         }
         runtime.setPipelineStatus(`正在双轨重新转写 (${doneCount + 1}/${allJobs.length})…`);
         const sliceWav = encodeMono16kWav(item.samples, 16000);
-        const res = await transcribeAudioChunk(
-          {
-            providerId: state.activeSttId,
-            config: state.sttConfigs[state.activeSttId],
-            language: session.sourceLanguage,
-            wav16kMono: sliceWav,
+        const { result: res, used: usedStt } = await executeFailoverChain({
+          items: sttChain,
+          getLabel: (p) => p.name,
+          run: (p) =>
+            transcribeAudioChunk(
+              {
+                providerId: p.baseId,
+                config: p.config,
+                language: session.sourceLanguage,
+                wav16kMono: sliceWav,
+              },
+              bridge,
+            ),
+          onFailover: (from, to) => {
+            runtime.setPipelineStatus(`STT ${from} 失败，已自动切换至备选 ${to}`, null);
           },
-          bridge,
-        );
+        });
         doneCount += 1;
         if (!res.text) continue;
 
@@ -1268,7 +1289,7 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
           endMs: item.endMs,
           text: res.text,
           language: session.sourceLanguage,
-          provider: state.activeSttId,
+          provider: usedStt.key,
         });
       }
     };

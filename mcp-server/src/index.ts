@@ -79,7 +79,7 @@ function readSession(sessionId: string): SessionJson | null {
 
 const server = new McpServer({
   name: 'voice-kitchen-mcp',
-  version: '1.2.2',
+  version: '1.2.3',
 });
 
 server.tool(

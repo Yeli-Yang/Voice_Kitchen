@@ -3,7 +3,7 @@ import type { SummaryTemplate } from '../types/domain';
 export const BUILTIN_TEMPLATES: SummaryTemplate[] = [
   {
     id: 'general-meeting',
-    name: '通用会议模板',
+    name: '通用会议',
     description: '包含核心结论（140字内）、基本信息、决策共识、SMART待办与搁置议题',
     isBuiltin: true,
     systemPrompt:
@@ -37,7 +37,7 @@ export const BUILTIN_TEMPLATES: SummaryTemplate[] = [
   },
   {
     id: 'tech-support',
-    name: '技术支持模板',
+    name: '技术支持',
     description: '面向客户工程师的会议小结邮件格式（问题描述/排查过程/结论/下一步）',
     isBuiltin: true,
     systemPrompt:
@@ -70,7 +70,7 @@ Hi XXX,
   },
   {
     id: 'eli5-simple',
-    name: '小白秒懂模板 (ELI5)',
+    name: 'Eli5',
     description: '大白话 + 生活类比 + 分步拆解，把专业会议/技术内容讲到外行也能一眼看懂',
     isBuiltin: true,
     systemPrompt:
