@@ -59,21 +59,54 @@ export function buildAzureStsTokenUrl(
   return `https://${region}.api.cognitive.${domain}/sts/v1.0/issueToken`;
 }
 
+export function resolveAzureStreamingTarget(
+  providerId: 'azure-china' | 'azure-global',
+  regionInput: string,
+  endpointInput: string,
+): { region: string; wssHost: string; isStandardCloudHost: boolean } {
+  const defaultRegion = providerId === 'azure-china' ? 'chinaeast2' : 'eastus';
+  const fallbackRegion = regionInput.trim() || defaultRegion;
+  const { baseUrl } = normalizeAzureEndpoint(providerId, regionInput, endpointInput);
+  try {
+    const parsed = new URL(baseUrl);
+    const host = parsed.host.toLowerCase();
+    const stdMatch = host.match(/^([a-z0-9-]+)\.stt\.speech\.(azure\.cn|microsoft\.com)$/);
+    if (stdMatch) {
+      const matchedRegion = stdMatch[1];
+      const domain = stdMatch[2];
+      // SDK's ConnectionFactoryBase.getHostSuffix maps china* -> .azure.cn and others -> .microsoft.com
+      const sdkMatchesDomain =
+        (domain === 'azure.cn' && matchedRegion.startsWith('china')) ||
+        (domain === 'microsoft.com' && !matchedRegion.startsWith('china') && !matchedRegion.startsWith('usgov'));
+      return {
+        region: matchedRegion,
+        wssHost: `wss://${parsed.host}`,
+        isStandardCloudHost: sdkMatchesDomain,
+      };
+    }
+    return {
+      region: fallbackRegion,
+      wssHost: `wss://${parsed.host}`,
+      isStandardCloudHost: false,
+    };
+  } catch {
+    const domain = providerId === 'azure-china' ? 'azure.cn' : 'microsoft.com';
+    return {
+      region: fallbackRegion,
+      wssHost: `wss://${fallbackRegion}.stt.speech.${domain}`,
+      isStandardCloudHost:
+        (domain === 'azure.cn' && fallbackRegion.toLowerCase().startsWith('china')) ||
+        (domain === 'microsoft.com' && !fallbackRegion.toLowerCase().startsWith('china')),
+    };
+  }
+}
+
 export function buildAzureStreamingHost(
   providerId: 'azure-china' | 'azure-global',
   regionInput: string,
   endpointInput: string,
 ): string {
-  const { baseUrl } = normalizeAzureEndpoint(providerId, regionInput, endpointInput);
-  try {
-    const parsed = new URL(baseUrl);
-    return `wss://${parsed.host}`;
-  } catch {
-    const region = regionInput.trim() || (providerId === 'azure-china' ? 'chinaeast2' : 'eastus');
-    return providerId === 'azure-china'
-      ? `wss://${region}.stt.speech.azure.cn`
-      : `wss://${region}.stt.speech.microsoft.com`;
-  }
+  return resolveAzureStreamingTarget(providerId, regionInput, endpointInput).wssHost;
 }
 
 export async function fetchAzureSpeechToken(

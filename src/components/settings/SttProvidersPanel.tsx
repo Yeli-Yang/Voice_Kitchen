@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, CheckCircle2, AlertCircle, Loader2, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { Check, CheckCircle2, AlertCircle, ExternalLink, Loader2, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { getSttProviderMeta } from '../../config/stt-providers';
 import { getPlatformBridge } from '../../services/platform';
-import { listAllSttProviders, resolveSttProvider } from '../../services/provider-registry';
+import {
+  isLocalSttProvider,
+  listAllSttProviders,
+} from '../../services/provider-registry';
 import { normalizeAzureEndpoint } from '../../services/stt/azure';
 import { useAppStore } from '../../store/app-store';
 import type { SttProviderConfig, SttProviderId } from '../../types/domain';
-import { APPLE_SPRING_CRISP, FreeBadge } from '../SpringPrimitives';
+import { APPLE_SPRING_CRISP, FreeBadge, LocalBadge } from '../SpringPrimitives';
 import { useSttAutoVerify } from './useAutoVerify';
 
 export function SttProvidersPanel() {
@@ -59,7 +62,7 @@ export function SttProvidersPanel() {
     }
   }, [allProviders.length, selectedKey, activeSttId]);
 
-  const current = resolveSttProvider(slice, selectedKey) ?? allProviders[0];
+  const current = allProviders.find((p) => p.key === selectedKey) ?? allProviders[0];
   const meta = getSttProviderMeta(current.baseId);
   const inChainIdx = sttFailoverChain.indexOf(current.key);
 
@@ -72,10 +75,16 @@ export function SttProvidersPanel() {
 
   const handlePatch = (patch: Partial<SttProviderConfig>) => {
     setCmdMsg(null);
+    const nextPatch: Partial<SttProviderConfig> = {
+      ...patch,
+      verified: undefined,
+      lastCheckMessage: undefined,
+      lastCheckError: undefined,
+    };
     if (current.isCustom) {
-      updateCustomSttProvider(current.key, { config: patch });
+      updateCustomSttProvider(current.key, { config: nextPatch });
     } else {
-      updateSttConfig(current.baseId as SttProviderId, patch);
+      updateSttConfig(current.baseId as SttProviderId, nextPatch);
     }
   };
 
@@ -151,7 +160,12 @@ export function SttProvidersPanel() {
                     <span className="text-xs font-semibold truncate">{item.name}</span>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    {!item.isCustom && pMeta.isFree && <FreeBadge />}
+                    {!item.isCustom &&
+                      (isLocalSttProvider(item.baseId) ? (
+                        <LocalBadge />
+                      ) : pMeta.isFree ? (
+                        <FreeBadge />
+                      ) : null)}
                     {chainIdx >= 0 && (
                       <span
                         className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold"
@@ -222,6 +236,18 @@ export function SttProvidersPanel() {
           </div>
 
           <div className="flex items-center gap-2">
+            {!current.isCustom && meta.docsUrl && (
+              <button
+                type="button"
+                onClick={() => void bridge.openExternalUrl(meta.docsUrl!)}
+                className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium"
+                style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
+                title="前往服务商控制台获取密钥"
+              >
+                <ExternalLink className="w-3 h-3" />
+                获取密钥
+              </button>
+            )}
             <button
               type="button"
               onClick={recheckNow}
@@ -249,8 +275,10 @@ export function SttProvidersPanel() {
               <button
                 type="button"
                 onClick={() => {
+                  const fallbackKey =
+                    allProviders.find((p) => p.key !== current.key)?.key ?? activeSttId;
                   deleteCustomSttProvider(current.key);
-                  setSelectedKey(activeSttId);
+                  setSelectedKey(fallbackKey);
                 }}
                 aria-label="删除自定义 STT"
                 className="vk-pressable p-1.5 rounded-lg border"

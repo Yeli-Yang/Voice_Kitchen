@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { AlertCircle, Check, CheckCircle2, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, ExternalLink, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
   getAiProviderMeta,
   resolveAiAudioMultimodal,
@@ -8,10 +8,13 @@ import {
 } from '../../config/ai-providers';
 import { inspectOllamaModelAudioSupport } from '../../services/ai/model-discovery';
 import { getPlatformBridge } from '../../services/platform';
-import { listAllAiProviders, resolveAiProvider } from '../../services/provider-registry';
+import {
+  isLocalAiProvider,
+  listAllAiProviders,
+} from '../../services/provider-registry';
 import { useAppStore } from '../../store/app-store';
-import type { AiProviderConfig, AiProviderId, CustomApiFormat } from '../../types/domain';
-import { APPLE_SPRING_CRISP, FreeBadge, MultimodalBadge } from '../SpringPrimitives';
+import type { AiProviderConfig, AiProviderId } from '../../types/domain';
+import { APPLE_SPRING_CRISP, FreeBadge, LocalBadge, MultimodalBadge } from '../SpringPrimitives';
 import { useAiAutoVerify } from './useAutoVerify';
 
 export function AiProvidersPanel() {
@@ -63,7 +66,7 @@ export function AiProvidersPanel() {
     }
   }, [allProviders.length, selectedKey, activeAiId]);
 
-  const current = resolveAiProvider(slice, selectedKey) ?? allProviders[0];
+  const current = allProviders.find((p) => p.key === selectedKey) ?? allProviders[0];
   const meta = getAiProviderMeta(current.baseId);
   const inChainIdx = aiFailoverChain.indexOf(current.key);
 
@@ -75,10 +78,20 @@ export function AiProvidersPanel() {
   });
 
   const handlePatch = (patch: Partial<AiProviderConfig>) => {
+    const resetsVerify =
+      'apiKey' in patch || 'endpoint' in patch || 'model' in patch || 'customFormat' in patch;
+    const nextPatch: Partial<AiProviderConfig> = resetsVerify
+      ? {
+          ...patch,
+          verified: undefined,
+          lastCheckMessage: undefined,
+          lastCheckError: undefined,
+        }
+      : patch;
     if (current.isCustom) {
-      updateCustomAiProvider(current.key, { config: patch });
+      updateCustomAiProvider(current.key, { config: nextPatch });
     } else {
-      updateAiConfig(current.baseId as AiProviderId, patch);
+      updateAiConfig(current.baseId as AiProviderId, nextPatch);
     }
   };
 
@@ -142,32 +155,18 @@ export function AiProvidersPanel() {
           <span className="text-xs font-semibold" style={{ color: 'var(--vk-text-secondary)' }}>
             大模型 ({allProviders.length})
           </span>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                const id = addCustomAiProvider('openai');
-                setSelectedKey(id);
-              }}
-              className="vk-pressable inline-flex items-center gap-0.5 px-2 py-1 rounded-lg text-[11px] font-semibold text-white"
-              style={{ background: 'var(--vk-indigo)' }}
-            >
-              <Plus className="w-3 h-3" />
-              OpenAI
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const id = addCustomAiProvider('claude');
-                setSelectedKey(id);
-              }}
-              className="vk-pressable inline-flex items-center gap-0.5 px-2 py-1 rounded-lg text-[11px] font-semibold border"
-              style={{ borderColor: 'var(--vk-border)' }}
-            >
-              <Plus className="w-3 h-3" />
-              Claude
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const id = addCustomAiProvider();
+              setSelectedKey(id);
+            }}
+            className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-white"
+            style={{ background: 'var(--vk-indigo)' }}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            添加自定义
+          </button>
         </div>
 
         <div className="space-y-1 max-h-[540px] overflow-y-auto pr-0.5">
@@ -204,7 +203,12 @@ export function AiProvidersPanel() {
                     <span className="text-xs font-semibold truncate">{item.name}</span>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    {!item.isCustom && pMeta.isFree && <FreeBadge />}
+                    {!item.isCustom &&
+                      (isLocalAiProvider(item.baseId) ? (
+                        <LocalBadge />
+                      ) : pMeta.isFree ? (
+                        <FreeBadge />
+                      ) : null)}
                     {item.aiMultimodal && <MultimodalBadge />}
                     {chainIdx >= 0 && (
                       <span
@@ -285,6 +289,18 @@ export function AiProvidersPanel() {
           </div>
 
           <div className="flex items-center gap-2">
+            {!current.isCustom && meta.docsUrl && (
+              <button
+                type="button"
+                onClick={() => void bridge.openExternalUrl(meta.docsUrl!)}
+                className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium"
+                style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
+                title={meta.requiresKey ? '前往服务商控制台获取密钥' : '前往官网查看安装说明'}
+              >
+                <ExternalLink className="w-3 h-3" />
+                {meta.requiresKey ? '获取密钥' : '官网'}
+              </button>
+            )}
             {meta.format !== 'mcp' && (
               <button
                 type="button"
@@ -314,8 +330,10 @@ export function AiProvidersPanel() {
               <button
                 type="button"
                 onClick={() => {
+                  const fallbackKey =
+                    allProviders.find((p) => p.key !== current.key)?.key ?? activeAiId;
                   deleteCustomAiProvider(current.key);
-                  setSelectedKey(activeAiId);
+                  setSelectedKey(fallbackKey);
                 }}
                 aria-label="删除自定义大模型"
                 className="vk-pressable p-1.5 rounded-lg border"
@@ -341,27 +359,6 @@ export function AiProvidersPanel() {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {current.isCustom && (
-              <label className="block text-xs space-y-1 md:col-span-2">
-                <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
-                  协议格式
-                </span>
-                <select
-                  value={current.config.customFormat}
-                  onChange={(e) =>
-                    updateCustomAiProvider(current.key, {
-                      format: e.target.value as CustomApiFormat,
-                    })
-                  }
-                  className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
-                  style={{ borderColor: 'var(--vk-border)' }}
-                >
-                  <option value="openai">OpenAI Chat Completions 兼容</option>
-                  <option value="claude">Anthropic Claude Messages</option>
-                </select>
-              </label>
-            )}
-
             {meta.requiresKey && (
               <label className="block text-xs space-y-1">
                 <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
@@ -456,7 +453,11 @@ export function AiProvidersPanel() {
                 type="text"
                 value={current.config.endpoint}
                 onChange={(e) => handlePatch({ endpoint: e.target.value })}
-                placeholder={meta.defaultEndpoint}
+                placeholder={
+                  current.isCustom
+                    ? '完整 API 端点，如 https://api.openai.com/v1/chat/completions 或 .../v1/messages'
+                    : meta.defaultEndpoint
+                }
                 className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
                 style={{ borderColor: 'var(--vk-border)' }}
               />

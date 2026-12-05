@@ -50,6 +50,27 @@ pub fn data_root_dir() -> PathBuf {
     PathBuf::from("VoiceKitchenData")
 }
 
+/// 专属成品导出目录（独立于应用内部数据，卸载时 100% 保留）：Documents/VoiceKitchen Exports
+pub fn default_export_dir() -> PathBuf {
+    if let Some(user_dirs) = directories::UserDirs::new() {
+        if let Some(doc) = user_dirs.document_dir() {
+            return doc.join("VoiceKitchen Exports");
+        }
+        return user_dirs
+            .home_dir()
+            .join("Documents")
+            .join("VoiceKitchen Exports");
+    }
+    PathBuf::from("VoiceKitchen Exports")
+}
+
+#[tauri::command]
+pub fn get_default_export_directory() -> String {
+    let dir = default_export_dir();
+    let _ = fs::create_dir_all(&dir);
+    dir.to_string_lossy().to_string()
+}
+
 pub fn sessions_dir() -> PathBuf {
     data_root_dir().join("sessions")
 }
@@ -278,10 +299,13 @@ pub async fn export_session_wav(
 
     let safe_stem = sanitize_file_stem(suggested_name.trim_end_matches(".wav"));
     let default_name = format!("{safe_stem}.wav");
+    let export_dir = default_export_dir();
+    let _ = fs::create_dir_all(&export_dir);
 
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
+        .set_directory(&export_dir)
         .set_file_name(&default_name)
         .add_filter("无损 WAV 音频", &["wav"])
         .save_file(move |picked| {
@@ -594,4 +618,92 @@ pub fn load_local_stt_command_from_disk() -> Result<String, String> {
     let parsed: LocalSttCommandFile = serde_json::from_str(&raw)
         .map_err(|e| format!("读取 local_stt.json 失败: {e}"))?;
     Ok(parsed.command)
+}
+
+/// 纯净卸载前置清理：彻底删除应用内部数据目录、WebView 缓存与自启项，不影响 Documents/VoiceKitchen Exports 中已导出的成品文件。
+/// 在 macOS 上当 `move_app_to_trash == Some(true)` 时，还会自动把当前 `.app` 移入废纸篓并退出，实现一步纯净卸载。
+#[tauri::command]
+pub async fn purge_all_local_data(
+    app: AppHandle,
+    state: State<'_, crate::AppRuntimeState>,
+    move_app_to_trash: Option<bool>,
+) -> Result<(), String> {
+    if state.audio_manager.running.load(Ordering::SeqCst) {
+        return Err("正在录音中，请先停止录音后再执行清理或卸载".into());
+    }
+    tokio::task::spawn_blocking(move || {
+        let root = data_root_dir();
+        if root.exists() {
+            fs::remove_dir_all(&root).map_err(|e| format!("清理应用数据目录失败: {e}"))?;
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(user_dirs) = directories::UserDirs::new() {
+                let lib = user_dirs.home_dir().join("Library");
+                for dir in [
+                    lib.join("Application Support").join("com.voicekitchen.desktop"),
+                    lib.join("Caches").join("com.voicekitchen.desktop"),
+                    lib.join("WebKit").join("com.voicekitchen.desktop"),
+                ] {
+                    if dir.exists() {
+                        let _ = fs::remove_dir_all(&dir);
+                    }
+                }
+                let launch_agents = lib.join("LaunchAgents");
+                if let Ok(entries) = fs::read_dir(&launch_agents) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        let name = p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if name.contains("voicekitchen") && name.ends_with(".plist") {
+                            let _ = fs::remove_file(&p);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    #[cfg(target_os = "macos")]
+    if move_app_to_trash.unwrap_or(false) {
+        if let Ok(exe) = std::env::current_exe() {
+            let bundle_path = exe.ancestors().find(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("app"))
+                    .unwrap_or(false)
+            });
+            if let Some(app_bundle) = bundle_path {
+                let bundle_str = app_bundle.to_string_lossy().to_string();
+                let _ = std::process::Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg(
+                        "sleep 0.6; osascript -e 'on run argv' -e 'tell application \"Finder\" to delete POSIX file (item 1 of argv)' -e 'end run' \"$1\" >/dev/null 2>&1 || mv \"$1\" \"$HOME/.Trash/\"",
+                    )
+                    .arg("vk-uninstall")
+                    .arg(&bundle_str)
+                    .spawn();
+                let app_exit = app.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    app_exit.exit(0);
+                });
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (&app, move_app_to_trash);
+    }
+
+    Ok(())
 }

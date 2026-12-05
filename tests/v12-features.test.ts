@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { compareSemver } from '../src/services/updater';
-import { buildAzureStreamingHost, buildAzureStsTokenUrl } from '../src/services/stt/azure';
+import {
+  buildAzureStreamingHost,
+  buildAzureStsTokenUrl,
+  resolveAzureStreamingTarget,
+} from '../src/services/stt/azure';
 import { extractSpeakerIdFromJson } from '../src/services/stt/openai-compat';
 import { BUILTIN_TEMPLATES } from '../src/config/templates';
 import { parseSummaryTitleTag, summarizeSessionWithAi } from '../src/services/ai/ai-client';
@@ -73,6 +77,23 @@ describe('v1.2 Updater, Azure Streaming & Offline Voiceprint Clustering', () => 
     expect(buildAzureStreamingHost('azure-global', 'japaneast', '')).toBe(
       'wss://japaneast.stt.speech.microsoft.com',
     );
+    expect(resolveAzureStreamingTarget('azure-china', 'chinaeast2', '')).toEqual({
+      region: 'chinaeast2',
+      wssHost: 'wss://chinaeast2.stt.speech.azure.cn',
+      isStandardCloudHost: true,
+    });
+    expect(resolveAzureStreamingTarget('azure-global', 'japaneast', '')).toEqual({
+      region: 'japaneast',
+      wssHost: 'wss://japaneast.stt.speech.microsoft.com',
+      isStandardCloudHost: true,
+    });
+    expect(
+      resolveAzureStreamingTarget('azure-china', 'chinaeast2', 'https://stt-proxy.internal:8443'),
+    ).toEqual({
+      region: 'chinaeast2',
+      wssHost: 'wss://stt-proxy.internal:8443',
+      isStandardCloudHost: false,
+    });
   });
 
   it('extracts voiceprints and separates two distinct speakers in both online and batch clustering', () => {

@@ -1,14 +1,21 @@
 import {
   getAiProviderMeta,
   resolveAiAudioMultimodal,
+  supportsNativeWebSearch,
   AI_PROVIDERS,
 } from '../config/ai-providers';
 import { getSttProviderMeta, STT_PROVIDERS } from '../config/stt-providers';
-import { EXTERNAL_SEARCH_PROVIDERS, getExternalSearchProviderMeta } from './ai/web-search';
+import {
+  EXTERNAL_SEARCH_PROVIDERS,
+  getExternalSearchProviderMeta,
+  LLM_NATIVE_SEARCH_ID,
+  type BuiltinSearchProviderId,
+} from './ai/web-search';
 import type {
   AiProviderConfig,
   AiProviderId,
   CustomAiProviderEntry,
+  CustomApiFormat,
   CustomSearchProviderEntry,
   CustomSttProviderEntry,
   ExternalSearchProviderId,
@@ -58,10 +65,45 @@ export interface ResolvedAiProvider {
 
 export interface ResolvedSearchProvider {
   key: string;
-  baseType: ExternalSearchProviderId;
+  baseType: BuiltinSearchProviderId;
   name: string;
   isCustom: boolean;
+  isNative?: boolean;
   config: SearchProviderConfig;
+}
+
+export function inferCustomAiFormat(endpoint: string): CustomApiFormat {
+  const lower = endpoint.trim().toLowerCase();
+  if (/\/messages(?:$|\?|\/)/.test(lower) || lower.includes('anthropic.com')) {
+    return 'claude';
+  }
+  return 'openai';
+}
+
+export function inferCustomSearchBaseType(endpoint: string): ExternalSearchProviderId {
+  const lower = endpoint.trim().toLowerCase();
+  if (lower.includes('bocha') || /\/web-search(?:$|\?|\/)/.test(lower)) {
+    return 'bocha';
+  }
+  if (lower.includes('brave') || lower.includes('/res/v1/web/search')) {
+    return 'brave';
+  }
+  if (lower.includes('tavily')) {
+    return 'tavily';
+  }
+  return 'searxng';
+}
+
+export function isLocalSttProvider(baseId: SttProviderId): boolean {
+  return baseId === 'local-whisper' || baseId === 'faster-whisper' || baseId === 'local-command';
+}
+
+export function isLocalAiProvider(baseId: AiProviderId): boolean {
+  return baseId === 'ollama' || baseId === 'claude-code-mcp';
+}
+
+export function isLocalSearchProvider(baseType: BuiltinSearchProviderId): boolean {
+  return baseType === 'searxng';
 }
 
 export function isSttConfigComplete(
@@ -112,7 +154,7 @@ export function isAiConfigComplete(
   }
   const hasModel = Boolean(config.model.trim());
   if (baseId === 'ollama') {
-    return hasModel;
+    return Boolean(config.endpoint.trim() && hasModel);
   }
   if (baseId === 'custom-openai' || baseId === 'custom-claude') {
     return Boolean(config.endpoint.trim() && config.apiKey.trim() && hasModel);
@@ -120,10 +162,23 @@ export function isAiConfigComplete(
   return Boolean(config.apiKey.trim() && hasModel);
 }
 
-export function isSearchConfigComplete(
-  baseType: ExternalSearchProviderId,
-  config: Partial<SearchProviderConfig> | undefined,
+export function hasAnyNativeSearchCapableAi(
+  state: ProviderStoreSlice,
+  isDesktop: boolean,
 ): boolean {
+  const chain = getEffectiveAiChain(state, isDesktop);
+  return chain.some((ai) => supportsNativeWebSearch(ai.baseId, ai.config.model).supported);
+}
+
+export function isSearchConfigComplete(
+  baseType: BuiltinSearchProviderId,
+  config: Partial<SearchProviderConfig> | undefined,
+  state?: ProviderStoreSlice,
+  isDesktop = false,
+): boolean {
+  if (baseType === LLM_NATIVE_SEARCH_ID) {
+    return state ? hasAnyNativeSearchCapableAi(state, isDesktop) : true;
+  }
   if (!config) return false;
   if (baseType === 'searxng') {
     return Boolean(config.endpoint?.trim());
@@ -149,7 +204,14 @@ export function isAiEntryFailoverEligible(
   return true;
 }
 
-export function isSearchEntryFailoverEligible(entry: ResolvedSearchProvider): boolean {
+export function isSearchEntryFailoverEligible(
+  entry: ResolvedSearchProvider,
+  state?: ProviderStoreSlice,
+  isDesktop = false,
+): boolean {
+  if (entry.baseType === LLM_NATIVE_SEARCH_ID) {
+    return isSearchConfigComplete(entry.baseType, entry.config, state, isDesktop);
+  }
   if (!isSearchConfigComplete(entry.baseType, entry.config)) return false;
   if (entry.config.verified === false) return false;
   return true;
@@ -188,13 +250,16 @@ export function resolveAiProvider(
 ): ResolvedAiProvider | null {
   const custom = state.customAiProviders.find((c) => c.id === key);
   if (custom) {
-    const baseId: AiProviderId = custom.format === 'claude' ? 'custom-claude' : 'custom-openai';
+    const effectiveFormat = custom.config.endpoint.trim()
+      ? inferCustomAiFormat(custom.config.endpoint)
+      : custom.format;
+    const baseId: AiProviderId = effectiveFormat === 'claude' ? 'custom-claude' : 'custom-openai';
     return {
       key: custom.id,
       baseId,
-      name: custom.name.trim() || (custom.format === 'claude' ? '自定义 Claude' : '自定义 OpenAI'),
+      name: custom.name.trim() || '自定义大模型',
       isCustom: true,
-      config: { ...custom.config, customFormat: custom.format },
+      config: { ...custom.config, customFormat: effectiveFormat },
       aiMultimodal: resolveAiAudioMultimodal(baseId, custom.config),
     };
   }
@@ -215,7 +280,27 @@ export function resolveAiProvider(
 export function resolveSearchProvider(
   state: ProviderStoreSlice,
   key: string,
+  isDesktop = false,
 ): ResolvedSearchProvider | null {
+  if (key === LLM_NATIVE_SEARCH_ID) {
+    const nativeReady = hasAnyNativeSearchCapableAi(state, isDesktop);
+    return {
+      key: LLM_NATIVE_SEARCH_ID,
+      baseType: LLM_NATIVE_SEARCH_ID,
+      name: '大模型原生联网',
+      isCustom: false,
+      isNative: true,
+      config: {
+        apiKey: '',
+        endpoint: '',
+        maxResults: 5,
+        verified: nativeReady ? true : undefined,
+        lastCheckMessage: nativeReady
+          ? '当前 AI 链路中已有模型支持原生联网搜索'
+          : undefined,
+      },
+    };
+  }
   const custom = state.customSearchProviders.find((c) => c.id === key);
   if (custom) {
     return {
@@ -244,7 +329,9 @@ export function listAllSttProviders(
   isDesktop: boolean,
 ): ResolvedSttProvider[] {
   const builtins = STT_PROVIDERS.filter(
-    (p) => isDesktop || (p.id !== 'local-whisper' && p.id !== 'local-command'),
+    (p) =>
+      p.id !== 'custom-api' &&
+      (isDesktop || (p.id !== 'local-whisper' && p.id !== 'local-command')),
   ).map((p) => ({
     key: p.id,
     baseId: p.id,
@@ -267,7 +354,10 @@ export function listAllAiProviders(
   isDesktop: boolean,
 ): ResolvedAiProvider[] {
   const builtins = AI_PROVIDERS.filter(
-    (p) => isDesktop || p.id !== 'claude-code-mcp',
+    (p) =>
+      p.id !== 'custom-openai' &&
+      p.id !== 'custom-claude' &&
+      (isDesktop || p.id !== 'claude-code-mcp'),
   ).map((p) => {
     const cfg = state.aiConfigs[p.id];
     return {
@@ -280,20 +370,27 @@ export function listAllAiProviders(
     };
   });
   const customs = state.customAiProviders.map((c) => {
-    const baseId: AiProviderId = c.format === 'claude' ? 'custom-claude' : 'custom-openai';
+    const effectiveFormat = c.config.endpoint.trim()
+      ? inferCustomAiFormat(c.config.endpoint)
+      : c.format;
+    const baseId: AiProviderId = effectiveFormat === 'claude' ? 'custom-claude' : 'custom-openai';
     return {
       key: c.id,
       baseId,
-      name: c.name.trim() || (c.format === 'claude' ? '自定义 Claude' : '自定义 OpenAI'),
+      name: c.name.trim() || '自定义大模型',
       isCustom: true,
-      config: { ...c.config, customFormat: c.format },
+      config: { ...c.config, customFormat: effectiveFormat },
       aiMultimodal: resolveAiAudioMultimodal(baseId, c.config),
     };
   });
   return [...builtins, ...customs];
 }
 
-export function listAllSearchProviders(state: ProviderStoreSlice): ResolvedSearchProvider[] {
+export function listAllSearchProviders(
+  state: ProviderStoreSlice,
+  isDesktop = false,
+): ResolvedSearchProvider[] {
+  const nativeItem = resolveSearchProvider(state, LLM_NATIVE_SEARCH_ID, isDesktop)!;
   const builtins = EXTERNAL_SEARCH_PROVIDERS.map((p) => ({
     key: p.id,
     baseType: p.id,
@@ -304,11 +401,11 @@ export function listAllSearchProviders(state: ProviderStoreSlice): ResolvedSearc
   const customs = state.customSearchProviders.map((c) => ({
     key: c.id,
     baseType: c.baseType,
-    name: c.name.trim() || `${getExternalSearchProviderMeta(c.baseType).name} (自定义)`,
+    name: c.name.trim() || '自定义搜索',
     isCustom: true,
     config: c.config,
   }));
-  return [...builtins, ...customs];
+  return [nativeItem, ...builtins, ...customs];
 }
 
 export function getEffectiveSttChain(
@@ -359,21 +456,28 @@ export function getEffectiveAiChain(
   return [];
 }
 
-export function getEffectiveSearchChain(state: ProviderStoreSlice): ResolvedSearchProvider[] {
+export function getEffectiveSearchChain(
+  state: ProviderStoreSlice,
+  isDesktop = false,
+): ResolvedSearchProvider[] {
   const seen = new Set<string>();
   const resolved: ResolvedSearchProvider[] = [];
   for (const key of state.searchFailoverChain) {
     if (seen.has(key)) continue;
     seen.add(key);
-    const entry = resolveSearchProvider(state, key);
-    if (entry && isSearchConfigComplete(entry.baseType, entry.config)) {
+    const entry = resolveSearchProvider(state, key, isDesktop);
+    if (entry && isSearchConfigComplete(entry.baseType, entry.config, state, isDesktop)) {
       resolved.push(entry);
     }
   }
   if (resolved.length > 0) return resolved;
 
   const legacy = state.settings.webSearch;
-  if (legacy && isSearchConfigComplete(legacy.externalProvider, legacy)) {
+  if (
+    state.searchFailoverChain.length === 0 &&
+    legacy &&
+    isSearchConfigComplete(legacy.externalProvider, legacy)
+  ) {
     const meta = getExternalSearchProviderMeta(legacy.externalProvider);
     return [
       {
@@ -396,6 +500,15 @@ export function toWebSearchSettings(
   entry: ResolvedSearchProvider,
   mode: WebSearchSettings['mode'] = 'auto',
 ): WebSearchSettings {
+  if (entry.baseType === LLM_NATIVE_SEARCH_ID) {
+    return {
+      mode: 'native-only',
+      externalProvider: 'tavily',
+      apiKey: '',
+      endpoint: '',
+      maxResults: 5,
+    };
+  }
   return {
     mode,
     externalProvider: entry.baseType,
@@ -411,6 +524,7 @@ export function resolvePrimarySttDisplay(
 ): {
   name: string;
   isFree: boolean;
+  isLocal: boolean;
   backupCount: number;
   baseId: SttProviderId;
 } {
@@ -418,9 +532,11 @@ export function resolvePrimarySttDisplay(
   if (chain.length > 0) {
     const head = chain[0];
     const meta = getSttProviderMeta(head.baseId);
+    const isLocal = !head.isCustom && isLocalSttProvider(head.baseId);
     return {
       name: head.name,
-      isFree: !head.isCustom && meta.isFree,
+      isLocal,
+      isFree: !head.isCustom && !isLocal && meta.isFree,
       backupCount: Math.max(0, chain.length - 1),
       baseId: head.baseId,
     };
@@ -428,9 +544,11 @@ export function resolvePrimarySttDisplay(
   const fallback = resolveSttProvider(state, state.activeSttId);
   const baseId = fallback?.baseId ?? state.activeSttId;
   const meta = getSttProviderMeta(baseId);
+  const isLocal = !fallback?.isCustom && isLocalSttProvider(baseId);
   return {
     name: fallback?.name ?? meta.name,
-    isFree: meta.isFree,
+    isLocal,
+    isFree: !fallback?.isCustom && !isLocal && meta.isFree,
     backupCount: 0,
     baseId,
   };
@@ -442,6 +560,7 @@ export function resolvePrimaryAiDisplay(
 ): {
   name: string;
   isFree: boolean;
+  isLocal: boolean;
   aiMultimodal: boolean;
   backupCount: number;
   baseId: AiProviderId;
@@ -450,9 +569,11 @@ export function resolvePrimaryAiDisplay(
   if (chain.length > 0) {
     const head = chain[0];
     const meta = getAiProviderMeta(head.baseId);
+    const isLocal = !head.isCustom && isLocalAiProvider(head.baseId);
     return {
       name: head.name,
-      isFree: !head.isCustom && meta.isFree,
+      isLocal,
+      isFree: !head.isCustom && !isLocal && meta.isFree,
       aiMultimodal: head.aiMultimodal,
       backupCount: Math.max(0, chain.length - 1),
       baseId: head.baseId,
@@ -461,9 +582,11 @@ export function resolvePrimaryAiDisplay(
   const fallback = resolveAiProvider(state, state.activeAiId);
   const baseId = fallback?.baseId ?? state.activeAiId;
   const meta = getAiProviderMeta(baseId);
+  const isLocal = !fallback?.isCustom && isLocalAiProvider(baseId);
   return {
     name: fallback?.name ?? meta.name,
-    isFree: meta.isFree,
+    isLocal,
+    isFree: !fallback?.isCustom && !isLocal && meta.isFree,
     aiMultimodal: fallback?.aiMultimodal ?? false,
     backupCount: 0,
     baseId,

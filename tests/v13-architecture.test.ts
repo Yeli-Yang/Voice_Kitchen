@@ -1,17 +1,28 @@
 import { describe, expect, it } from 'vitest';
+import { isLikelyCompleteEndpointUrl } from '../src/components/settings/useAutoVerify';
 import { executeFailoverChain } from '../src/services/failover';
+import { LLM_NATIVE_SEARCH_ID } from '../src/services/ai/web-search';
 import {
   getEffectiveAiChain,
   getEffectiveSearchChain,
   getEffectiveSttChain,
+  inferCustomAiFormat,
+  inferCustomSearchBaseType,
+  isAiConfigComplete,
   isAiEntryFailoverEligible,
+  isLocalAiProvider,
+  isLocalSearchProvider,
+  isLocalSttProvider,
   isSearchEntryFailoverEligible,
   isSttEntryFailoverEligible,
+  listAllAiProviders,
+  listAllSearchProviders,
+  listAllSttProviders,
   resolveAiProvider,
   resolveSearchProvider,
   resolveSttProvider,
 } from '../src/services/provider-registry';
-import { evaluateStoreCapabilities, useAppStore } from '../src/store/app-store';
+import { evaluateStoreCapabilities, getDefaultSttProvider, useAppStore } from '../src/store/app-store';
 
 describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine', () => {
   it('executes failover chain sequentially and reports switchover cleanly', async () => {
@@ -174,10 +185,13 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
     expect(merged.sttFailoverChain).toEqual(['groq']);
     expect(merged.aiFailoverChain).toEqual(['deepseek']);
     expect(merged.searchConfigs.bocha.apiKey).toBe('sk-bocha-legacy');
-    expect(merged.searchFailoverChain).toEqual(['bocha']);
+    expect(merged.searchFailoverChain).toEqual([LLM_NATIVE_SEARCH_ID, 'bocha']);
     expect(getEffectiveSttChain(merged, false)[0]?.baseId).toBe('groq');
     expect(getEffectiveAiChain(merged, false)[0]?.baseId).toBe('deepseek');
-    expect(getEffectiveSearchChain(merged)[0]?.baseType).toBe('bocha');
+    expect(getEffectiveSearchChain(merged, false).map((s) => s.baseType)).toEqual([
+      LLM_NATIVE_SEARCH_ID,
+      'bocha',
+    ]);
   });
 
   it('excludes providers with verified=false from failover pool eligibility while keeping verified ones', () => {
@@ -234,5 +248,120 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
         config: { apiKey: 'tvly-1', endpoint: '', maxResults: 5, verified: false },
       }),
     ).toBe(false);
+  });
+
+  it('infers custom AI/Search protocols from endpoint, hides legacy custom items, keeps Ollama empty, and unifies llm-native search in failover chain', () => {
+    expect(inferCustomAiFormat('https://api.openai.com/v1/chat/completions')).toBe('openai');
+    expect(inferCustomAiFormat('https://api.anthropic.com/v1/messages')).toBe('claude');
+    expect(inferCustomAiFormat('https://claude-proxy.example.com/v1/messages?beta=true')).toBe('claude');
+
+    expect(inferCustomSearchBaseType('https://api.tavily.com/search')).toBe('tavily');
+    expect(inferCustomSearchBaseType('https://api.bochaai.com/v1/web-search')).toBe('bocha');
+    expect(inferCustomSearchBaseType('https://api.search.brave.com/res/v1/web/search')).toBe('brave');
+    expect(inferCustomSearchBaseType('https://search.internal/search')).toBe('searxng');
+
+    const fresh = useAppStore.getInitialState();
+    expect(fresh.settingsSubTab).toBe('stt');
+    expect(fresh.aiConfigs.ollama.endpoint).toBe('');
+    expect(fresh.aiConfigs.ollama.model).toBe('');
+    expect(isAiConfigComplete('ollama', { ...fresh.aiConfigs.ollama, model: 'qwen2.5:7b' }, false)).toBe(false);
+    expect(
+      isAiConfigComplete(
+        'ollama',
+        { ...fresh.aiConfigs.ollama, endpoint: 'http://127.0.0.1:11434/v1/chat/completions', model: 'qwen2.5:7b' },
+        false,
+      ),
+    ).toBe(true);
+
+    // Built-in UI lists exclude legacy static custom items and include llm-native search
+    expect(listAllSttProviders(fresh, true).some((p) => p.key === 'custom-api')).toBe(false);
+    const aiKeys = listAllAiProviders(fresh, true).map((p) => p.key);
+    expect(aiKeys).not.toContain('custom-openai');
+    expect(aiKeys).not.toContain('custom-claude');
+    expect(listAllSearchProviders(fresh, false)[0]?.key).toBe(LLM_NATIVE_SEARCH_ID);
+
+    expect(isLocalSttProvider('local-whisper')).toBe(true);
+    expect(isLocalSttProvider('azure-china')).toBe(false);
+    expect(isLocalAiProvider('ollama')).toBe(true);
+    expect(isLocalAiProvider('openai')).toBe(false);
+    expect(isLocalSearchProvider('searxng')).toBe(true);
+    expect(isLocalSearchProvider('tavily')).toBe(false);
+
+    // Legacy custom-openai / custom-api & unconfigured Ollama endpoint migration in merge()
+    const persistOpts = useAppStore.persist.getOptions();
+    const migrated = persistOpts.merge?.(
+      {
+        activeSttId: 'custom-api',
+        sttConfigs: {
+          'custom-api': {
+            enabled: true,
+            apiKey: 'sk-stt',
+            appId: '',
+            apiSecret: '',
+            region: '',
+            endpoint: 'https://stt.internal/v1/audio/transcriptions',
+            model: 'whisper-1',
+            command: '',
+          },
+        },
+        activeAiId: 'custom-openai',
+        aiConfigs: {
+          ollama: {
+            enabled: false,
+            apiKey: '',
+            endpoint: 'http://127.0.0.1:11434/v1/chat/completions',
+            model: '',
+            customFormat: 'openai',
+          },
+          'custom-openai': {
+            enabled: true,
+            apiKey: 'sk-custom',
+            endpoint: 'https://proxy.example.com/v1/messages',
+            model: 'claude-sonnet-4-20250514',
+            customFormat: 'openai',
+          },
+        },
+      },
+      fresh,
+    ) as ReturnType<typeof useAppStore.getState>;
+
+    expect(migrated.aiConfigs.ollama.endpoint).toBe('');
+    expect(migrated.customSttProviders.some((c) => c.id === 'migrated-custom-stt-legacy')).toBe(true);
+    expect(migrated.customAiProviders.some((c) => c.id === 'migrated-custom-openai' && c.format === 'claude')).toBe(
+      true,
+    );
+    expect(getEffectiveSttChain(migrated, false)[0]?.config.endpoint).toBe(
+      'https://stt.internal/v1/audio/transcriptions',
+    );
+    expect(getEffectiveAiChain(migrated, false)[0]?.baseId).toBe('custom-claude');
+
+    // Search failover chain unifies llm-native + external providers in priority order
+    const nativeSlice = {
+      ...fresh,
+      aiConfigs: {
+        ...fresh.aiConfigs,
+        gemini: { ...fresh.aiConfigs.gemini, apiKey: 'gm-key', model: 'gemini-2.5-flash' },
+      },
+      aiFailoverChain: ['gemini'],
+      searchConfigs: {
+        ...fresh.searchConfigs,
+        tavily: { ...fresh.searchConfigs.tavily, apiKey: 'tvly-key' },
+      },
+      searchFailoverChain: [LLM_NATIVE_SEARCH_ID, 'tavily'],
+    };
+    expect(getEffectiveSearchChain(nativeSlice, false).map((s) => s.key)).toEqual([
+      LLM_NATIVE_SEARCH_ID,
+      'tavily',
+    ]);
+
+    // Guards against half-typed custom URLs leaking credentials during auto-verify
+    expect(getDefaultSttProvider(true)).toBe('local-whisper');
+    expect(getDefaultSttProvider(false)).toBe('azure-china');
+    expect(isLikelyCompleteEndpointUrl('https://api.openai.com/v1/chat/completions')).toBe(true);
+    expect(isLikelyCompleteEndpointUrl('http://127.0.0.1:11434/v1/chat/completions')).toBe(true);
+    expect(isLikelyCompleteEndpointUrl('http://localhost:8000/search')).toBe(true);
+    expect(isLikelyCompleteEndpointUrl('https://api')).toBe(false);
+    expect(isLikelyCompleteEndpointUrl('https://api.c')).toBe(false);
+    expect(isLikelyCompleteEndpointUrl('not-a-url')).toBe(false);
   });
 });

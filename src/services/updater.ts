@@ -21,6 +21,7 @@ export interface UpdateInfo {
   assetName?: string;
   downloadUrl?: string;
   assetSizeBytes?: number;
+  checksumUrl?: string;
 }
 
 export interface UpdateProgress {
@@ -46,7 +47,7 @@ export function compareSemver(a: string, b: string): number {
 }
 
 export function getCurrentAppVersion(): string {
-  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.3';
+  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.4';
 }
 
 export function getCurrentBuildTime(): string {
@@ -86,6 +87,7 @@ interface DesktopUpdateCheckPayload {
   assetName?: string | null;
   downloadUrl?: string | null;
   assetSizeBytes?: number | null;
+  checksumUrl?: string | null;
 }
 
 export async function checkForAppUpdate(): Promise<UpdateInfo> {
@@ -107,6 +109,7 @@ export async function checkForAppUpdate(): Promise<UpdateInfo> {
       assetName: res.assetName ?? undefined,
       downloadUrl: res.downloadUrl ?? undefined,
       assetSizeBytes: res.assetSizeBytes ?? undefined,
+      checksumUrl: res.checksumUrl ?? undefined,
     };
   }
 
@@ -196,6 +199,7 @@ export async function applyOneClickUpdate(
       await invoke<string>('download_and_install_update', {
         downloadUrl: info.downloadUrl,
         assetName: info.assetName,
+        checksumUrl: info.checksumUrl ?? null,
       });
     } finally {
       unlisten?.();
@@ -258,6 +262,9 @@ export async function runSharedOneClickUpdate(info?: UpdateInfo | null): Promise
     await applyOneClickUpdate(target, (p) => {
       useRuntimeStore.getState().setUpdateState({ updateProgress: p });
     });
+    if (target.source !== 'web-deploy') {
+      useRuntimeStore.getState().setUpdateState({ updateApplying: false });
+    }
   } catch (err) {
     useRuntimeStore.getState().setUpdateState({
       updateApplying: false,

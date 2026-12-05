@@ -596,8 +596,66 @@ export async function startRecordingSession(): Promise<void> {
 
     const initialEchoGateEnabled =
       bridge.isDesktop && store.settings.captureMicAudio && store.settings.captureSystemAudio;
+    let latestEchoGateEnabled = initialEchoGateEnabled;
+    let streamFailNotice: string | null = null;
 
-    if (shouldUseAzureStreaming && primaryStt) {
+    await bridge.startCapture({
+      sessionId,
+      captureMic: store.settings.captureMicAudio,
+      captureSystem: store.settings.captureSystemAudio,
+      echoGateEnabled: initialEchoGateEnabled,
+      streamPcmEnabled: shouldUseAzureStreaming,
+      onEchoGateChange: (enabled) => {
+        latestEchoGateEnabled = enabled;
+        activeAzureStream?.setEchoGateEnabled(enabled);
+      },
+      onLevels: (mic, sys, durationMs) => {
+        const rt = useRuntimeStore.getState();
+        const clampedDurationMs = Math.min(durationMs, MAX_RECORDING_DURATION_MS);
+        rt.setAudioLevels(mic, sys);
+        rt.setRecordingDurationMs(clampedDurationMs);
+
+        const decision = evaluateRecordingLimit(durationMs, {
+          warningShown: limitWarningShown,
+          autoStopTriggered,
+        });
+        if (decision === 'warn') {
+          limitWarningShown = true;
+          rt.setPipelineStatus(RECORDING_LIMIT_APPROACHING_MSG);
+        } else if (decision === 'stop') {
+          limitWarningShown = true;
+          autoStopTriggered = true;
+          rt.setPipelineStatus('已达到单次录音 2 小时上限，正在自动停止并保存…');
+          void stopRecordingSession({ reason: 'limit-reached' }).catch(() => {});
+        }
+      },
+      onPcmFrame: (frame) => {
+        if (frame.sysSamples.length > 0) {
+          appendSysRingSamples(frame.sysSamples, frame.timestampMs);
+        }
+        activeAzureStream?.pushPcm(frame.micSamples, frame.sysSamples, frame.timestampMs);
+      },
+      onChunk: (chunk) => {
+        const ch = chunk.channel === 'sys' ? 'sys' : chunk.channel === 'mic' ? 'mic' : null;
+        const latestSettings = useAppStore.getState().settings;
+        if (
+          ch &&
+          latestSettings.liveSttEnabled &&
+          activeAzureStream?.isTrackActive(ch)
+        ) {
+          return;
+        }
+        enqueueAudioChunk(chunk);
+      },
+      onStatus: (msg) => {
+        useRuntimeStore.getState().setPipelineStatus(msg);
+      },
+      onError: (msg) => {
+        useRuntimeStore.getState().setPipelineStatus(null, msg);
+      },
+    });
+
+    if (shouldUseAzureStreaming && primaryStt && !stopRequestedDuringStart) {
       runtime.setPipelineStatus('正在连接 Azure 实时逐字流式字幕通道…', null);
       const streamSession = new AzureDualStreamSession({
         providerId: primaryStt.baseId === 'azure-global' ? 'azure-global' : 'azure-china',
@@ -605,12 +663,12 @@ export async function startRecordingSession(): Promise<void> {
         language: store.settings.sourceLanguage,
         captureMic: store.settings.captureMicAudio,
         captureSystem: store.settings.captureSystemAudio,
-        echoGateEnabled: initialEchoGateEnabled,
+        echoGateEnabled: latestEchoGateEnabled,
         bridge,
         callbacks: {
           onInterim: (channel, text, cloudSpeakerId) => {
             const rt = useRuntimeStore.getState();
-            if (!text.trim()) {
+            if (!useAppStore.getState().settings.liveSttEnabled || !text.trim()) {
               rt.setInterimSegment(channel, null);
               return;
             }
@@ -705,68 +763,12 @@ export async function startRecordingSession(): Promise<void> {
       } catch (err) {
         await streamSession.stop().catch(() => {});
         activeAzureStream = null;
-        runtime.setPipelineStatus(
-          `Azure 流式通道连接失败（${err instanceof Error ? err.message : String(err)}），已自动使用精准整句切片识别`,
-        );
+        streamFailNotice = `Azure 流式通道连接失败（${err instanceof Error ? err.message : String(err)}），已自动使用精准整句切片识别`;
       }
     }
 
-    await bridge.startCapture({
-      sessionId,
-      captureMic: store.settings.captureMicAudio,
-      captureSystem: store.settings.captureSystemAudio,
-      echoGateEnabled: initialEchoGateEnabled,
-      streamPcmEnabled: Boolean(activeAzureStream),
-      onEchoGateChange: (enabled) => {
-        activeAzureStream?.setEchoGateEnabled(enabled);
-      },
-      onLevels: (mic, sys, durationMs) => {
-        const rt = useRuntimeStore.getState();
-        const clampedDurationMs = Math.min(durationMs, MAX_RECORDING_DURATION_MS);
-        rt.setAudioLevels(mic, sys);
-        rt.setRecordingDurationMs(clampedDurationMs);
-
-        const decision = evaluateRecordingLimit(durationMs, {
-          warningShown: limitWarningShown,
-          autoStopTriggered,
-        });
-        if (decision === 'warn') {
-          limitWarningShown = true;
-          rt.setPipelineStatus(RECORDING_LIMIT_APPROACHING_MSG);
-        } else if (decision === 'stop') {
-          limitWarningShown = true;
-          autoStopTriggered = true;
-          rt.setPipelineStatus('已达到单次录音 2 小时上限，正在自动停止并保存…');
-          void stopRecordingSession({ reason: 'limit-reached' }).catch(() => {});
-        }
-      },
-      onPcmFrame: (frame) => {
-        if (frame.sysSamples.length > 0) {
-          appendSysRingSamples(frame.sysSamples, frame.timestampMs);
-        }
-        activeAzureStream?.pushPcm(frame.micSamples, frame.sysSamples, frame.timestampMs);
-      },
-      onChunk: (chunk) => {
-        const ch = chunk.channel === 'sys' ? 'sys' : chunk.channel === 'mic' ? 'mic' : null;
-        const latestSettings = useAppStore.getState().settings;
-        if (
-          ch &&
-          latestSettings.liveSttEnabled &&
-          activeAzureStream?.isTrackActive(ch)
-        ) {
-          return;
-        }
-        enqueueAudioChunk(chunk);
-      },
-      onStatus: (msg) => {
-        useRuntimeStore.getState().setPipelineStatus(msg);
-      },
-      onError: (msg) => {
-        useRuntimeStore.getState().setPipelineStatus(null, msg);
-      },
-    });
     runtime.setPipelineStatus(
-      activeAzureStream ? 'Azure 真流式逐字字幕已连接' : null,
+      activeAzureStream ? 'Azure 真流式逐字字幕已连接' : streamFailNotice,
       null,
     );
     runtime.setRecordingStatus('recording');

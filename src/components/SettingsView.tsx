@@ -1,5 +1,6 @@
 import { motion } from 'motion/react';
-import { Cpu, Globe, Route, Sliders, Sparkles } from 'lucide-react';
+import { Cpu, Globe, Route, ShieldAlert, Sliders, Sparkles } from 'lucide-react';
+import { getPlatformBridge } from '../services/platform';
 import { useAppStore, type SettingsSubTab } from '../store/app-store';
 import { RoutingFailoverPanel } from './settings/RoutingFailoverPanel';
 import { SttProvidersPanel } from './settings/SttProvidersPanel';
@@ -8,16 +9,22 @@ import { SearchProvidersPanel } from './settings/SearchProvidersPanel';
 import { SystemSettingsPanel } from './settings/SystemSettingsPanel';
 
 const SETTINGS_TABS: Array<{ id: SettingsSubTab; label: string; icon: typeof Route }> = [
-  { id: 'routing', label: '路由与容灾', icon: Route },
   { id: 'stt', label: '语音转写', icon: Cpu },
   { id: 'ai', label: 'AI 大模型', icon: Sparkles },
   { id: 'search', label: '联网搜索', icon: Globe },
+  { id: 'routing', label: 'Failover 配置', icon: Route },
   { id: 'system', label: '系统', icon: Sliders },
 ];
 
 export function SettingsView() {
+  const bridge = getPlatformBridge();
   const settingsSubTab = useAppStore((s) => s.settingsSubTab);
   const setSettingsSubTab = useAppStore((s) => s.setSettingsSubTab);
+  const sessionOnlyKeys = useAppStore((s) => Boolean(s.settings.sessionOnlyKeys));
+  const isPublicWebHost =
+    !bridge.isDesktop &&
+    typeof window !== 'undefined' &&
+    !['localhost', '127.0.0.1', '::1'].includes(window.location.hostname.toLowerCase());
 
   return (
     <div className="flex flex-col h-full gap-4 min-h-0">
@@ -64,6 +71,31 @@ export function SettingsView() {
           })}
         </div>
       </div>
+
+      {isPublicWebHost && (settingsSubTab === 'stt' || settingsSubTab === 'ai' || settingsSubTab === 'search') && (
+        <div
+          className="px-3.5 py-2 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 shrink-0"
+          style={{
+            background: 'var(--vk-orange-soft)',
+            borderColor: 'var(--vk-orange)',
+            color: 'var(--vk-orange)',
+          }}
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+            Web 演示站点会经本站 /api/proxy 转发请求；建议仅填限额测试密钥，正式使用请下载桌面端或自行部署。
+          </span>
+          {!sessionOnlyKeys && (
+            <button
+              type="button"
+              onClick={() => setSettingsSubTab('system')}
+              className="underline font-semibold shrink-0"
+            >
+              开启仅本次会话保存密钥
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto space-y-4 pr-1 pb-4">
         {settingsSubTab === 'routing' && (

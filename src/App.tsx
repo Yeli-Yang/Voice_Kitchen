@@ -22,7 +22,7 @@ import {
   startRecordingSession,
   stopRecordingSession,
 } from './services/recording-controller';
-import { runSharedUpdateCheck } from './services/updater';
+import { getCurrentAppVersion, runSharedUpdateCheck } from './services/updater';
 import { useAppStore, type ActiveNavTab } from './store/app-store';
 import { useRuntimeStore } from './store/runtime-store';
 import { DraggablePillShell } from './components/SpringPrimitives';
@@ -56,7 +56,6 @@ const NAV_ITEMS: Array<{ id: ActiveNavTab; label: string; icon: typeof Mic }> = 
   { id: 'history', label: '历史记录', icon: History },
   { id: 'settings', label: '服务与配置', icon: Settings },
   { id: 'mcp', label: 'Agent 联动', icon: Cable },
-  { id: 'about', label: '关于与更新', icon: Info },
 ];
 
 function resolveThemeName(settingTheme: 'system' | 'light' | 'dark'): 'light' | 'dark' {
@@ -176,6 +175,7 @@ export function App() {
   const hasAppUpdate = useRuntimeStore((s) => Boolean(s.updateInfo?.hasUpdate));
 
   const isDesktop = isTauriEnvironment();
+  const currentVersion = getCurrentAppVersion();
   const pipWinRef = useRef<Window | null>(null);
   const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
 
@@ -427,6 +427,25 @@ export function App() {
                   </div>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('about')}
+                className="md:hidden vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-medium"
+                style={{
+                  background: activeTab === 'about' ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
+                  borderColor: 'var(--vk-border)',
+                  color: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
+                }}
+              >
+                <Info className="w-3.5 h-3.5" />
+                <span>v{currentVersion}</span>
+                {hasAppUpdate && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full"
+                    style={{ background: 'var(--vk-accent)' }}
+                  />
+                )}
+              </button>
             </div>
 
             <nav className="flex md:flex-col gap-1 overflow-x-auto pb-1 md:pb-0" aria-label="主导航">
@@ -447,24 +466,17 @@ export function App() {
                   >
                     <Icon className="w-4 h-4 shrink-0" />
                     <span>{item.label}</span>
-                    {item.id === 'about' && hasAppUpdate && (
-                      <span
-                        className="ml-auto w-2 h-2 rounded-full shrink-0"
-                        style={{ background: 'var(--vk-accent)' }}
-                        title="有可用新版本"
-                      />
-                    )}
                   </button>
                 );
               })}
             </nav>
           </div>
 
-          <div className="hidden md:block space-y-2.5">
+          <div className="hidden md:block space-y-2">
             <div
               className="flex items-center justify-between gap-1 p-1 rounded-xl border"
               style={{ background: 'var(--vk-surface-subtle)', borderColor: 'var(--vk-border)' }}
-              title="切换外观"
+              title="切换系统外观"
             >
               {[
                 { id: 'system' as const, icon: Monitor, label: '自动' },
@@ -491,16 +503,32 @@ export function App() {
               })}
             </div>
 
-            <div
-              className="p-3 rounded-2xl text-xs leading-relaxed border"
+            <button
+              type="button"
+              onClick={() => setActiveTab('about')}
+              aria-current={activeTab === 'about' ? 'page' : undefined}
+              className="vk-pressable w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs font-medium"
               style={{
-                background: 'var(--vk-surface-subtle)',
-                borderColor: 'var(--vk-border)',
-                color: 'var(--vk-text-secondary)',
+                background: activeTab === 'about' ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
+                borderColor: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-border)',
+                color: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
               }}
             >
-              录音、STT、AI 三子系统彼此独立解耦，按需配置即可立即可用。
-            </div>
+              <span className="inline-flex items-center gap-1.5">
+                <Info className="w-3.5 h-3.5 shrink-0" />
+                <span>关于与更新</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
+                <span>v{currentVersion}</span>
+                {hasAppUpdate && (
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ background: 'var(--vk-accent)' }}
+                    title="有可用新版本"
+                  />
+                )}
+              </span>
+            </button>
           </div>
         </aside>
 

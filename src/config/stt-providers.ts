@@ -16,6 +16,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     requiresKey: true,
     supportsDiarization: true,
     supportsStreaming: true,
+    docsUrl: 'https://portal.azure.cn/#create/Microsoft.CognitiveServicesSpeechServices',
     fields: [
       { key: 'apiKey', label: '订阅密钥', placeholder: 'Speech Key', secret: true },
       { key: 'region', label: '区域', placeholder: 'chinaeast2 / chinanorth3' },
@@ -31,6 +32,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     requiresKey: true,
     supportsDiarization: true,
     supportsStreaming: true,
+    docsUrl: 'https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices',
     fields: [
       { key: 'apiKey', label: '订阅密钥', placeholder: 'Speech Key', secret: true },
       { key: 'region', label: '区域', placeholder: 'eastus / japaneast' },
@@ -84,6 +86,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsModelDiscovery: true,
     supportsDiarization: false,
     supportsStreaming: false,
+    docsUrl: 'https://console.groq.com/keys',
     fields: [
       { key: 'apiKey', label: 'API Key', placeholder: 'gsk_...', secret: true },
       { key: 'model', label: '模型', placeholder: '如 whisper-large-v3-turbo' },
@@ -102,6 +105,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsModelDiscovery: true,
     supportsDiarization: false,
     supportsStreaming: true,
+    docsUrl: 'https://platform.openai.com/api-keys',
     fields: [
       { key: 'apiKey', label: 'API Key', placeholder: 'sk-...', secret: true },
       { key: 'model', label: '模型', placeholder: '如 gpt-4o-transcribe' },
@@ -121,6 +125,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsModelDiscovery: true,
     supportsDiarization: true,
     supportsStreaming: true,
+    docsUrl: 'https://console.x.ai/',
     fields: [
       { key: 'apiKey', label: 'API Key', placeholder: 'xai-...', secret: true },
       { key: 'model', label: '模型', placeholder: '如 grok-voice-transcribe-2.0' },
@@ -140,6 +145,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsModelDiscovery: true,
     supportsDiarization: true,
     supportsStreaming: true,
+    docsUrl: 'https://elevenlabs.io/app/settings/api-keys',
     fields: [
       { key: 'apiKey', label: 'API Key', placeholder: 'xi_...', secret: true },
       { key: 'model', label: '模型', placeholder: '如 scribe_v2' },
@@ -158,6 +164,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsModelDiscovery: true,
     supportsDiarization: false,
     supportsStreaming: true,
+    docsUrl: 'https://console.mistral.ai/api-keys',
     fields: [
       { key: 'apiKey', label: 'API Key', placeholder: '密钥', secret: true },
       { key: 'model', label: '模型', placeholder: '如 voxtral-mini-transcribe-3' },
@@ -176,6 +183,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsModelDiscovery: true,
     supportsDiarization: false,
     supportsStreaming: false,
+    docsUrl: 'https://deepinfra.com/dash/api_keys',
     fields: [
       { key: 'apiKey', label: 'API Token', placeholder: 'Token', secret: true },
       { key: 'model', label: '模型', placeholder: '如 openai/whisper-large-v3-turbo' },
@@ -191,6 +199,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     requiresKey: true,
     supportsDiarization: true,
     supportsStreaming: true,
+    docsUrl: 'https://console.xfyun.cn/services/iat',
     fields: [
       { key: 'appId', label: 'APPID', placeholder: '开放平台 APPID' },
       { key: 'apiKey', label: 'APIKey', placeholder: 'APIKey', secret: true },
@@ -207,6 +216,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     requiresKey: true,
     supportsDiarization: true,
     supportsStreaming: true,
+    docsUrl: 'https://console.volcengine.com/speech/app',
     fields: [
       { key: 'appId', label: 'App ID', placeholder: '火山引擎 App ID' },
       { key: 'apiKey', label: 'Access Token', placeholder: 'Access Token', secret: true },
@@ -223,6 +233,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     requiresKey: true,
     supportsDiarization: true,
     supportsStreaming: true,
+    docsUrl: 'https://console.cloud.tencent.com/cam/capi',
     fields: [
       { key: 'appId', label: 'SecretId', placeholder: 'SecretId' },
       { key: 'apiSecret', label: 'SecretKey', placeholder: 'SecretKey', secret: true },
@@ -242,6 +253,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsModelDiscovery: true,
     supportsDiarization: false,
     supportsStreaming: true,
+    docsUrl: 'https://bailian.console.aliyun.com/?apiKey=1',
     fields: [
       { key: 'apiKey', label: 'API Key', placeholder: 'sk-...', secret: true },
       { key: 'model', label: '模型', placeholder: '如 qwen-audio-turbo-latest' },
@@ -260,6 +272,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     supportsModelDiscovery: true,
     supportsDiarization: true,
     supportsStreaming: true,
+    docsUrl: 'https://bailian.console.aliyun.com/?apiKey=1',
     fields: [
       { key: 'apiKey', label: 'API Key', placeholder: 'sk-...', secret: true },
       { key: 'model', label: '模型', placeholder: '如 qwen3-asr-flash' },

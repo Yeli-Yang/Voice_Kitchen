@@ -41,7 +41,7 @@ import {
   stopRecordingSession,
 } from '../services/recording-controller';
 import { WaveformVisualizer } from './WaveformVisualizer';
-import { APPLE_SPRING_CRISP, FreeBadge, MultimodalBadge } from './SpringPrimitives';
+import { APPLE_SPRING_CRISP, FreeBadge, LocalBadge, MultimodalBadge } from './SpringPrimitives';
 
 const REMOTE_SPEAKER_PALETTE = [
   'var(--vk-indigo)',
@@ -154,6 +154,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const setSettingsSubTab = useAppStore((s) => s.setSettingsSubTab);
   const setActiveSttId = useAppStore((s) => s.setActiveSttId);
+  const setSttFailoverChain = useAppStore((s) => s.setSttFailoverChain);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const renameSpeaker = useAppStore((s) => s.renameSpeaker);
   const updateSegmentText = useAppStore((s) => s.updateSegmentText);
@@ -404,7 +405,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             {sttDisplay.backupCount > 0 && (
               <span className="opacity-75">+{sttDisplay.backupCount}</span>
             )}
-            {sttDisplay.isFree && <FreeBadge />}
+            {sttDisplay.isLocal ? <LocalBadge /> : sttDisplay.isFree ? <FreeBadge /> : null}
             {!caps.sttReady && <span className="opacity-75">(未配置)</span>}
           </button>
           <button
@@ -423,6 +424,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             {aiDisplay.backupCount > 0 && (
               <span className="opacity-75">+{aiDisplay.backupCount}</span>
             )}
+            {aiDisplay.isLocal ? <LocalBadge /> : aiDisplay.isFree ? <FreeBadge /> : null}
             {caps.aiMultimodal && <MultimodalBadge />}
           </button>
         </div>
@@ -666,7 +668,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                         <button
                           type="button"
                           onClick={() => {
-                            setActiveSttId('local-whisper');
+                            setSttFailoverChain(['local-whisper']);
                             updateSettings({ onboardingDismissed: true });
                             setStatusNotice('已切换为内置离线 Whisper，现在可直接点击「开始录音」');
                           }}
@@ -729,7 +731,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
                   <p className="text-xs leading-relaxed" style={{ color: 'var(--vk-text-secondary)' }}>
                     {bridge.platformName === 'macos'
-                      ? '提示：macOS 采集本机麦克风外，若需同时录制电脑系统内录声，请安装 BlackHole 2ch 并在「音频 MIDI 设置」启用多输出设备。'
+                      ? '提示：macOS 14.2+ 已原生支持 Core Audio 系统内录 + 麦克风双轨分离，无需虚拟声卡，首次录音按弹窗授权「仅系统音频录制」即可。'
                       : bridge.platformName === 'windows'
                         ? '提示：Windows 端已原生内置 WASAPI Loopback 系统内录 + 麦克风双轨分离，无需额外虚拟声卡。'
                         : '提示：Web 端使用「双轨」或「仅电脑音」时，在浏览器弹窗中勾选分享系统音频即可。'}

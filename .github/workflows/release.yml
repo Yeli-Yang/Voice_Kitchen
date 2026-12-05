@@ -135,7 +135,9 @@ jobs:
           npm --prefix mcp-server ci
           npm run mcp:build
 
-      - name: Package Web, MCP archives & SHA256SUMS
+      - name: Package Web, MCP archives & full SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             TAG="${{ github.ref_name }}"
@@ -148,7 +150,11 @@ jobs:
           cp mcp-server/package.json mcp-server/package-lock.json mcp-bundle/mcp-server/
           cp -r skills mcp-bundle/
           (cd mcp-bundle && zip -r "../voice-kitchen-mcp-${TAG}.zip" .)
-          sha256sum "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" > SHA256SUMS.txt
+
+          mkdir -p checksum-staging
+          cp "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" checksum-staging/
+          gh release download "$TAG" -p "*.exe" -p "*.dmg" --dir checksum-staging || true
+          (cd checksum-staging && sha256sum * > ../SHA256SUMS.txt)
 
       - name: Upload Web, MCP & checksums and publish Release notes
         env:

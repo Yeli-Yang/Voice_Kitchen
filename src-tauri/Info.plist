@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Voice Kitchen需要访问您的麦克风，用于录制您的发言并与系统声音分轨。</string>
-  <key>NSScreenCaptureUsageDescription</key>
-  <string>Voice Kitchen需要通过 ScreenCaptureKit 捕获系统内部音频（不会保存屏幕画面）。</string>
+  <string>Voice Kitchen 需要访问麦克风以录制我方发言。</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Voice Kitchen 需要录制系统音频以采集会议对方声音（无需虚拟声卡）。</string>
 </dict>
 </plist>

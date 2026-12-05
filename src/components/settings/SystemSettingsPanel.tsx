@@ -8,9 +8,47 @@ export function SystemSettingsPanel() {
   const bridge = getPlatformBridge();
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const clearSessions = useAppStore((s) => s.clearSessions);
   const [shortcutInput, setShortcutInput] = useState(settings.globalShortcut);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [purging, setPurging] = useState(false);
+
+  const isMac = bridge.platformName === 'macos';
+
+  const handlePurgeForUninstall = async () => {
+    if (purging) return;
+    const confirmed = window.confirm(
+      isMac
+        ? '确定执行 macOS 一键纯净卸载吗？\n\n将关闭开机自启动、彻底清空应用内部缓存录音、模板、配置与保存的 API 密钥，并自动把 VoiceKitchen.app 移入废纸篓后退出。\n（存放在「文档/VoiceKitchen Exports」或任意位置已导出的 WAV / MD / DOCX / PDF 成品文件不受任何影响）'
+        : '确定彻底清理所有本地数据吗？\n\n将关闭开机自启动，并删除应用内缓存的录音、逐字稿、模板、配置与保存的 API 密钥。\n（存放在「文档/VoiceKitchen Exports」或任意位置已导出的 WAV / MD / DOCX / PDF 成品文件不受任何影响）',
+    );
+    if (!confirmed) return;
+    setErrMsg(null);
+    setStatusMsg(null);
+    setPurging(true);
+    try {
+      await bridge.setAutoStart(false).catch(() => {});
+      updateSettings({ autoStart: false });
+      try {
+        window.localStorage?.clear();
+        window.sessionStorage?.clear();
+      } catch {
+        // ignore
+      }
+      await bridge.purgeAllLocalData?.({ moveAppToTrash: isMac });
+      clearSessions([]);
+      setStatusMsg(
+        isMac
+          ? '全部本地数据、配置与自启动项已清空，正在将 VoiceKitchen.app 移入废纸篓并退出…'
+          : '全部本地数据、配置与开机自启项已清空；现在可正常卸载 VoiceKitchen。',
+      );
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPurging(false);
+    }
+  };
 
   const applyShortcut = async () => {
     setErrMsg(null);
@@ -146,6 +184,35 @@ export function SystemSettingsPanel() {
                 style={{ borderColor: 'var(--vk-border)' }}
               />
             </label>
+
+            <div
+              className="md:col-span-2 p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3"
+              style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
+            >
+              <div className="space-y-0.5">
+                <div className="font-semibold">
+                  {isMac ? 'macOS 一键纯净卸载' : '纯净卸载准备 · 清理全部本地数据'}
+                </div>
+                <div style={{ color: 'var(--vk-text-secondary)' }}>
+                  {isMac
+                    ? '关闭自启、清空全部本地数据/密钥，并自动把 VoiceKitchen.app 移入废纸篓（已导出文件完整保留）。'
+                    : '关闭开机自启动并删除应用内缓存录音、模板、配置与密钥（已导出文件完整保留）。'}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={purging}
+                onClick={() => void handlePurgeForUninstall()}
+                className="vk-pressable px-3 py-1.5 rounded-xl font-semibold border shrink-0 disabled:opacity-50"
+                style={{
+                  borderColor: 'var(--vk-red)',
+                  background: 'var(--vk-red-soft)',
+                  color: 'var(--vk-red)',
+                }}
+              >
+                {purging ? '处理中…' : isMac ? '一键纯净卸载' : '清理全部本地数据'}
+              </button>
+            </div>
           </>
         )}
       </div>

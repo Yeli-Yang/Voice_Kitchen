@@ -3,7 +3,7 @@ import { getLanguageOption } from '../../config/languages';
 import type { SttProviderConfig, SupportedLanguageCode } from '../../types/domain';
 import { computeRms } from '../audio/wav-encoder';
 import type { PlatformBridge } from '../platform/platform-bridge';
-import { buildAzureStreamingHost, fetchAzureSpeechToken } from './azure';
+import { fetchAzureSpeechToken, resolveAzureStreamingTarget } from './azure';
 
 type SpeechSdkType = typeof SpeechSdkNamespace;
 
@@ -82,6 +82,9 @@ export class AzureDualStreamSession {
   private tokenRefreshTimer: ReturnType<typeof setInterval> | null = null;
   private lastSysRms = 0;
   private lastTimestampMs = 0;
+  private sysFallbackTriggered = false;
+  private resolvedTarget: { region: string; wssHost: string; isStandardCloudHost: boolean } | null =
+    null;
 
   constructor(options: AzureStreamOptions) {
     this.options = options;
@@ -107,18 +110,19 @@ export class AzureDualStreamSession {
       authToken = null;
     }
 
-    const wssHost = buildAzureStreamingHost(
+    const target = resolveAzureStreamingTarget(
       this.options.providerId,
       this.options.config.region,
       this.options.config.endpoint,
     );
+    this.resolvedTarget = target;
     const azureLang = getLanguageOption(this.options.language).azureCode;
 
     if (this.options.captureMic) {
-      await this.startMicTrack(sdk, wssHost, key, authToken, azureLang);
+      await this.startMicTrack(sdk, target, key, authToken, azureLang);
     }
     if (this.options.captureSystem) {
-      await this.startSystemTrack(sdk, wssHost, key, authToken, azureLang);
+      await this.startSystemTrack(sdk, target, key, authToken, azureLang);
     }
 
     if (authToken) {
@@ -144,16 +148,23 @@ export class AzureDualStreamSession {
 
   private buildSpeechConfig(
     sdk: SpeechSdkType,
-    wssHost: string,
+    target: { region: string; wssHost: string; isStandardCloudHost: boolean },
     key: string,
     authToken: string | null,
     azureLang: string,
   ): SpeechSdkNamespace.SpeechConfig {
-    const cfg = authToken
-      ? sdk.SpeechConfig.fromHost(new URL(wssHost))
-      : sdk.SpeechConfig.fromHost(new URL(wssHost), key);
-    if (authToken) {
-      cfg.authorizationToken = authToken;
+    let cfg: SpeechSdkNamespace.SpeechConfig;
+    if (target.isStandardCloudHost) {
+      cfg = authToken
+        ? sdk.SpeechConfig.fromAuthorizationToken(authToken, target.region)
+        : sdk.SpeechConfig.fromSubscription(key, target.region);
+    } else {
+      cfg = authToken
+        ? sdk.SpeechConfig.fromHost(new URL(target.wssHost))
+        : sdk.SpeechConfig.fromHost(new URL(target.wssHost), key);
+      if (authToken) {
+        cfg.authorizationToken = authToken;
+      }
     }
     cfg.speechRecognitionLanguage = azureLang;
     cfg.setProperty(sdk.PropertyId.SpeechServiceConnection_InitialSilenceTimeoutMs, '60000');
@@ -163,12 +174,12 @@ export class AzureDualStreamSession {
 
   private async startMicTrack(
     sdk: SpeechSdkType,
-    wssHost: string,
+    target: { region: string; wssHost: string; isStandardCloudHost: boolean },
     key: string,
     authToken: string | null,
     azureLang: string,
   ): Promise<void> {
-    const speechConfig = this.buildSpeechConfig(sdk, wssHost, key, authToken, azureLang);
+    const speechConfig = this.buildSpeechConfig(sdk, target, key, authToken, azureLang);
     const format = sdk.AudioStreamFormat.getWaveFormatPCM(16000, 16, 1);
     const pushStream = sdk.AudioInputStream.createPushStream(format);
     const audioConfig = sdk.AudioConfig.fromStreamInput(pushStream);
@@ -241,26 +252,26 @@ export class AzureDualStreamSession {
 
   private async startSystemTrack(
     sdk: SpeechSdkType,
-    wssHost: string,
+    target: { region: string; wssHost: string; isStandardCloudHost: boolean },
     key: string,
     authToken: string | null,
     azureLang: string,
   ): Promise<void> {
     try {
-      await this.startSystemConversationTranscriber(sdk, wssHost, key, authToken, azureLang);
+      await this.startSystemConversationTranscriber(sdk, target, key, authToken, azureLang);
     } catch {
-      await this.startSystemFallbackRecognizer(sdk, wssHost, key, authToken, azureLang);
+      await this.startSystemFallbackRecognizer(sdk, target, key, authToken, azureLang);
     }
   }
 
   private async startSystemConversationTranscriber(
     sdk: SpeechSdkType,
-    wssHost: string,
+    target: { region: string; wssHost: string; isStandardCloudHost: boolean },
     key: string,
     authToken: string | null,
     azureLang: string,
   ): Promise<void> {
-    const speechConfig = this.buildSpeechConfig(sdk, wssHost, key, authToken, azureLang);
+    const speechConfig = this.buildSpeechConfig(sdk, target, key, authToken, azureLang);
     speechConfig.setProperty('SpeechServiceResponse_DiarizeIntermediateResults', 'true');
     const format = sdk.AudioStreamFormat.getWaveFormatPCM(16000, 16, 1);
     const pushStream = sdk.AudioInputStream.createPushStream(format);
@@ -309,10 +320,32 @@ export class AzureDualStreamSession {
       if (this.stopped || !handle.active) return;
       if (ev.reason === sdk.CancellationReason.Error) {
         handle.active = false;
-        this.options.callbacks.onFallback?.(
-          'sys',
-          ev.errorDetails || 'Azure 系统音流式连接中断，已自动回落到切片识别',
-        );
+        try {
+          pushStream.close();
+          transcriber.close();
+        } catch {
+          // ignore
+        }
+        if (!this.sysFallbackTriggered && this.resolvedTarget) {
+          this.sysFallbackTriggered = true;
+          void this.startSystemFallbackRecognizer(
+            sdk,
+            this.resolvedTarget,
+            key,
+            authToken,
+            azureLang,
+          ).catch(() => {
+            this.options.callbacks.onFallback?.(
+              'sys',
+              ev.errorDetails || 'Azure 系统音流式连接中断，已自动回落到切片识别',
+            );
+          });
+        } else {
+          this.options.callbacks.onFallback?.(
+            'sys',
+            ev.errorDetails || 'Azure 系统音流式连接中断，已自动回落到切片识别',
+          );
+        }
       }
     };
 
@@ -336,12 +369,12 @@ export class AzureDualStreamSession {
 
   private async startSystemFallbackRecognizer(
     sdk: SpeechSdkType,
-    wssHost: string,
+    target: { region: string; wssHost: string; isStandardCloudHost: boolean },
     key: string,
     authToken: string | null,
     azureLang: string,
   ): Promise<void> {
-    const speechConfig = this.buildSpeechConfig(sdk, wssHost, key, authToken, azureLang);
+    const speechConfig = this.buildSpeechConfig(sdk, target, key, authToken, azureLang);
     const format = sdk.AudioStreamFormat.getWaveFormatPCM(16000, 16, 1);
     const pushStream = sdk.AudioInputStream.createPushStream(format);
     const audioConfig = sdk.AudioConfig.fromStreamInput(pushStream);
@@ -428,18 +461,23 @@ export class AzureDualStreamSession {
     if (this.stopped || this.paused) return;
     this.lastTimestampMs = timestampMs;
 
+    const sysTrack = this.tracks.sys;
+    const micTrack = this.tracks.mic;
+
     if (sysSamples.length > 0) {
       this.lastSysRms = this.lastSysRms * 0.65 + computeRms(sysSamples) * 0.35;
-      const sysTrack = this.tracks.sys;
       if (sysTrack?.active) {
         sysTrack.pushStream.write(float32ToInt16ArrayBuffer(sysSamples));
       }
     } else {
       this.lastSysRms *= 0.85;
+      // 防止 Windows WASAPI Loopback 静音期或未共享系统音时 sys WebSocket 因无帧输入触发 1007 超时断连
+      if (sysTrack?.active && micSamples.length > 0) {
+        sysTrack.pushStream.write(createSilenceArrayBuffer(micSamples.length));
+      }
     }
 
     if (micSamples.length > 0) {
-      const micTrack = this.tracks.mic;
       if (micTrack?.active) {
         const micRms = computeRms(micSamples);
         const bleedMasked =
@@ -452,6 +490,8 @@ export class AzureDualStreamSession {
             : float32ToInt16ArrayBuffer(micSamples),
         );
       }
+    } else if (micTrack?.active && sysSamples.length > 0) {
+      micTrack.pushStream.write(createSilenceArrayBuffer(sysSamples.length));
     }
   }
 

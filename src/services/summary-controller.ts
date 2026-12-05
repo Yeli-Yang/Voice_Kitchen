@@ -1,5 +1,6 @@
+import { supportsNativeWebSearch } from '../config/ai-providers';
 import { summarizeSessionWithAi } from './ai/ai-client';
-import { executeExternalWebSearch } from './ai/web-search';
+import { executeExternalWebSearch, LLM_NATIVE_SEARCH_ID } from './ai/web-search';
 import { executeFailoverChain } from './failover';
 import { getPlatformBridge } from './platform';
 import {
@@ -133,7 +134,7 @@ export async function runSessionSummary(params: {
   const aiChain = getEffectiveAiChain(store, bridge.isDesktop).filter(
     (item) => item.baseId !== 'claude-code-mcp',
   );
-  const searchChain = getEffectiveSearchChain(store);
+  const searchChain = getEffectiveSearchChain(store, bridge.isDesktop);
 
   if (!caps.aiReady || aiChain.length === 0) {
     throw new Error('尚未配置可用的 AI 大模型服务，请先在「服务与配置」完成设置');
@@ -166,47 +167,88 @@ export async function runSessionSummary(params: {
       ? (await bridge.readSessionWav16k(session.id)) ?? undefined
       : undefined;
 
-    const searchRunner =
-      searchChain.length > 0
-        ? async (query: string) => {
-            const { result: citations } = await executeFailoverChain({
-              items: searchChain,
-              getLabel: (s) => s.name,
-              run: (s) =>
-                executeExternalWebSearch(
-                  query,
-                  toWebSearchSettings(s, store.settings.webSearch.mode),
-                  bridge,
-                ),
-            });
-            return citations;
-          }
-        : undefined;
-
     const { result } = await executeFailoverChain({
       items: aiChain,
       getLabel: (item) => item.name,
-      run: (item) => {
+      run: async (item) => {
         const allowAudioForEntry = useAudioMultimodal && item.aiMultimodal;
-        return summarizeSessionWithAi({
-          opts: {
-            providerId: item.baseId,
-            config: item.config,
-            bridge,
-          },
-          template,
-          sourceLang: session.sourceLanguage,
-          targetLang: params.targetLanguage,
-          segments: session.segments,
-          wavBytes: allowAudioForEntry ? wavBytes : undefined,
-          preferMultimodalAudio: allowAudioForEntry,
-          webSearch: {
-            enabled: Boolean(params.enableWebSearch),
-            settings: store.settings.webSearch,
-            externalSearchReadyOverride: searchChain.length > 0,
-            externalSearchRunner: searchRunner,
+        if (!params.enableWebSearch) {
+          return summarizeSessionWithAi({
+            opts: {
+              providerId: item.baseId,
+              config: item.config,
+              bridge,
+            },
+            template,
+            sourceLang: session.sourceLanguage,
+            targetLang: params.targetLanguage,
+            segments: session.segments,
+            wavBytes: allowAudioForEntry ? wavBytes : undefined,
+            preferMultimodalAudio: allowAudioForEntry,
+            webSearch: {
+              enabled: false,
+              settings: store.settings.webSearch,
+            },
+          });
+        }
+
+        if (searchChain.length === 0) {
+          throw new Error(
+            '当前联网搜索 Failover 链为空或尚无可用搜索节点，请先在「服务与配置 → 联网搜索」完成设置',
+          );
+        }
+
+        const { result: searchBacked } = await executeFailoverChain({
+          items: searchChain,
+          getLabel: (s) => s.name,
+          run: (searchNode) => {
+            if (searchNode.baseType === LLM_NATIVE_SEARCH_ID) {
+              const cap = supportsNativeWebSearch(item.baseId, item.config.model);
+              if (!cap.supported) {
+                throw new Error(`${item.name} 当前模型不支持原生联网检索`);
+              }
+              return summarizeSessionWithAi({
+                opts: {
+                  providerId: item.baseId,
+                  config: item.config,
+                  bridge,
+                },
+                template,
+                sourceLang: session.sourceLanguage,
+                targetLang: params.targetLanguage,
+                segments: session.segments,
+                wavBytes: allowAudioForEntry ? wavBytes : undefined,
+                preferMultimodalAudio: allowAudioForEntry,
+                webSearch: {
+                  enabled: true,
+                  settings: { ...store.settings.webSearch, mode: 'native-only' },
+                },
+              });
+            }
+
+            const wsCfg = toWebSearchSettings(searchNode, 'external-only');
+            return summarizeSessionWithAi({
+              opts: {
+                providerId: item.baseId,
+                config: item.config,
+                bridge,
+              },
+              template,
+              sourceLang: session.sourceLanguage,
+              targetLang: params.targetLanguage,
+              segments: session.segments,
+              wavBytes: allowAudioForEntry ? wavBytes : undefined,
+              preferMultimodalAudio: allowAudioForEntry,
+              webSearch: {
+                enabled: true,
+                settings: wsCfg,
+                externalSearchReadyOverride: true,
+                externalSearchRunner: (q) => executeExternalWebSearch(q, wsCfg, bridge),
+              },
+            });
           },
         });
+        return searchBacked;
       },
     });
 

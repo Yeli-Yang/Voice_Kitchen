@@ -7,7 +7,11 @@ import {
   inspectOllamaModelAudioSupport,
   probeModelAudioMultimodal,
 } from '../../services/ai/model-discovery';
-import { testExternalSearchConnection } from '../../services/ai/web-search';
+import {
+  LLM_NATIVE_SEARCH_ID,
+  testExternalSearchConnection,
+  type BuiltinSearchProviderId,
+} from '../../services/ai/web-search';
 import { getPlatformBridge } from '../../services/platform';
 import {
   isAiConfigComplete,
@@ -31,6 +35,27 @@ const sttDiscoveryFingerprints = new Map<string, string>();
 const aiAttemptedFingerprints = new Map<string, string>();
 const aiDiscoveryFingerprints = new Map<string, string>();
 const searchAttemptedFingerprints = new Map<string, string>();
+
+/**
+ * 防止用户在输入自定义端点尚未输完（例如少打顶级域名）时自动带着密钥向错误域名发起探测请求。
+ */
+export function isLikelyCompleteEndpointUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    if (!host) return false;
+    if (host === 'localhost' || /^(\d{1,3}\.){3}\d{1,3}$/.test(host) || host.startsWith('[')) {
+      return true;
+    }
+    const parts = host.split('.');
+    return parts.length >= 2 && (parts[parts.length - 1]?.length ?? 0) >= 2;
+  } catch {
+    return false;
+  }
+}
 
 function sttFingerprint(baseId: SttProviderId, cfg: SttProviderConfig): string {
   return JSON.stringify([
@@ -63,7 +88,7 @@ function aiCredentialFingerprint(baseId: AiProviderId, cfg: AiProviderConfig): s
   return JSON.stringify([baseId, cfg.customFormat, cfg.apiKey.trim(), cfg.endpoint.trim()]);
 }
 
-function searchFingerprint(baseType: ExternalSearchProviderId, cfg: SearchProviderConfig): string {
+function searchFingerprint(baseType: BuiltinSearchProviderId, cfg: SearchProviderConfig): string {
   return JSON.stringify([baseType, cfg.apiKey.trim(), cfg.endpoint.trim()]);
 }
 
@@ -123,8 +148,9 @@ export function useSttAutoVerify(params: {
     if (!meta.supportsModelDiscovery) return;
     if (baseId === 'local-whisper' && !bridge.isDesktop) return;
     if (meta.requiresKey && !config.apiKey.trim()) return;
-    if (baseId === 'custom-api' && !config.endpoint.trim()) return;
+    if (baseId === 'custom-api' && !isLikelyCompleteEndpointUrl(config.endpoint)) return;
     if (baseId === 'faster-whisper' && !config.endpoint.trim() && !bridge.isDesktop) return;
+    if (baseId === 'faster-whisper' && config.endpoint.trim() && !isLikelyCompleteEndpointUrl(config.endpoint)) return;
     if (sttDiscoveryFingerprints.get(providerKey) === credFp) return;
 
     const mySeq = ++discoverSeqRef.current;
@@ -178,7 +204,6 @@ export function useSttAutoVerify(params: {
         lastCheckMessage: '本地内置 Whisper 已就绪（无需网络）',
         lastCheckError: undefined,
       });
-      ensureInChainIfEmpty();
       return;
     }
 
@@ -214,12 +239,18 @@ export function useSttAutoVerify(params: {
       setChecking(false);
       return;
     }
-    if (sttAttemptedFingerprints.get(providerKey) === fp) return;
+    if ((isCustom || baseId === 'custom-api') && !isLikelyCompleteEndpointUrl(config.endpoint)) {
+      setChecking(false);
+      return;
+    }
+    if (sttAttemptedFingerprints.get(providerKey) === fp && typeof config.verified === 'boolean') {
+      return;
+    }
     const timer = setTimeout(() => {
       void runCheck();
-    }, 800);
+    }, isCustom ? 1400 : 800);
     return () => clearTimeout(timer);
-  }, [providerKey, baseId, fp, bridge.isDesktop, runCheck]);
+  }, [providerKey, baseId, fp, config.verified, config.endpoint, isCustom, bridge.isDesktop, runCheck]);
 
   const recheckNow = useCallback(() => {
     sttAttemptedFingerprints.delete(providerKey);
@@ -283,8 +314,9 @@ export function useAiAutoVerify(params: {
   // 自动拉取可用模型列表
   useEffect(() => {
     if (baseId === 'claude-code-mcp') return;
+    if (baseId === 'ollama' && !isLikelyCompleteEndpointUrl(config.endpoint)) return;
     if (meta.requiresKey && !config.apiKey.trim()) return;
-    if ((baseId === 'custom-openai' || baseId === 'custom-claude') && !config.endpoint.trim()) return;
+    if ((baseId === 'custom-openai' || baseId === 'custom-claude') && !isLikelyCompleteEndpointUrl(config.endpoint)) return;
     if (aiDiscoveryFingerprints.get(providerKey) === credFp) return;
 
     const mySeq = ++discoverSeqRef.current;
@@ -337,7 +369,6 @@ export function useAiAutoVerify(params: {
           lastCheckMessage: '桌面端本地 MCP 联动已就绪',
           lastCheckError: undefined,
         });
-        ensureInChainIfEmpty();
       }
       return;
     }
@@ -416,12 +447,21 @@ export function useAiAutoVerify(params: {
       setChecking(false);
       return;
     }
-    if (aiAttemptedFingerprints.get(providerKey) === fp) return;
+    if (
+      (isCustom || baseId === 'ollama' || baseId === 'custom-openai' || baseId === 'custom-claude') &&
+      !isLikelyCompleteEndpointUrl(config.endpoint)
+    ) {
+      setChecking(false);
+      return;
+    }
+    if (aiAttemptedFingerprints.get(providerKey) === fp && typeof config.verified === 'boolean') {
+      return;
+    }
     const timer = setTimeout(() => {
       void runCheck();
-    }, 800);
+    }, isCustom ? 1400 : 800);
     return () => clearTimeout(timer);
-  }, [providerKey, baseId, fp, bridge.isDesktop, runCheck]);
+  }, [providerKey, baseId, fp, config.verified, config.endpoint, isCustom, bridge.isDesktop, runCheck]);
 
   const recheckNow = useCallback(() => {
     aiAttemptedFingerprints.delete(providerKey);
@@ -433,7 +473,7 @@ export function useAiAutoVerify(params: {
 
 export function useSearchAutoVerify(params: {
   providerKey: string;
-  baseType: ExternalSearchProviderId;
+  baseType: BuiltinSearchProviderId;
   config: SearchProviderConfig;
   isCustom: boolean;
 }) {
@@ -444,11 +484,12 @@ export function useSearchAutoVerify(params: {
 
   const patchConfig = useCallback(
     (patch: Partial<SearchProviderConfig>) => {
+      if (baseType === LLM_NATIVE_SEARCH_ID) return;
       const store = useAppStore.getState();
       if (isCustom) {
         store.updateCustomSearchProvider(providerKey, { config: patch });
       } else {
-        store.updateSearchConfig(baseType, patch);
+        store.updateSearchConfig(baseType as ExternalSearchProviderId, patch);
       }
     },
     [providerKey, baseType, isCustom],
@@ -458,18 +499,26 @@ export function useSearchAutoVerify(params: {
     const store = useAppStore.getState();
     if (store.searchFailoverChain.length === 0) {
       store.setSearchFailoverChain([providerKey]);
+    } else if (
+      store.searchFailoverChain.length === 1 &&
+      store.searchFailoverChain[0] === LLM_NATIVE_SEARCH_ID &&
+      providerKey !== LLM_NATIVE_SEARCH_ID
+    ) {
+      store.setSearchFailoverChain([LLM_NATIVE_SEARCH_ID, providerKey]);
     }
   }, [providerKey]);
 
   const fp = searchFingerprint(baseType, config);
 
   useEffect(() => {
+    if (baseType === LLM_NATIVE_SEARCH_ID) return;
     if (!searchAttemptedFingerprints.has(providerKey) && typeof config.verified === 'boolean') {
       searchAttemptedFingerprints.set(providerKey, fp);
     }
-  }, [providerKey]);
+  }, [providerKey, baseType]);
 
   const runCheck = useCallback(async () => {
+    if (baseType === LLM_NATIVE_SEARCH_ID) return;
     if (!isSearchConfigComplete(baseType, config)) {
       return;
     }
@@ -480,7 +529,7 @@ export function useSearchAutoVerify(params: {
       const msg = await testExternalSearchConnection(
         {
           mode: 'external-only',
-          externalProvider: baseType,
+          externalProvider: baseType as ExternalSearchProviderId,
           apiKey: config.apiKey,
           endpoint: config.endpoint,
           maxResults: config.maxResults || 5,
@@ -509,16 +558,22 @@ export function useSearchAutoVerify(params: {
   }, [providerKey, baseType, config, fp, bridge, patchConfig, ensureInChainIfEmpty]);
 
   useEffect(() => {
-    if (!isSearchConfigComplete(baseType, config)) {
+    if (baseType === LLM_NATIVE_SEARCH_ID || !isSearchConfigComplete(baseType, config)) {
       setChecking(false);
       return;
     }
-    if (searchAttemptedFingerprints.get(providerKey) === fp) return;
+    if ((isCustom || baseType === 'searxng') && !isLikelyCompleteEndpointUrl(config.endpoint)) {
+      setChecking(false);
+      return;
+    }
+    if (searchAttemptedFingerprints.get(providerKey) === fp && typeof config.verified === 'boolean') {
+      return;
+    }
     const timer = setTimeout(() => {
       void runCheck();
-    }, 800);
+    }, isCustom ? 1400 : 800);
     return () => clearTimeout(timer);
-  }, [providerKey, baseType, fp, runCheck]);
+  }, [providerKey, baseType, fp, config.verified, config.endpoint, isCustom, runCheck]);
 
   const recheckNow = useCallback(() => {
     searchAttemptedFingerprints.delete(providerKey);

@@ -5,14 +5,20 @@ import type {
 } from '../../types/domain';
 import type { PlatformBridge } from '../platform/platform-bridge';
 
+export const LLM_NATIVE_SEARCH_ID = 'llm-native' as const;
+export type BuiltinSearchProviderId = typeof LLM_NATIVE_SEARCH_ID | ExternalSearchProviderId;
+
 export interface ExternalSearchProviderMeta {
   id: ExternalSearchProviderId;
   name: string;
   shortDesc: string;
+  isFree: boolean;
+  isLocal: boolean;
   requiresKey: boolean;
   defaultEndpoint: string;
   endpointPlaceholder: string;
   keyPlaceholder: string;
+  docsUrl?: string;
 }
 
 export const EXTERNAL_SEARCH_PROVIDERS: ExternalSearchProviderMeta[] = [
@@ -20,37 +26,49 @@ export const EXTERNAL_SEARCH_PROVIDERS: ExternalSearchProviderMeta[] = [
     id: 'tavily',
     name: 'Tavily Search',
     shortDesc: '专为 AI 优化的联网检索，含免费额度',
+    isFree: true,
+    isLocal: false,
     requiresKey: true,
     defaultEndpoint: 'https://api.tavily.com/search',
     endpointPlaceholder: '默认 https://api.tavily.com/search（留空即可）',
     keyPlaceholder: 'tvly-...',
+    docsUrl: 'https://app.tavily.com/home',
   },
   {
     id: 'bocha',
     name: '博查 Bocha AI',
     shortDesc: '中文网页与国内文档检索效果出色',
+    isFree: false,
+    isLocal: false,
     requiresKey: true,
     defaultEndpoint: 'https://api.bochaai.com/v1/web-search',
     endpointPlaceholder: '默认 https://api.bochaai.com/v1/web-search（留空即可）',
     keyPlaceholder: 'sk-...',
+    docsUrl: 'https://open.bochaai.com/',
   },
   {
     id: 'brave',
     name: 'Brave Search API',
     shortDesc: '独立网页索引，每月提供免费调用层',
+    isFree: true,
+    isLocal: false,
     requiresKey: true,
     defaultEndpoint: 'https://api.search.brave.com/res/v1/web/search',
     endpointPlaceholder: '默认 https://api.search.brave.com/res/v1/web/search',
     keyPlaceholder: 'BSA...',
+    docsUrl: 'https://api-dashboard.search.brave.com/app/keys',
   },
   {
     id: 'searxng',
     name: 'SearXNG 自建实例',
     shortDesc: '开源自托管元搜索引擎（需开启 JSON 格式）',
+    isFree: false,
+    isLocal: true,
     requiresKey: false,
     defaultEndpoint: '',
     endpointPlaceholder: '例如 http://127.0.0.1:8888/search 或 https://your-searxng/search',
     keyPlaceholder: '可选认证密钥',
+    docsUrl: 'https://docs.searxng.org/',
   },
 ];
 

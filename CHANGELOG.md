@@ -2,6 +2,16 @@
 
 所有正式版本的变更记录均按发布标签倒序维护于此，GitHub Releases 页面会自动同步对应版本的更新内容。
 
+## v1.2.4 (2026-12-06)
+
+### 本版更新内容
+- **macOS 14.2+ 原生免驱动系统内录**：全面切换至苹果官方 Core Audio Process Tap（`AudioHardwareCreateProcessTap` + `CATapDescription`），彻底告别 BlackHole 虚拟声卡与多输出设备配置，无需录屏权限且保留系统音量键控制。
+- **桌面端默认内置离线 Whisper**：Windows 与 macOS 安装打开即默认就绪离线 Whisper（零密钥开箱可用），Web 端保持默认 Azure 中国语音。
+- **Azure 双轨流式转写全面修复**：放行 `index.html` 与 `tauri.conf.json` 的 `worker-src` CSP 策略，修复 `SpeechConfig.fromHost` 路由偏差、空闲声道静音保活（消除 1007 超时断连）、`ConversationTranscriber` 异步降级 `SpeechRecognizer` 以及 Web 端权限弹窗前建连超时问题。
+- **极致纯净卸载与专属导出目录**：桌面端 WAV / MD / DOCX 导出默认落入独立的 `文档/VoiceKitchen Exports/` 专属目录；Windows 卸载脚本（`NSIS_HOOK_POSTUNINSTALL`）自动清理开机自启注册表项与全部内部缓存/配置/密钥；macOS 提供应用内「一键纯净卸载」（自动关自启、清 `~/Library/` 残留并将 `.app` 移入废纸篓）。
+- **服务配置界面精简与联网搜索统一**：移除内置列表残留自定义项并将自定义 AI 合并为单个「+ 添加自定义」（由完整端点 URL 自动识别 OpenAI / Claude 协议）；将「大模型原生联网」作为内置项并入联网搜索并直接参与 Failover 容灾链；设置页签重排为「语音转写 | AI 大模型 | 联网搜索 | Failover 配置 | 系统」；左下角收纳系统外观、关于与更新及当前版本号；统一「部分免费」与「本地」标签，Ollama 本地配置默认置空。
+- **安全与新手体验增强**：应用内一键更新严格限定本仓库 Release 路径并内置流式 SHA-256 指纹校验（CI 发布流水线 `SHA256SUMS.txt` 同步覆盖 `.exe` / `.dmg`）；防止自定义端点未输完时自动检测泄露密钥；为各云端服务补齐「获取密钥」直达控制台入口；公共 Web 演示站展示 `/api/proxy` 隐私提醒；README 顶部新增普通用户三步上手与完整卸载说明。
+
 ## v1.2.3 (2026-12-05)
 
 ### 本版更新内容

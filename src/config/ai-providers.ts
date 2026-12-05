@@ -27,6 +27,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://api.openai.com/v1/chat/completions',
     defaultModel: 'gpt-4o-mini',
     requiresKey: true,
+    docsUrl: 'https://platform.openai.com/api-keys',
     multimodalModelHint: '仅 audio 系列模型（如 gpt-4o-audio-preview / gpt-4o-mini-audio-preview）支持直传 WAV 音频；gpt-4o / gpt-4.1 为纯文本。',
   },
   {
@@ -39,6 +40,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://generativelanguage.googleapis.com/v1beta',
     defaultModel: 'gemini-2.5-flash',
     requiresKey: true,
+    docsUrl: 'https://aistudio.google.com/apikey',
     multimodalModelHint: 'Gemini 2.5 / 2.0 Flash & Pro 原生支持 inlineData WAV 音频输入。',
   },
   {
@@ -51,6 +53,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://api.anthropic.com/v1/messages',
     defaultModel: 'claude-sonnet-4-20250514',
     requiresKey: true,
+    docsUrl: 'https://console.anthropic.com/settings/keys',
     multimodalModelHint: 'Anthropic Messages API 当前不支持音频输入，需搭配 STT 转写后总结。',
   },
   {
@@ -63,6 +66,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://api.deepseek.com/v1/chat/completions',
     defaultModel: 'deepseek-chat',
     requiresKey: true,
+    docsUrl: 'https://platform.deepseek.com/api_keys',
     multimodalModelHint: 'DeepSeek Chat Completions 为纯文本模型，请搭配 STT 使用。',
   },
   {
@@ -75,6 +79,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
     defaultModel: 'qwen-omni-turbo',
     requiresKey: true,
+    docsUrl: 'https://bailian.console.aliyun.com/?apiKey=1',
     multimodalModelHint: 'qwen-omni-turbo / qwen3-omni-flash 支持音频多模态（官方兼容接口要求 stream 模式）。',
   },
   {
@@ -87,6 +92,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://api.groq.com/openai/v1/chat/completions',
     defaultModel: 'llama-3.3-70b-versatile',
     requiresKey: true,
+    docsUrl: 'https://console.groq.com/keys',
     multimodalModelHint: 'Groq Chat 接口仅支持文本；如需音频识别请在 STT 页选用 Groq Whisper。',
   },
   {
@@ -99,6 +105,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://api.x.ai/v1/chat/completions',
     defaultModel: 'grok-3-fast',
     requiresKey: true,
+    docsUrl: 'https://console.x.ai/',
     multimodalModelHint: 'xAI Chat Completions 仅支持文本/图像；音频请搭配 STT（含 xAI Grok Voice）。',
   },
   {
@@ -111,6 +118,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultEndpoint: 'https://api.mistral.ai/v1/chat/completions',
     defaultModel: 'voxtral-small-latest',
     requiresKey: true,
+    docsUrl: 'https://console.mistral.ai/api-keys',
     multimodalModelHint: '仅 voxtral-small-latest / voxtral-mini-latest 支持音频直传；mistral-large 等为纯文本。',
   },
   {
@@ -124,6 +132,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultModel: 'qwen2.5:7b',
     requiresKey: false,
     allowMultimodalToggle: true,
+    docsUrl: 'https://ollama.com/download',
     multimodalModelHint: '常规 Ollama 模型仅支持文本，若运行定制音频模型可手动勾选下方多模态开关。',
   },
   {

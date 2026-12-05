@@ -27,35 +27,44 @@ pub fn spawn_macos_capture(
         Some((device, supported, sig))
     }
 
-    fn query_loopback_sig() -> Option<(cpal::Device, cpal::SupportedStreamConfig, super::DeviceSignature)> {
-        let host = cpal::default_host();
-        let device = host.input_devices().ok().and_then(|mut devs| {
-            devs.find(|d| {
-                d.name()
-                    .map(|n| {
-                        let lower = n.to_lowercase();
-                        lower.contains("blackhole")
-                            || lower.contains("loopback")
-                            || lower.contains("soundflower")
-                            || lower.contains("aggregate")
-                            || lower.contains("screencapture")
-                            || lower.contains("voicekitchen")
-                    })
-                    .unwrap_or(false)
-            })
-        })?;
-        let supported = device.default_input_config().ok()?;
-        let sig = super::DeviceSignature {
-            name: device.name().unwrap_or_else(|_| "系统回环设备".into()),
-            sample_rate: supported.sample_rate().0,
-            channels: supported.channels(),
-        };
-        Some((device, supported, sig))
-    }
-
     fn query_default_output_name() -> Option<String> {
         let host = cpal::default_host();
         host.default_output_device()?.name().ok()
+    }
+
+    #[repr(C)]
+    struct VkMacProcessTap {
+        _private: [u8; 0],
+    }
+
+    struct TapCallbackCtx {
+        mgr: Arc<super::AudioCaptureManager>,
+        generation: u64,
+    }
+
+    extern "C" fn on_tap_audio(
+        ctx: *mut std::ffi::c_void,
+        mono_samples: *const f32,
+        count: usize,
+        sample_rate: u32,
+    ) {
+        if ctx.is_null() || mono_samples.is_null() || count == 0 {
+            return;
+        }
+        let state = unsafe { &*(ctx as *const TapCallbackCtx) };
+        let slice = unsafe { std::slice::from_raw_parts(mono_samples, count) };
+        let resampled = super::resample_to_48k_mono(slice, sample_rate.max(8000), 1);
+        super::push_captured_samples(&state.mgr, state.generation, false, &resampled);
+    }
+
+    extern "C" {
+        fn vk_macos_tap_start(
+            callback: extern "C" fn(*mut std::ffi::c_void, *const f32, usize, u32),
+            ctx: *mut std::ffi::c_void,
+            err_buf: *mut std::os::raw::c_char,
+            err_buf_len: usize,
+        ) -> *mut VkMacProcessTap;
+        fn vk_macos_tap_stop(tap: *mut VkMacProcessTap);
     }
 
     // 1. macOS CoreAudio 麦克风采集（支持热插拔与蓝牙耳机切换自动重连）
@@ -132,88 +141,94 @@ pub fn spawn_macos_capture(
         });
     }
 
-    // 2. macOS 系统音频虚拟回环设备检测与断流恢复（BlackHole / Loopback / Soundflower / Aggregate）
+    // 2. macOS 14.2+ 原生 Core Audio Process Tap 系统内录（零虚拟声卡、免录屏权限、保留系统音量键）
     if capture_system {
         let mgr_sys = mgr.clone();
         let app_sys = app.clone();
         std::thread::spawn(move || {
-            let mut missing_warned = false;
+            let mut err_warned = false;
             let mut reconnect_count = 0_u32;
             while is_active(&mgr_sys, generation) {
-                let Some((device, supported, current_sig)) = query_loopback_sig() else {
-                    if !missing_warned {
-                        missing_warned = true;
+                let ctx_box = Box::new(TapCallbackCtx {
+                    mgr: mgr_sys.clone(),
+                    generation,
+                });
+                let ctx_ptr = Box::into_raw(ctx_box);
+                let mut err_buf = [0 as std::os::raw::c_char; 512];
+
+                let tap_ptr = unsafe {
+                    vk_macos_tap_start(
+                        on_tap_audio,
+                        ctx_ptr as *mut std::ffi::c_void,
+                        err_buf.as_mut_ptr(),
+                        err_buf.len(),
+                    )
+                };
+
+                if tap_ptr.is_null() {
+                    unsafe {
+                        let _ = Box::from_raw(ctx_ptr);
+                    }
+                    let err_msg = unsafe {
+                        std::ffi::CStr::from_ptr(err_buf.as_ptr())
+                            .to_string_lossy()
+                            .into_owned()
+                    };
+                    if !err_warned {
+                        err_warned = true;
                         super::emit_audio_error(
                             &app_sys,
-                            "未检测到 macOS 系统音频回环输入设备（如 BlackHole 2ch）。当前已继续录制麦克风；如需同时录电脑播放声，请安装 BlackHole 并在系统音频设置中启用多输出设备。",
+                            if err_msg.trim().is_empty() {
+                                "启动 macOS 14.2+ 系统音频采集失败，请在「系统设置 → 隐私与安全性」授权 Voice Kitchen 录制系统音频。".to_string()
+                            } else {
+                                err_msg
+                            },
                         );
                     }
-                    std::thread::sleep(Duration::from_millis(1000));
+                    std::thread::sleep(Duration::from_millis(1200));
                     continue;
-                };
-                missing_warned = false;
+                }
 
-                let stream_errored = Arc::new(AtomicBool::new(false));
-                match super::build_input_stream_for_format(
-                    &device,
-                    supported,
-                    mgr_sys.clone(),
-                    app_sys.clone(),
-                    generation,
-                    false,
-                    "macOS 系统回环",
-                    stream_errored.clone(),
-                ) {
-                    Ok(stream) => {
-                        if let Err(e) = stream.play() {
-                            super::emit_audio_status(&app_sys, format!("macOS 回环启动失败，重试中: {e}"));
-                            std::thread::sleep(Duration::from_millis(500));
-                            reconnect_count += 1;
-                            continue;
-                        }
-                        if reconnect_count > 0 {
-                            super::emit_audio_status(
-                                &app_sys,
-                                format!("macOS 系统回环已恢复：{}", current_sig.name),
-                            );
-                        }
-                        let mut last_output_name = query_default_output_name();
-                        if let Some(ref name) = last_output_name {
-                            mgr_sys.update_echo_gate_for_output_device(
-                                &app_sys,
-                                name,
-                                capture_mic,
-                                capture_system,
-                            );
-                        }
-                        let mut ticks = 0_u32;
-                        while is_active(&mgr_sys, generation) {
-                            std::thread::sleep(Duration::from_millis(100));
-                            if stream_errored.load(Ordering::SeqCst) {
-                                break;
-                            }
-                            ticks = ticks.wrapping_add(1);
-                            if ticks % 10 == 0 {
-                                let latest_out = query_default_output_name();
-                                if latest_out != last_output_name {
-                                    last_output_name = latest_out;
-                                    if let Some(ref name) = last_output_name {
-                                        mgr_sys.update_echo_gate_for_output_device(
-                                            &app_sys,
-                                            name,
-                                            capture_mic,
-                                            capture_system,
-                                        );
-                                    }
-                                }
+                err_warned = false;
+                if reconnect_count > 0 {
+                    super::emit_audio_status(&app_sys, "macOS 原生系统音频内录已恢复");
+                }
+
+                let mut last_output_name = query_default_output_name();
+                if let Some(ref name) = last_output_name {
+                    mgr_sys.update_echo_gate_for_output_device(
+                        &app_sys,
+                        name,
+                        capture_mic,
+                        capture_system,
+                    );
+                }
+
+                let mut ticks = 0_u32;
+                while is_active(&mgr_sys, generation) {
+                    std::thread::sleep(Duration::from_millis(100));
+                    ticks = ticks.wrapping_add(1);
+                    if ticks % 10 == 0 {
+                        let latest_out = query_default_output_name();
+                        if latest_out != last_output_name {
+                            last_output_name = latest_out;
+                            if let Some(ref name) = last_output_name {
+                                mgr_sys.update_echo_gate_for_output_device(
+                                    &app_sys,
+                                    name,
+                                    capture_mic,
+                                    capture_system,
+                                );
                             }
                         }
-                        drop(stream);
-                    }
-                    Err(e) => {
-                        super::emit_audio_status(&app_sys, format!("macOS 系统回环重连等待中: {e}"));
                     }
                 }
+
+                unsafe {
+                    vk_macos_tap_stop(tap_ptr);
+                    let _ = Box::from_raw(ctx_ptr);
+                }
+
                 if is_active(&mgr_sys, generation) {
                     reconnect_count += 1;
                     std::thread::sleep(Duration::from_millis(300));

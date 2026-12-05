@@ -19,13 +19,21 @@ import type {
   WebSearchSettings,
 } from '../types/domain';
 import { DEFAULT_STT_PROVIDER, STT_PROVIDERS, getSttProviderMeta } from '../config/stt-providers';
-import { AI_PROVIDERS, DEFAULT_AI_PROVIDER, getAiProviderMeta, resolveAiAudioMultimodal } from '../config/ai-providers';
+import {
+  AI_PROVIDERS,
+  DEFAULT_AI_PROVIDER,
+  getAiProviderMeta,
+  resolveAiAudioMultimodal,
+  supportsNativeWebSearch,
+} from '../config/ai-providers';
 import { BUILTIN_TEMPLATES } from '../config/templates';
 import { normalizeLanguageCode } from '../config/languages';
-import { EXTERNAL_SEARCH_PROVIDERS } from '../services/ai/web-search';
+import { EXTERNAL_SEARCH_PROVIDERS, LLM_NATIVE_SEARCH_ID } from '../services/ai/web-search';
 import {
   getEffectiveAiChain,
   getEffectiveSttChain,
+  inferCustomAiFormat,
+  inferCustomSearchBaseType,
   isAiConfigComplete,
   isSearchConfigComplete,
   isSttConfigComplete,
@@ -265,11 +273,16 @@ function redactSearchConfigs(
   return out;
 }
 
-function createInitialSttConfigs(): Record<SttProviderId, SttProviderConfig> {
+export function getDefaultSttProvider(isDesktop = isTauriEnvironment()): SttProviderId {
+  return isDesktop ? 'local-whisper' : DEFAULT_STT_PROVIDER;
+}
+
+function createInitialSttConfigs(isDesktop = isTauriEnvironment()): Record<SttProviderId, SttProviderConfig> {
+  const defaultId = getDefaultSttProvider(isDesktop);
   const result = {} as Record<SttProviderId, SttProviderConfig>;
   for (const provider of STT_PROVIDERS) {
     result[provider.id] = {
-      enabled: provider.id === DEFAULT_STT_PROVIDER,
+      enabled: provider.id === defaultId,
       apiKey: '',
       appId: '',
       apiSecret: '',
@@ -289,7 +302,7 @@ function createInitialAiConfigs(): Record<AiProviderId, AiProviderConfig> {
     result[provider.id] = {
       enabled: provider.id === DEFAULT_AI_PROVIDER,
       apiKey: '',
-      endpoint: provider.defaultEndpoint ?? '',
+      endpoint: provider.id === 'ollama' ? '' : (provider.defaultEndpoint ?? ''),
       model: '',
       customFormat: provider.format === 'claude' ? 'claude' : 'openai',
       supportsAudioMultimodalOverride: provider.supportsAudioMultimodal,
@@ -455,7 +468,7 @@ interface AppState {
   aiConfigs: Record<AiProviderId, AiProviderConfig>;
   updateAiConfig: (id: AiProviderId, patch: Partial<AiProviderConfig>) => void;
   customAiProviders: CustomAiProviderEntry[];
-  addCustomAiProvider: (format: CustomApiFormat, name?: string) => string;
+  addCustomAiProvider: (formatOrName?: CustomApiFormat | string, maybeName?: string) => string;
   updateCustomAiProvider: (
     id: string,
     patch: { name?: string; format?: CustomApiFormat; config?: Partial<AiProviderConfig> },
@@ -467,7 +480,7 @@ interface AppState {
   searchConfigs: Record<ExternalSearchProviderId, SearchProviderConfig>;
   updateSearchConfig: (id: ExternalSearchProviderId, patch: Partial<SearchProviderConfig>) => void;
   customSearchProviders: CustomSearchProviderEntry[];
-  addCustomSearchProvider: (baseType: ExternalSearchProviderId, name?: string) => string;
+  addCustomSearchProvider: (baseType?: ExternalSearchProviderId, name?: string) => string;
   updateCustomSearchProvider: (
     id: string,
     patch: { name?: string; baseType?: ExternalSearchProviderId; config?: Partial<SearchProviderConfig> },
@@ -537,12 +550,12 @@ export const useAppStore = create<AppState>()(
     (set) => ({
       activeTab: 'studio',
       setActiveTab: (activeTab) => set({ activeTab }),
-      settingsSubTab: 'routing',
+      settingsSubTab: 'stt',
       setSettingsSubTab: (settingsSubTab) => set({ settingsSubTab }),
 
       sttEnabled: true,
       setSttEnabled: (sttEnabled) => set({ sttEnabled }),
-      activeSttId: DEFAULT_STT_PROVIDER,
+      activeSttId: getDefaultSttProvider(),
       setActiveSttId: (activeSttId) => set({ activeSttId }),
       sttConfigs: createInitialSttConfigs(),
       updateSttConfig: (id, patch) =>
@@ -593,7 +606,7 @@ export const useAppStore = create<AppState>()(
           customSttProviders: state.customSttProviders.filter((item) => item.id !== id),
           sttFailoverChain: state.sttFailoverChain.filter((k) => k !== id),
         })),
-      sttFailoverChain: [],
+      sttFailoverChain: isTauriEnvironment() ? ['local-whisper'] : [],
       setSttFailoverChain: (chain) =>
         set((state) => {
           const deduped = Array.from(new Set(chain));
@@ -619,18 +632,17 @@ export const useAppStore = create<AppState>()(
           },
         })),
       customAiProviders: [],
-      addCustomAiProvider: (format, name) => {
+      addCustomAiProvider: (formatOrName, maybeName) => {
+        const isExplicitFormat = formatOrName === 'openai' || formatOrName === 'claude';
+        const format: CustomApiFormat = isExplicitFormat ? formatOrName : 'openai';
+        const customName = isExplicitFormat ? maybeName : formatOrName;
         const id = `custom-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         set((state) => ({
           customAiProviders: [
             ...state.customAiProviders,
             {
               id,
-              name:
-                name?.trim() ||
-                (format === 'claude'
-                  ? `自定义 Claude ${state.customAiProviders.length + 1}`
-                  : `自定义 OpenAI ${state.customAiProviders.length + 1}`),
+              name: customName?.trim() || `自定义大模型 ${state.customAiProviders.length + 1}`,
               format,
               config: {
                 enabled: true,
@@ -647,24 +659,25 @@ export const useAppStore = create<AppState>()(
       },
       updateCustomAiProvider: (id, patch) =>
         set((state) => ({
-          customAiProviders: state.customAiProviders.map((item) =>
-            item.id === id
-              ? {
-                  ...item,
-                  ...(patch.name !== undefined ? { name: patch.name } : {}),
-                  ...(patch.format !== undefined ? { format: patch.format } : {}),
-                  ...(patch.config
-                    ? {
-                        config: {
-                          ...item.config,
-                          ...patch.config,
-                          customFormat: patch.format ?? item.format,
-                        },
-                      }
-                    : {}),
-                }
-              : item,
-          ),
+          customAiProviders: state.customAiProviders.map((item) => {
+            if (item.id !== id) return item;
+            const nextEndpoint = patch.config?.endpoint ?? item.config.endpoint;
+            const nextFormat: CustomApiFormat =
+              patch.format ??
+              (patch.config?.endpoint !== undefined && nextEndpoint.trim()
+                ? inferCustomAiFormat(nextEndpoint)
+                : item.format);
+            return {
+              ...item,
+              ...(patch.name !== undefined ? { name: patch.name } : {}),
+              format: nextFormat,
+              config: {
+                ...item.config,
+                ...(patch.config ?? {}),
+                customFormat: nextFormat,
+              },
+            };
+          }),
         })),
       deleteCustomAiProvider: (id) =>
         set((state) => ({
@@ -714,6 +727,7 @@ export const useAppStore = create<AppState>()(
         }),
       customSearchProviders: [],
       addCustomSearchProvider: (baseType, name) => {
+        const resolvedBase = baseType ?? 'searxng';
         const id = `custom-search-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         set((state) => ({
           customSearchProviders: [
@@ -721,7 +735,7 @@ export const useAppStore = create<AppState>()(
             {
               id,
               name: name?.trim() || `自定义搜索 ${state.customSearchProviders.length + 1}`,
-              baseType,
+              baseType: resolvedBase,
               config: {
                 apiKey: '',
                 endpoint: '',
@@ -734,27 +748,32 @@ export const useAppStore = create<AppState>()(
       },
       updateCustomSearchProvider: (id, patch) =>
         set((state) => ({
-          customSearchProviders: state.customSearchProviders.map((item) =>
-            item.id === id
-              ? {
-                  ...item,
-                  ...(patch.name !== undefined ? { name: patch.name } : {}),
-                  ...(patch.baseType !== undefined ? { baseType: patch.baseType } : {}),
-                  ...(patch.config ? { config: { ...item.config, ...patch.config } } : {}),
-                }
-              : item,
-          ),
+          customSearchProviders: state.customSearchProviders.map((item) => {
+            if (item.id !== id) return item;
+            const nextEndpoint = patch.config?.endpoint ?? item.config.endpoint;
+            const nextBaseType: ExternalSearchProviderId =
+              patch.baseType ??
+              (patch.config?.endpoint !== undefined && nextEndpoint.trim()
+                ? inferCustomSearchBaseType(nextEndpoint)
+                : item.baseType);
+            return {
+              ...item,
+              ...(patch.name !== undefined ? { name: patch.name } : {}),
+              baseType: nextBaseType,
+              ...(patch.config ? { config: { ...item.config, ...patch.config } } : {}),
+            };
+          }),
         })),
       deleteCustomSearchProvider: (id) =>
         set((state) => ({
           customSearchProviders: state.customSearchProviders.filter((item) => item.id !== id),
           searchFailoverChain: state.searchFailoverChain.filter((k) => k !== id),
         })),
-      searchFailoverChain: [],
+      searchFailoverChain: [LLM_NATIVE_SEARCH_ID],
       setSearchFailoverChain: (chain) =>
         set((state) => {
           const deduped = Array.from(new Set(chain));
-          const headKey = deduped[0];
+          const headKey = deduped.find((k) => k !== LLM_NATIVE_SEARCH_ID) ?? deduped[0];
           const customHead = state.customSearchProviders.find((c) => c.id === headKey);
           const builtinHead = EXTERNAL_SEARCH_PROVIDERS.find((p) => p.id === headKey);
           const nextWebSearch = customHead
@@ -1253,6 +1272,13 @@ export const useAppStore = create<AppState>()(
             mergedAiConfigs[p.id] = { ...mergedAiConfigs[p.id], ...persisted.aiConfigs[p.id] };
           }
         }
+        // Ollama 本地配置未选择模型时保留端点置空，避免预填默认地址造成误判
+        if (
+          mergedAiConfigs.ollama?.endpoint === 'http://127.0.0.1:11434/v1/chat/completions' &&
+          !mergedAiConfigs.ollama?.model?.trim()
+        ) {
+          mergedAiConfigs.ollama = { ...mergedAiConfigs.ollama, endpoint: '' };
+        }
 
         const mergedSearchConfigs = { ...currentState.searchConfigs };
         for (const p of EXTERNAL_SEARCH_PROVIDERS) {
@@ -1274,13 +1300,13 @@ export const useAppStore = create<AppState>()(
         }
 
         const mergedCustomStt = Array.isArray(persisted.customSttProviders)
-          ? persisted.customSttProviders
+          ? persisted.customSttProviders.map((c) => ({ ...c, config: { ...c.config } }))
           : [];
         const mergedCustomAi = Array.isArray(persisted.customAiProviders)
-          ? persisted.customAiProviders
+          ? persisted.customAiProviders.map((c) => ({ ...c, config: { ...c.config } }))
           : [];
         const mergedCustomSearch = Array.isArray(persisted.customSearchProviders)
-          ? persisted.customSearchProviders
+          ? persisted.customSearchProviders.map((c) => ({ ...c, config: { ...c.config } }))
           : [];
 
         if (!isTauriEnvironment() && mergedSettings.sessionOnlyKeys) {
@@ -1349,28 +1375,98 @@ export const useAppStore = create<AppState>()(
           }
         }
 
-        const isDesktopEnv = isTauriEnvironment();
-        const activeSttId = STT_PROVIDERS.some((p) => p.id === persisted.activeSttId)
-          ? (persisted.activeSttId as SttProviderId)
-          : currentState.activeSttId;
-        const activeAiId = AI_PROVIDERS.some((p) => p.id === persisted.activeAiId)
-          ? (persisted.activeAiId as AiProviderId)
-          : currentState.activeAiId;
-
         let mergedSttChain = Array.isArray(persisted.sttFailoverChain)
-          ? persisted.sttFailoverChain
+          ? [...persisted.sttFailoverChain]
           : [];
-        if (!Array.isArray(persisted.sttFailoverChain)) {
-          if (isSttConfigComplete(activeSttId, mergedSttConfigs[activeSttId], isDesktopEnv)) {
-            mergedSttChain = [activeSttId];
+        let mergedAiChain = Array.isArray(persisted.aiFailoverChain)
+          ? [...persisted.aiFailoverChain]
+          : [];
+
+        // 自动把旧版内置 custom-api / custom-openai / custom-claude 配置迁移到动态自定义列表中
+        const legacyCustomSttCfg = mergedSttConfigs['custom-api'];
+        const hasLegacyCustomStt = Boolean(
+          legacyCustomSttCfg &&
+            (legacyCustomSttCfg.endpoint.trim() ||
+              legacyCustomSttCfg.apiKey.trim() ||
+              legacyCustomSttCfg.model.trim()),
+        );
+        const migratedCustomSttId = 'migrated-custom-stt-legacy';
+        if (
+          hasLegacyCustomStt &&
+          !mergedCustomStt.some((c) => c.id === migratedCustomSttId)
+        ) {
+          mergedCustomStt.push({
+            id: migratedCustomSttId,
+            name: '自定义 STT',
+            config: { ...legacyCustomSttCfg },
+          });
+          mergedSttChain = mergedSttChain.map((k) =>
+            k === 'custom-api' ? migratedCustomSttId : k,
+          );
+          mergedSttConfigs['custom-api'] = {
+            ...currentState.sttConfigs['custom-api'],
+            endpoint: '',
+          };
+        }
+
+        for (const legacyAiId of ['custom-openai', 'custom-claude'] as const) {
+          const legacyCfg = mergedAiConfigs[legacyAiId];
+          const hasLegacyAi = Boolean(
+            legacyCfg &&
+              (legacyCfg.endpoint.trim() || legacyCfg.apiKey.trim() || legacyCfg.model.trim()),
+          );
+          const migratedId = `migrated-${legacyAiId}`;
+          if (hasLegacyAi && !mergedCustomAi.some((c) => c.id === migratedId)) {
+            const inferredFormat = legacyCfg.endpoint.trim()
+              ? inferCustomAiFormat(legacyCfg.endpoint)
+              : legacyAiId === 'custom-claude'
+                ? 'claude'
+                : 'openai';
+            mergedCustomAi.push({
+              id: migratedId,
+              name: legacyAiId === 'custom-claude' ? '自定义大模型 (Claude)' : '自定义大模型',
+              format: inferredFormat,
+              config: { ...legacyCfg, customFormat: inferredFormat },
+            });
+            mergedAiChain = mergedAiChain.map((k) => (k === legacyAiId ? migratedId : k));
+            mergedAiConfigs[legacyAiId] = {
+              ...currentState.aiConfigs[legacyAiId],
+              endpoint: '',
+              apiKey: '',
+              model: '',
+            };
           }
         }
 
-        let mergedAiChain = Array.isArray(persisted.aiFailoverChain)
-          ? persisted.aiFailoverChain
-          : [];
+        const isDesktopEnv = isTauriEnvironment();
+        const activeSttId =
+          STT_PROVIDERS.some((p) => p.id === persisted.activeSttId && p.id !== 'custom-api')
+            ? (persisted.activeSttId as SttProviderId)
+            : currentState.activeSttId;
+        const activeAiId =
+          AI_PROVIDERS.some(
+            (p) => p.id === persisted.activeAiId && p.id !== 'custom-openai' && p.id !== 'custom-claude',
+          )
+            ? (persisted.activeAiId as AiProviderId)
+            : currentState.activeAiId;
+
+        if (!Array.isArray(persisted.sttFailoverChain)) {
+          if (persisted.activeSttId === 'custom-api' && hasLegacyCustomStt) {
+            mergedSttChain = [migratedCustomSttId];
+          } else if (isSttConfigComplete(activeSttId, mergedSttConfigs[activeSttId], isDesktopEnv)) {
+            mergedSttChain = [activeSttId];
+          } else if (isDesktopEnv) {
+            mergedSttChain = ['local-whisper'];
+          }
+        }
+
         if (!Array.isArray(persisted.aiFailoverChain)) {
-          if (isAiConfigComplete(activeAiId, mergedAiConfigs[activeAiId], isDesktopEnv)) {
+          if (persisted.activeAiId === 'custom-openai' || persisted.activeAiId === 'custom-claude') {
+            const migratedId = `migrated-${persisted.activeAiId}`;
+            if (mergedCustomAi.some((c) => c.id === migratedId)) {
+              mergedAiChain = [migratedId];
+            }
+          } else if (isAiConfigComplete(activeAiId, mergedAiConfigs[activeAiId], isDesktopEnv)) {
             mergedAiChain = [activeAiId];
           }
         }
@@ -1380,8 +1476,22 @@ export const useAppStore = create<AppState>()(
           : [];
         if (!Array.isArray(persisted.searchFailoverChain)) {
           const legacyId = mergedSettings.webSearch.externalProvider ?? 'tavily';
-          if (isSearchConfigComplete(legacyId, mergedSearchConfigs[legacyId])) {
-            mergedSearchChain = [legacyId];
+          const legacyMode = mergedSettings.webSearch.mode ?? 'auto';
+          const externalReady = isSearchConfigComplete(legacyId, mergedSearchConfigs[legacyId]);
+          const nativeSupported = supportsNativeWebSearch(
+            activeAiId,
+            mergedAiConfigs[activeAiId]?.model,
+          ).supported;
+
+          if (legacyMode === 'native-only') {
+            mergedSearchChain = [LLM_NATIVE_SEARCH_ID];
+          } else if (legacyMode === 'external-only') {
+            mergedSearchChain = externalReady ? [legacyId] : [];
+          } else {
+            mergedSearchChain = [
+              ...(nativeSupported ? [LLM_NATIVE_SEARCH_ID] : []),
+              ...(externalReady ? [legacyId] : []),
+            ];
           }
         }
 

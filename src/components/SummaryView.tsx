@@ -15,7 +15,7 @@ import {
   Search,
   Sparkles,
 } from 'lucide-react';
-import { supportsNativeWebSearch } from '../config/ai-providers';
+import { LLM_NATIVE_SEARCH_ID } from '../services/ai/web-search';
 import { getLanguageOption, SUPPORTED_LANGUAGES } from '../config/languages';
 import {
   getEffectiveAiChain,
@@ -53,7 +53,6 @@ export function SummaryView() {
   const selectedTemplateId = useAppStore((s) => s.selectedTemplateId);
   const setSelectedTemplateId = useAppStore((s) => s.setSelectedTemplateId);
   const settings = useAppStore((s) => s.settings);
-  const settingsWebSearch = settings.webSearch;
   const summaryTargetLanguage = settings.summaryTargetLanguage;
   const updateSettings = useAppStore((s) => s.updateSettings);
   const updateSessionSummary = useAppStore((s) => s.updateSessionSummary);
@@ -187,26 +186,13 @@ export function SummaryView() {
     }
   };
 
-  const webSearchSettings = settingsWebSearch;
-  const nativeSearchCap = supportsNativeWebSearch(
-    primaryAiEntry?.baseId ?? activeAiId,
-    primaryAiEntry?.config.model ?? aiConfigs[activeAiId]?.model,
-  );
-  const searchChain = getEffectiveSearchChain(providerSlice);
-  const externalSearchReady = searchChain.length > 0;
+  const searchChain = getEffectiveSearchChain(providerSlice, bridge.isDesktop);
+  const webSearchAvailable = searchChain.length > 0;
+  const headSearch = searchChain[0];
   const primarySearchName =
     searchChain.length > 0
       ? `${searchChain[0].name}${searchChain.length > 1 ? ` +${searchChain.length - 1}` : ''}`
-      : '外置搜索引擎';
-  const willUseExternal =
-    webSearchSettings?.mode === 'external-only' ||
-    (webSearchSettings?.mode !== 'native-only' && !nativeSearchCap.supported);
-  const webSearchAvailable =
-    webSearchSettings?.mode === 'external-only'
-      ? externalSearchReady
-      : webSearchSettings?.mode === 'native-only'
-        ? nativeSearchCap.supported
-        : nativeSearchCap.supported || externalSearchReady;
+      : '联网搜索';
 
   const activeUsedTemplateName = activeSession?.summaryTemplateId
     ? templates.find((t) => t.id === activeSession.summaryTemplateId)?.name ??
@@ -602,10 +588,10 @@ export function SummaryView() {
             >
               <span>
                 {!webSearchAvailable
-                  ? `当前（${aiDisplay.name}）未就绪可用的联网途径：${nativeSearchCap.label}。`
-                  : willUseExternal
-                    ? `联网模式：将由 AI 提取关键词后发送至外置搜索引擎（${primarySearchName}）检索核查；涉及机密/敏感会议请关闭。`
-                    : `联网模式：将通过 ${nativeSearchCap.label} 联网校对并附带参考来源（会向外联网检索核对术语，机密会议请谨慎开启）。`}
+                  ? `当前尚未就绪可用的联网搜索方式（主用模型 ${aiDisplay.name} 未支持原生联网且未配置外置搜索）。`
+                  : headSearch?.baseType === LLM_NATIVE_SEARCH_ID
+                    ? `联网模式：将优先通过大模型原生联网校对${searchChain.length > 1 ? `（容灾备选 ${searchChain.length - 1} 个）` : ''}（会向外联网检索核对术语，机密会议请谨慎开启）。`
+                    : `联网模式：将由 AI 提取关键词后发送至外置搜索引擎（${primarySearchName}）检索核查；涉及机密/敏感会议请关闭。`}
               </span>
               {!webSearchAvailable && (
                 <button
@@ -616,7 +602,7 @@ export function SummaryView() {
                   }}
                   className="underline font-semibold"
                 >
-                  前往配置外置搜索
+                  前往配置联网搜索
                 </button>
               )}
             </div>

@@ -23,8 +23,8 @@ import {
   type ProviderStoreSlice,
 } from '../../services/provider-registry';
 import { getPlatformBridge } from '../../services/platform';
+import { LLM_NATIVE_SEARCH_ID } from '../../services/ai/web-search';
 import { useAppStore, type SettingsSubTab } from '../../store/app-store';
-import type { WebSearchMode } from '../../types/domain';
 import { APPLE_SPRING_CRISP } from '../SpringPrimitives';
 
 interface ChainItemView {
@@ -322,23 +322,33 @@ export function RoutingFailoverPanel(props: {
 
   // Search chain & pool
   const searchChainItems: ChainItemView[] = searchFailoverChain
-    .map((key) => resolveSearchProvider(slice, key))
+    .map((key) => resolveSearchProvider(slice, key, bridge.isDesktop))
     .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
     .map((entry) => ({
       key: entry.key,
       name: entry.name,
-      subtitle: entry.config.endpoint || '',
+      subtitle:
+        entry.baseType === LLM_NATIVE_SEARCH_ID
+          ? '随当前大模型内置联网检索'
+          : entry.config.endpoint || '',
       verified: entry.config.verified,
       hasError: entry.config.verified === false,
     }));
 
   const searchInChain = new Set(searchChainItems.map((c) => c.key));
-  const searchPoolItems: ChainItemView[] = listAllSearchProviders(slice)
-    .filter((entry) => !searchInChain.has(entry.key) && isSearchEntryFailoverEligible(entry))
+  const searchPoolItems: ChainItemView[] = listAllSearchProviders(slice, bridge.isDesktop)
+    .filter(
+      (entry) =>
+        !searchInChain.has(entry.key) &&
+        isSearchEntryFailoverEligible(entry, slice, bridge.isDesktop),
+    )
     .map((entry) => ({
       key: entry.key,
       name: entry.name,
-      subtitle: entry.config.endpoint || '',
+      subtitle:
+        entry.baseType === LLM_NATIVE_SEARCH_ID
+          ? '随当前大模型内置联网检索'
+          : entry.config.endpoint || '',
       verified: entry.config.verified,
     }));
 
@@ -380,7 +390,7 @@ export function RoutingFailoverPanel(props: {
                 checked={settings.liveStreamingSttEnabled ?? true}
                 onChange={(e) => updateSettings({ liveStreamingSttEnabled: e.target.checked })}
               />
-              <span>流式逐字上屏（主用 Azure 时自动启用）</span>
+              <span>流式逐字上屏（目前仅支持 Azure）</span>
             </label>
             <label className="flex items-center gap-2 cursor-pointer">
               <input
@@ -425,23 +435,6 @@ export function RoutingFailoverPanel(props: {
         pool={searchPoolItems}
         onReorder={setSearchFailoverChain}
         onGoConfigure={() => onNavigateTab('search')}
-        headerRight={
-          <select
-            aria-label="联网调度策略"
-            value={settings.webSearch.mode}
-            onChange={(e) =>
-              updateSettings({
-                webSearch: { ...settings.webSearch, mode: e.target.value as WebSearchMode },
-              })
-            }
-            className="px-2.5 py-1 rounded-lg border bg-transparent text-xs font-medium"
-            style={{ borderColor: 'var(--vk-border)' }}
-          >
-            <option value="auto">智能双模式</option>
-            <option value="native-only">仅原生联网</option>
-            <option value="external-only">仅外置搜索</option>
-          </select>
-        }
       />
     </motion.div>
   );

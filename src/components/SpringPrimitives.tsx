@@ -36,7 +36,22 @@ export function FreeBadge() {
         color: 'var(--vk-green)',
       }}
     >
-      免费
+      部分免费
+    </span>
+  );
+}
+
+export function LocalBadge() {
+  return (
+    <span
+      className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-semibold tracking-wide border"
+      style={{
+        background: 'var(--vk-surface-subtle)',
+        color: 'var(--vk-text-secondary)',
+        borderColor: 'var(--vk-border)',
+      }}
+    >
+      本地
     </span>
   );
 }

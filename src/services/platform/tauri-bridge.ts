@@ -253,6 +253,12 @@ export function createTauriBridge(): PlatformBridge {
       await invoke('delete_session_data', { sessionId });
     },
 
+    async purgeAllLocalData(options) {
+      await invoke('purge_all_local_data', {
+        moveAppToTrash: Boolean(options?.moveAppToTrash),
+      });
+    },
+
     async saveTemplatesToDisk(templatesJson) {
       await invoke('save_templates_to_disk', { templatesJson });
     },
@@ -262,14 +268,26 @@ export function createTauriBridge(): PlatformBridge {
     },
 
     async exportBinaryFile(filename, bytes, filters) {
-      const target = await save({ defaultPath: sanitizeFilename(filename), filters });
+      const exportDir = await invoke<string>('get_default_export_directory').catch(() => '');
+      const cleanName = sanitizeFilename(filename);
+      const sep = isMac ? '/' : '\\';
+      const defaultPath = exportDir
+        ? `${exportDir.replace(/[\\/]+$/, '')}${sep}${cleanName}`
+        : cleanName;
+      const target = await save({ defaultPath, filters });
       if (!target) return false;
       await writeFile(target, bytes);
       return true;
     },
 
     async exportTextFile(filename, content, filters) {
-      const target = await save({ defaultPath: sanitizeFilename(filename), filters });
+      const exportDir = await invoke<string>('get_default_export_directory').catch(() => '');
+      const cleanName = sanitizeFilename(filename);
+      const sep = isMac ? '/' : '\\';
+      const defaultPath = exportDir
+        ? `${exportDir.replace(/[\\/]+$/, '')}${sep}${cleanName}`
+        : cleanName;
+      const target = await save({ defaultPath, filters });
       if (!target) return false;
       await writeTextFile(target, content);
       return true;

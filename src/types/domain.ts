@@ -81,6 +81,7 @@ export interface SttProviderMeta {
   supportsModelDiscovery?: boolean;
   supportsDiarization: boolean;
   supportsStreaming: boolean;
+  docsUrl?: string;
   fields: Array<{
     key: 'apiKey' | 'appId' | 'apiSecret' | 'region' | 'endpoint' | 'model' | 'command';
     label: string;
@@ -101,6 +102,7 @@ export interface AiProviderMeta {
   requiresKey: boolean;
   allowMultimodalToggle?: boolean;
   multimodalModelHint?: string;
+  docsUrl?: string;
 }
 
 export interface SttProviderConfig {

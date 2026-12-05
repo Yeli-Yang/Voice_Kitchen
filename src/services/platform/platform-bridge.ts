@@ -55,6 +55,7 @@ export interface PlatformBridge {
     sessionId: string,
   ) => Promise<{ micSamples: Float32Array; sysSamples: Float32Array; hasStereo: boolean } | null>;
   deleteSessionData: (sessionId: string) => Promise<void>;
+  purgeAllLocalData?: (options?: { moveAppToTrash?: boolean }) => Promise<void>;
   saveTemplatesToDisk: (templatesJson: string) => Promise<void>;
   saveLocalSttCommand: (command: string) => Promise<boolean>;
   exportBinaryFile: (filename: string, bytes: Uint8Array, filters: Array<{ name: string; extensions: string[] }>) => Promise<boolean>;
