@@ -1,6 +1,7 @@
 import { getAiProviderMeta, resolveAiAudioMultimodal } from '../../config/ai-providers';
 import type { AiDiscoveredModel, AiProviderConfig, AiProviderId } from '../../types/domain';
 import { encodeMono16kWav } from '../audio/wav-encoder';
+import { deriveTailReplacedUrl, formatHttpProviderError } from '../../utils/http-error';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import { runAiAudioCompletion } from './ai-client';
 
@@ -23,15 +24,7 @@ function resolveFormat(providerId: AiProviderId, config: AiProviderConfig) {
 }
 
 function replaceTailPath(rawUrl: string, fromPattern: RegExp, targetSuffix: string, fallbackSuffix: string): string {
-  const clean = rawUrl.trim().replace(/\/+$/, '');
-  if (!clean) return '';
-  if (fromPattern.test(clean)) {
-    return clean.replace(fromPattern, targetSuffix);
-  }
-  if (/\/v\d+(beta\d*)?$/i.test(clean)) {
-    return `${clean}${fallbackSuffix}`;
-  }
-  return `${clean}/v1${fallbackSuffix}`;
+  return deriveTailReplacedUrl(rawUrl, fromPattern, targetSuffix, fallbackSuffix);
 }
 
 export function deriveModelsEndpoints(
@@ -262,9 +255,7 @@ export async function fetchProviderModels(
       headers: ep.headers,
     });
     if (!resp.ok) {
-      lastErr = new Error(
-        `拉取模型列表失败 (${resp.status}): ${resp.bodyText.slice(0, 180)}`,
-      );
+      lastErr = new Error(formatHttpProviderError(meta.name, resp.status, resp.bodyText));
       continue;
     }
     try {

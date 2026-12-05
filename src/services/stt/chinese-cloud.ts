@@ -1,5 +1,6 @@
 import { getLanguageOption } from '../../config/languages';
 import { getSttProviderMeta } from '../../config/stt-providers';
+import { formatHttpProviderError } from '../../utils/http-error';
 import { uint8ArrayToBase64 } from '../audio/wav-encoder';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import type { SttTranscribeOptions, SttTranscribeResult } from './types';
@@ -22,7 +23,10 @@ export async function transcribeWithChineseCloud(
 
   if (providerId === 'qwen-audio' || providerId === 'qwen3-asr') {
     const url = config.endpoint.trim() || meta.defaultEndpoint!;
-    const model = config.model.trim() || meta.defaultModel!;
+    const model = config.model.trim();
+    if (!model) {
+      throw new Error(`请先输入 ${meta.name} 的模型名称，或点击「从端点拉取模型」选择语音模型`);
+    }
     const resp = await bridge.proxyHttp({
       url,
       method: 'POST',
@@ -54,7 +58,7 @@ export async function transcribeWithChineseCloud(
     });
 
     if (!resp.ok) {
-      throw new Error(`${meta.name} 请求失败 (${resp.status}): ${resp.bodyText.slice(0, 200)}`);
+      throw new Error(formatHttpProviderError(meta.name, resp.status, resp.bodyText));
     }
 
     const json = JSON.parse(resp.bodyText) as {

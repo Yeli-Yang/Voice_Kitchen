@@ -1,6 +1,6 @@
 [package]
 name = "voice-kitchen"
-version = "1.2.0"
+version = "1.2.1"
 description = "Voice Kitchen - Apple Design 跨平台双轨录音、实时转写、翻译与智能总结"
 authors = ["Voice Kitchen Contributors"]
 edition = "2021"

@@ -312,6 +312,10 @@ export function createTauriBridge(): PlatformBridge {
       return await invoke<{ dataDir: string; defaultMcpEntry: string }>('get_mcp_install_paths');
     },
 
+    async listLocalWhisperModels() {
+      return await invoke<string[]>('list_local_whisper_models');
+    },
+
     async openExternalUrl(url) {
       await invoke('open_external_url', { url });
     },

@@ -3,6 +3,14 @@ import { compareSemver } from '../src/services/updater';
 import { buildAzureStreamingHost, buildAzureStsTokenUrl } from '../src/services/stt/azure';
 import { extractSpeakerIdFromJson } from '../src/services/stt/openai-compat';
 import {
+  deriveSttModelsEndpoint,
+  parseSttDiscoveredModels,
+} from '../src/services/stt/model-discovery';
+import { extractTitleFromSummary } from '../src/services/summary-controller';
+import { useAppStore } from '../src/store/app-store';
+import { formatHttpProviderError } from '../src/utils/http-error';
+import type { RecordingSession, SttProviderConfig } from '../src/types/domain';
+import {
   OfflineVoiceprintClusterer,
   clusterVoiceprintsBatch,
   extractVoiceprintEmbedding,
@@ -109,5 +117,169 @@ describe('v1.2 Updater, Azure Streaming & Offline Voiceprint Clustering', () => 
     ).toBe('2');
     expect(extractSpeakerIdFromJson({ text: 'hi', speaker: 'unknown' })).toBeUndefined();
     expect(extractSpeakerIdFromJson({ text: 'hi', speaker: '   ' })).toBeUndefined();
+  });
+
+  it('derives STT /models endpoints, prioritizes speech models, and unifies HTTP error formatting', () => {
+    const baseCfg: SttProviderConfig = {
+      enabled: true,
+      apiKey: 'sk-test',
+      appId: '',
+      apiSecret: '',
+      region: '',
+      endpoint: '',
+      model: '',
+      command: '',
+    };
+
+    expect(deriveSttModelsEndpoint('openai', baseCfg)?.url).toBe('https://api.openai.com/v1/models');
+    expect(deriveSttModelsEndpoint('groq', baseCfg)?.url).toBe('https://api.groq.com/openai/v1/models');
+    expect(deriveSttModelsEndpoint('qwen3-asr', baseCfg)?.url).toBe(
+      'https://dashscope.aliyuncs.com/compatible-mode/v1/models',
+    );
+    expect(deriveSttModelsEndpoint('elevenlabs', baseCfg)).toEqual({
+      url: 'https://api.elevenlabs.io/v1/models',
+      headers: { 'xi-api-key': 'sk-test' },
+      kind: 'elevenlabs',
+    });
+    expect(
+      deriveSttModelsEndpoint('faster-whisper', {
+        ...baseCfg,
+        apiKey: '',
+        endpoint: 'http://127.0.0.1:8000/v1/audio/transcriptions',
+      })?.url,
+    ).toBe('http://127.0.0.1:8000/v1/models');
+
+    const openaiParsed = parseSttDiscoveredModels(
+      'openai',
+      JSON.stringify({
+        data: [
+          { id: 'gpt-4o-mini' },
+          { id: 'whisper-1' },
+          { id: 'gpt-4o-transcribe' },
+          { id: 'custom-proxy-model' },
+        ],
+      }),
+      'openai',
+    );
+    expect(openaiParsed[0].id).toBe('gpt-4o-transcribe');
+    expect(openaiParsed[1].id).toBe('whisper-1');
+    expect(openaiParsed.some((m) => m.id === 'custom-proxy-model')).toBe(true);
+
+    const elevenParsed = parseSttDiscoveredModels(
+      'elevenlabs',
+      JSON.stringify([
+        { model_id: 'eleven_multilingual_v2', can_do_speech_to_text: false },
+        { model_id: 'scribe_v2', can_do_speech_to_text: true },
+      ]),
+      'elevenlabs',
+    );
+    expect(elevenParsed[0]).toMatchObject({ id: 'scribe_v2', isSpeechModel: true });
+
+    expect(formatHttpProviderError('Groq Whisper', 401, 'bad key')).toContain('鉴权失败 (401)');
+    expect(formatHttpProviderError('OpenAI STT', 429, 'rate limit')).toContain('请求受限 (429)');
+    expect(formatHttpProviderError('Azure STT', 500, 'err')).toContain('请求失败 (500)');
+  });
+
+  it('extracts concise recording titles from summaries and manages template tags / clearSessions', () => {
+    expect(
+      extractTitleFromSummary('**主题**：Q4 云架构降本评审\n\n## 1. 核心结论\n同意下周切换。'),
+    ).toBe('Q4 云架构降本评审');
+
+    expect(
+      extractTitleFromSummary(
+        'Hi XXX,\n\n感谢您的时间。请参考如下会议小结：\n\n问题描述：\n===========\nAzure Speech SDK 流式识别返回 1006 断连。',
+      ),
+    ).toBe('Azure Speech SDK 流式识别返回 1006 断连');
+
+    expect(
+      extractTitleFromSummary(
+        '## 1. 核心结论\n本次会议主要讨论了客户端跨平台自动更新上线计划，并确定周五发布。',
+      ),
+    ).toBe('客户端跨平台自动更新上线计划');
+
+    const prevSessions = useAppStore.getState().sessions;
+    const prevActive = useAppStore.getState().activeSessionId;
+
+    const makeSession = (id: string, title: string): RecordingSession => ({
+      id,
+      title,
+      createdAt: Date.now(),
+      durationMs: 10000,
+      sourceLanguage: 'zh-CN',
+      targetLanguage: 'zh-CN',
+      sampleRate: 48000,
+      channels: 2,
+      hasSystemAudio: true,
+      hasMicAudio: true,
+      segments: [],
+      speakerNames: { me: '我方', remote: '对方' },
+    });
+
+    try {
+      useAppStore.getState().setSessions([
+        makeSession('rec-auto-1', '录音 2026-12-05 16.30'),
+        makeSession('rec-manual-2', '我的自定义重要会议'),
+      ]);
+      useAppStore.getState().setActiveSessionId('rec-auto-1');
+
+      useAppStore.getState().updateSessionSummary(
+        'rec-auto-1',
+        '## 1. 核心结论\n确定下周部署新版语音模块。',
+        'general-meeting',
+        'transcript-text',
+        'zh-CN',
+        { templateName: '通用会议模板', autoTitle: '新版语音模块部署规划' },
+      );
+
+      useAppStore.getState().updateSessionSummary(
+        'rec-manual-2',
+        'Hi XXX',
+        'tech-support',
+        'transcript-text',
+        'zh-CN',
+        { templateName: '技术支持模板', autoTitle: '不应覆盖手工标题' },
+      );
+
+      const s1 = useAppStore.getState().sessions.find((s) => s.id === 'rec-auto-1')!;
+      const s2 = useAppStore.getState().sessions.find((s) => s.id === 'rec-manual-2')!;
+      expect(s1.title).toBe('新版语音模块部署规划');
+      expect(s1.summaryTemplateName).toBe('通用会议模板');
+      expect(s2.title).toBe('我的自定义重要会议');
+      expect(s2.summaryTemplateName).toBe('技术支持模板');
+
+      // 再次生成总结时，若曾为自动标题可更新；若用户后续手工重命名则锁定不再覆盖
+      useAppStore.getState().updateSessionSummary(
+        'rec-auto-1',
+        '新总结',
+        'tech-support',
+        'transcript-text',
+        'zh-CN',
+        { templateName: '技术支持模板', autoTitle: '技术排查总结标题' },
+      );
+      expect(useAppStore.getState().sessions.find((s) => s.id === 'rec-auto-1')?.title).toBe(
+        '技术排查总结标题',
+      );
+
+      useAppStore.getState().renameSession('rec-auto-1', '用户锁定标题');
+      useAppStore.getState().updateSessionSummary(
+        'rec-auto-1',
+        '第三次总结',
+        'general-meeting',
+        'transcript-text',
+        'zh-CN',
+        { templateName: '通用会议模板', autoTitle: '再次自动命名' },
+      );
+      expect(useAppStore.getState().sessions.find((s) => s.id === 'rec-auto-1')?.title).toBe(
+        '用户锁定标题',
+      );
+
+      // clearSessions 保留受保护会话并清除其余全部历史
+      useAppStore.getState().clearSessions(['rec-manual-2']);
+      const afterClear = useAppStore.getState().sessions;
+      expect(afterClear.map((s) => s.id)).toEqual(['rec-manual-2']);
+      expect(useAppStore.getState().activeSessionId).toBe('rec-manual-2');
+    } finally {
+      useAppStore.setState({ sessions: prevSessions, activeSessionId: prevActive });
+    }
   });
 });

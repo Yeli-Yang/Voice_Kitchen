@@ -130,18 +130,32 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(aiMultimodalOnly.aiReady).toBe(true);
     expect(aiMultimodalOnly.aiMultimodal).toBe(true);
 
-    // 2b. 默认目标语言均初始化为中文，且初始模型名均置空
+    // 2b. 默认目标语言均初始化为中文，且云端 AI/STT 模型名均置空（内置 local-whisper 保留离线模型名）
     const initialState = useAppStore.getState();
     expect(initialState.settings.targetLanguage).toBe('zh-CN');
     expect(initialState.settings.summaryTargetLanguage).toBe('zh-CN');
     expect(initialState.aiConfigs.openai.model).toBe('');
     expect(initialState.aiConfigs.gemini.model).toBe('');
+    expect(initialState.sttConfigs.groq.model).toBe('');
+    expect(initialState.sttConfigs.openai.model).toBe('');
+    expect(initialState.sttConfigs['local-whisper'].model).toBe('ggml-base-q5_1');
 
-    // 3. 仅 STT 无 AI
+    // 3. 仅 STT 无 AI（要求云端模型名非空才就绪）
+    const sttMissingModel = evaluateCapabilities({
+      sttEnabled: true,
+      activeSttId: 'groq',
+      sttConfig: { ...emptyCfg, apiKey: 'gsk_123', model: '' },
+      aiEnabled: false,
+      activeAiId: 'openai',
+      aiConfig: emptyAiCfg,
+      isDesktop: false,
+    });
+    expect(sttMissingModel.sttReady).toBe(false);
+
     const sttOnly = evaluateCapabilities({
       sttEnabled: true,
       activeSttId: 'groq',
-      sttConfig: { ...emptyCfg, apiKey: 'gsk_123' },
+      sttConfig: { ...emptyCfg, apiKey: 'gsk_123', model: 'whisper-large-v3-turbo' },
       aiEnabled: false,
       activeAiId: 'openai',
       aiConfig: emptyAiCfg,

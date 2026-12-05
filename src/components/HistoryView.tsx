@@ -10,6 +10,7 @@ import {
   Search,
   Edit3,
   RefreshCw,
+  LayoutTemplate,
 } from 'lucide-react';
 import { getLanguageOption } from '../config/languages';
 import { exportSummaryToPdf } from '../services/export/pdf-export';
@@ -26,6 +27,7 @@ import type { RecordingSession } from '../types/domain';
 
 export function HistoryView() {
   const sessions = useAppStore((s) => s.sessions);
+  const templates = useAppStore((s) => s.templates);
   const sttEnabled = useAppStore((s) => s.sttEnabled);
   const activeSttId = useAppStore((s) => s.activeSttId);
   const sttConfigs = useAppStore((s) => s.sttConfigs);
@@ -36,10 +38,12 @@ export function HistoryView() {
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const renameSession = useAppStore((s) => s.renameSession);
   const deleteSession = useAppStore((s) => s.deleteSession);
+  const clearSessions = useAppStore((s) => s.clearSessions);
 
   const recordingSessionId = useRuntimeStore((s) => s.recordingSessionId);
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
   const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
+  const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
 
   const bridge = getPlatformBridge();
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
@@ -51,6 +55,8 @@ export function HistoryView() {
   const [titleDraft, setTitleDraft] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const [retranscribingId, setRetranscribingId] = useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<{
     session: RecordingSession;
     timer: ReturnType<typeof setTimeout>;
@@ -82,11 +88,34 @@ export function HistoryView() {
     isDesktop: bridge.isDesktop,
   });
 
+  const resolveSessionTemplateName = (session: RecordingSession): string | null => {
+    if (!session.summaryMarkdown) return null;
+    if (session.summaryTemplateName) return session.summaryTemplateName;
+    if (session.summaryTemplateId) {
+      return templates.find((t) => t.id === session.summaryTemplateId)?.name ?? '自定义模板';
+    }
+    return '已总结';
+  };
+
+  const protectedIds = new Set<string>();
+  if (recordingSessionId && recordingStatus !== 'idle') {
+    protectedIds.add(recordingSessionId);
+  }
+  if (retranscribingSessionId) {
+    protectedIds.add(retranscribingSessionId);
+  }
+  if (summarizingSessionId) {
+    protectedIds.add(summarizingSessionId);
+  }
+  const clearableSessions = sessions.filter((s) => !protectedIds.has(s.id));
+
   const filteredSessions = sessions.filter((s) => {
     if (pendingDelete?.session.id === s.id) return false;
     const q = searchQuery.trim().toLowerCase();
     if (!q) return true;
     if (s.title.toLowerCase().includes(q)) return true;
+    const tplName = resolveSessionTemplateName(s);
+    if (tplName && tplName.toLowerCase().includes(q)) return true;
     return s.segments.some(
       (seg) =>
         seg.text.toLowerCase().includes(q) ||
@@ -207,6 +236,37 @@ export function HistoryView() {
     setNotice(`已恢复录音「${title}」`);
   };
 
+  const handleConfirmClearAll = async () => {
+    if (clearingAll) return;
+    setClearingAll(true);
+    try {
+      if (pendingDelete) {
+        clearTimeout(pendingDelete.timer);
+        setPendingDelete(null);
+      }
+      const targets = clearableSessions;
+      await Promise.allSettled(targets.map((s) => bridge.deleteSessionData(s.id)));
+      if (playingId && targets.some((s) => s.id === playingId)) {
+        if (audioUrl && audioUrl.startsWith('blob:')) {
+          URL.revokeObjectURL(audioUrl);
+        }
+        setAudioUrl(null);
+        setPlayingId(null);
+      }
+      clearSessions(Array.from(protectedIds));
+      setConfirmClearAll(false);
+      setNotice(
+        protectedIds.size > 0
+          ? `已清空 ${targets.length} 条历史录音（保留正在处理中的会话）`
+          : `已清空全部 ${targets.length} 条历史录音`,
+      );
+    } catch (err) {
+      setNotice(`清空失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setClearingAll(false);
+    }
+  };
+
   return (
     <div className="flex flex-col h-full gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -217,20 +277,73 @@ export function HistoryView() {
           </p>
         </div>
 
-        <label
-          className="flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs w-full sm:w-64"
-          style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)' }}
-        >
-          <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-text-tertiary)' }} />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索标题或字幕关键词…"
-            className="w-full bg-transparent outline-none"
-          />
-        </label>
+        <div className="flex items-center gap-2 w-full sm:w-auto">
+          <label
+            className="flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs flex-1 sm:w-64"
+            style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)' }}
+          >
+            <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-text-tertiary)' }} />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜索标题、模板或字幕关键词…"
+              className="w-full bg-transparent outline-none"
+            />
+          </label>
+          <button
+            type="button"
+            disabled={clearableSessions.length === 0 || clearingAll}
+            onClick={() => setConfirmClearAll((prev) => !prev)}
+            className="vk-pressable px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-40"
+            style={{
+              borderColor: 'var(--vk-red)',
+              color: 'var(--vk-red)',
+              background: 'var(--vk-surface-solid)',
+            }}
+            title={clearableSessions.length === 0 ? '暂无可清空的历史录音' : '清空全部可删除的历史录音'}
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            清空历史
+          </button>
+        </div>
       </div>
+
+      {confirmClearAll && clearableSessions.length > 0 && (
+        <div
+          className="px-4 py-2.5 rounded-xl text-xs font-medium flex flex-wrap items-center justify-between gap-2 border"
+          style={{
+            background: 'var(--vk-red-soft)',
+            color: 'var(--vk-red)',
+            borderColor: 'var(--vk-red)',
+          }}
+        >
+          <span>
+            确定清空全部 {clearableSessions.length} 条历史录音吗？本地音频与转写记录将永久删除
+            {protectedIds.size > 0 ? '（正在录制 / 转写 / 总结中的会话会自动保留）' : ''}。
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={clearingAll}
+              onClick={() => void handleConfirmClearAll()}
+              className="vk-pressable px-3 py-1 rounded-lg font-semibold text-white disabled:opacity-50"
+              style={{ background: 'var(--vk-red)' }}
+            >
+              {clearingAll ? '清空中…' : '确认清空'}
+            </button>
+            <button
+              type="button"
+              disabled={clearingAll}
+              onClick={() => setConfirmClearAll(false)}
+              className="px-2.5 py-1 rounded-lg border"
+              style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)', color: 'var(--vk-text-primary)' }}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
 
       {pendingDelete && (
         <div
@@ -313,6 +426,7 @@ export function HistoryView() {
             const sizeMb = session.wavSizeBytes
               ? `${(session.wavSizeBytes / (1024 * 1024)).toFixed(1)} MB`
               : null;
+            const templateTag = resolveSessionTemplateName(session);
             return (
               <div
                 key={session.id}
@@ -376,6 +490,16 @@ export function HistoryView() {
                     <span className="font-mono text-xs px-2 py-0.5 rounded-full" style={{ background: 'var(--vk-surface-subtle)' }}>
                       {formatTimestamp(session.durationMs)}
                     </span>
+                    {templateTag && (
+                      <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0"
+                        style={{ background: 'var(--vk-indigo-soft)', color: 'var(--vk-indigo)' }}
+                        title={`使用总结模板：${templateTag}`}
+                      >
+                        <LayoutTemplate className="w-3 h-3" />
+                        {templateTag}
+                      </span>
+                    )}
                     {isRecordingThis && (
                       <span
                         className="px-2 py-0.5 rounded-full text-xs font-semibold"
@@ -392,7 +516,7 @@ export function HistoryView() {
                     </span>
                     <span>{session.segments.length} 条转写</span>
                     {sizeMb && <span>{sizeMb}</span>}
-                    <span>{session.summaryMarkdown ? '已生成总结' : '未总结'}</span>
+                    {!session.summaryMarkdown && <span>未总结</span>}
                   </div>
                 </div>
 

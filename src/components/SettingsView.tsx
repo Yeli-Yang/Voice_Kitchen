@@ -31,6 +31,7 @@ import {
 } from '../services/ai/web-search';
 import { testSttConnection } from '../services/stt';
 import { normalizeAzureEndpoint } from '../services/stt/azure';
+import { fetchSttProviderModels } from '../services/stt/model-discovery';
 import {
   applyOneClickUpdate,
   checkForAppUpdate,
@@ -92,11 +93,13 @@ export function SettingsView() {
   const bridge = getPlatformBridge();
   const subTab = settingsSubTab;
   const setSubTab = setSettingsSubTab;
-  const [testResult, setTestResult] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [testing, setTesting] = useState(false);
   const [fetchingModels, setFetchingModels] = useState(false);
+  const [fetchingSttModels, setFetchingSttModels] = useState(false);
   const [probingAudio, setProbingAudio] = useState(false);
   const [modelNotice, setModelNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [sttModelNotice, setSttModelNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingWebSearch, setTestingWebSearch] = useState(false);
   const [webSearchTestResult, setWebSearchTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [sttTestResult, setSttTestResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -163,7 +166,9 @@ export function SettingsView() {
   useEffect(() => {
     setSavedNotice(null);
     setModelNotice(null);
+    setSttModelNotice(null);
     setWebSearchTestResult(null);
+    setTestResult(null);
   }, [store.activeSttId, store.activeAiId, subTab]);
 
   useEffect(() => {
@@ -265,7 +270,52 @@ export function SettingsView() {
     }
   };
 
+  const handleFetchSttModels = async () => {
+    setFetchingSttModels(true);
+    setSttModelNotice(null);
+    try {
+      const models = await fetchSttProviderModels(store.activeSttId, sttDraft, bridge);
+      setSttDraft((prev) => ({
+        ...prev,
+        cachedModels: models,
+      }));
+      const speechCount = models.filter((m) => m.isSpeechModel).length;
+      setSttModelNotice({
+        ok: true,
+        text:
+          store.activeSttId === 'local-whisper'
+            ? `已扫描到本地 ${models.length} 个 Whisper (.bin) 模型文件，选择后点击「确认保存」生效。`
+            : `已从端点拉取 ${models.length} 个模型（优先置顶 ${speechCount} 个语音识别模型），选择后请点击「确认保存」。`,
+      });
+    } catch (err) {
+      setSttModelNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setFetchingSttModels(false);
+    }
+  };
+
   const handleTestStt = async () => {
+    if (activeSttMeta.requiresModel && !sttDraft.model.trim()) {
+      setSttTestResult({
+        ok: false,
+        text: '请先输入模型名称，或点击「从端点拉取模型」选择语音模型',
+      });
+      return;
+    }
+    if (
+      activeSttMeta.id === 'faster-whisper' &&
+      sttDraft.endpoint.trim() &&
+      !sttDraft.model.trim()
+    ) {
+      setSttTestResult({
+        ok: false,
+        text: '使用 faster-whisper HTTP 服务模式时，请先输入或从端点拉取模型名称',
+      });
+      return;
+    }
     setTestingStt(true);
     setSttTestResult(null);
     try {
@@ -288,7 +338,10 @@ export function SettingsView() {
 
   const handleTestAi = async () => {
     if (store.activeAiId !== 'claude-code-mcp' && !aiDraft.model.trim()) {
-      setTestResult('请先输入模型名称，或点击「拉取模型列表」从端点选择模型');
+      setTestResult({
+        ok: false,
+        text: '请先输入模型名称，或点击「从端点拉取模型」选择模型',
+      });
       return;
     }
     setTesting(true);
@@ -299,9 +352,12 @@ export function SettingsView() {
         '你是一个连接测试助手。',
         '请只回复：连接成功',
       );
-      setTestResult(`连接成功：${reply}`);
+      setTestResult({ ok: true, text: `连接成功：${reply}` });
     } catch (err) {
-      setTestResult(`连接失败：${err instanceof Error ? err.message : String(err)}`);
+      setTestResult({
+        ok: false,
+        text: `连接失败：${err instanceof Error ? err.message : String(err)}`,
+      });
     } finally {
       setTesting(false);
     }
@@ -627,24 +683,104 @@ export function SettingsView() {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {activeSttMeta.fields.map((field) => (
-                  <label key={field.key} className="block text-xs space-y-1">
-                    <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
-                      {field.label}
-                    </span>
-                    <input
-                      type={field.secret ? 'password' : 'text'}
-                      value={sttDraft[field.key]}
-                      onChange={(e) => {
-                        setSavedNotice(null);
-                        setSttDraft((prev) => ({ ...prev, [field.key]: e.target.value }));
-                      }}
-                      placeholder={field.placeholder}
-                      className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
-                      style={{ borderColor: 'var(--vk-border)' }}
-                    />
-                  </label>
-                ))}
+                {activeSttMeta.fields.map((field) => {
+                  if (field.key === 'model' && activeSttMeta.supportsModelDiscovery) {
+                    const isLocalWhisper = activeSttMeta.id === 'local-whisper';
+                    return (
+                      <div key={field.key} className="block text-xs space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
+                            {field.label}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={fetchingSttModels}
+                            onClick={() => void handleFetchSttModels()}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium hover:opacity-80 disabled:opacity-50"
+                            style={{ color: 'var(--vk-accent)' }}
+                          >
+                            <RefreshCw className={`w-3 h-3 ${fetchingSttModels ? 'animate-spin' : ''}`} />
+                            {fetchingSttModels
+                              ? isLocalWhisper
+                                ? '扫描中…'
+                                : '拉取中…'
+                              : isLocalWhisper
+                                ? '扫描本地模型'
+                                : '从端点拉取模型'}
+                          </button>
+                        </div>
+
+                        {sttDraft.cachedModels && sttDraft.cachedModels.length > 0 && (
+                          <select
+                            aria-label="从端点选择的语音模型"
+                            value={
+                              sttDraft.cachedModels.some((m) => m.id === sttDraft.model)
+                                ? sttDraft.model
+                                : ''
+                            }
+                            onChange={(e) => {
+                              const nextModel = e.target.value;
+                              if (!nextModel) return;
+                              setSavedNotice(null);
+                              setSttDraft((prev) => ({ ...prev, model: nextModel }));
+                            }}
+                            className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs mb-1.5"
+                            style={{ borderColor: 'var(--vk-border)' }}
+                          >
+                            <option value="">
+                              — 从已发现的 {sttDraft.cachedModels.length} 个模型中选择 —
+                            </option>
+                            {sttDraft.cachedModels.map((m) => {
+                              const tag =
+                                m.source === 'local'
+                                  ? ' [本地文件]'
+                                  : m.isSpeechModel
+                                    ? ' [语音模型]'
+                                    : '';
+                              return (
+                                <option key={m.id} value={m.id}>
+                                  {m.id}
+                                  {tag}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        )}
+
+                        <input
+                          type="text"
+                          value={sttDraft.model}
+                          onChange={(e) => {
+                            setSavedNotice(null);
+                            setSttDraft((prev) => ({ ...prev, model: e.target.value }));
+                          }}
+                          placeholder={field.placeholder}
+                          className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
+                          style={{ borderColor: 'var(--vk-border)' }}
+                        />
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <label key={field.key} className="block text-xs space-y-1">
+                      <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
+                        {field.label}
+                      </span>
+                      <input
+                        type={field.secret ? 'password' : 'text'}
+                        value={sttDraft[field.key]}
+                        onChange={(e) => {
+                          setSavedNotice(null);
+                          setSttDraft((prev) => ({ ...prev, [field.key]: e.target.value }));
+                        }}
+                        placeholder={field.placeholder}
+                        className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
+                        style={{ borderColor: 'var(--vk-border)' }}
+                      />
+                    </label>
+                  );
+                })}
               </div>
 
               <div
@@ -714,6 +850,17 @@ export function SettingsView() {
                   style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
                 >
                   提示：检测到您填写的是 Azure 令牌交换端点（<code>issuetoken</code>），请求时将自动转换为语音识别端点：<code>{azurePreview.baseUrl}</code>
+                </div>
+              )}
+              {sttModelNotice && (
+                <div
+                  className="px-3 py-2 rounded-xl text-xs"
+                  style={{
+                    background: sttModelNotice.ok ? 'var(--vk-accent-soft)' : 'var(--vk-red-soft)',
+                    color: sttModelNotice.ok ? 'var(--vk-accent)' : 'var(--vk-red)',
+                  }}
+                >
+                  {sttModelNotice.text}
                 </div>
               )}
               {sttTestResult && (
@@ -1026,9 +1173,12 @@ export function SettingsView() {
               {testResult && (
                 <div
                   className="px-3 py-2 rounded-xl text-xs"
-                  style={{ background: 'var(--vk-surface-subtle)' }}
+                  style={{
+                    background: testResult.ok ? 'var(--vk-green-soft)' : 'var(--vk-red-soft)',
+                    color: testResult.ok ? 'var(--vk-green)' : 'var(--vk-red)',
+                  }}
                 >
-                  {testResult}
+                  {testResult.text}
                 </div>
               )}
             </motion.div>

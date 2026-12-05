@@ -259,6 +259,7 @@ pub fn run() {
             storage::save_templates_to_disk,
             storage::save_local_stt_command,
             stt_local::run_local_stt,
+            stt_local::list_local_whisper_models,
             proxy_http::proxy_http_request,
             updater::check_github_release_update,
             updater::download_and_install_update,

@@ -10,6 +10,7 @@ import type {
   WebSearchSettings,
 } from '../../types/domain';
 import { uint8ArrayToBase64 } from '../audio/wav-encoder';
+import { formatHttpProviderError } from '../../utils/http-error';
 import { formatTimestamp } from '../../utils/time';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import {
@@ -38,14 +39,7 @@ export interface AiWebSearchCompletionOptions {
 }
 
 function formatUpstreamError(providerName: string, status: number, bodyText: string): string {
-  const snippet = bodyText.slice(0, 220);
-  if (status === 401 || status === 403) {
-    return `${providerName} 鉴权失败 (${status})：API Key 无效、已过期或权限不足。${snippet}`;
-  }
-  if (status === 429) {
-    return `${providerName} 请求受限 (${status})：已触发速率限制或免费额度耗尽，请稍后重试。${snippet}`;
-  }
-  return `${providerName} 请求失败 (${status}): ${snippet}`;
+  return formatHttpProviderError(providerName, status, bodyText);
 }
 
 export function parseOpenAiResponsesOutput(rawText: string): AiCompletionResult {

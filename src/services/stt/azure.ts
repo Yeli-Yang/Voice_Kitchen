@@ -1,5 +1,6 @@
 import type { SttProviderConfig } from '../../types/domain';
 import { getLanguageOption } from '../../config/languages';
+import { formatHttpProviderError } from '../../utils/http-error';
 import { uint8ArrayToBase64 } from '../audio/wav-encoder';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import type { SttTranscribeOptions, SttTranscribeResult } from './types';
@@ -145,7 +146,7 @@ export async function transcribeWithAzure(
   });
 
   if (!resp.ok) {
-    throw new Error(`Azure STT 请求失败 (${resp.status}): ${resp.bodyText.slice(0, 200)}`);
+    throw new Error(formatHttpProviderError('Azure STT', resp.status, resp.bodyText));
   }
 
   const data = JSON.parse(resp.bodyText) as {

@@ -22,7 +22,7 @@ import { exportSummaryToPdf } from '../services/export/pdf-export';
 import { formatTimestamp } from '../utils/time';
 import { getPlatformBridge } from '../services/platform';
 import { renderSafeMarkdown } from '../services/security/sanitize';
-import { runSessionSummary } from '../services/summary-controller';
+import { extractTitleFromSummary, runSessionSummary } from '../services/summary-controller';
 import { evaluateCapabilities, useAppStore } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
 import type { SupportedLanguageCode } from '../types/domain';
@@ -104,11 +104,18 @@ export function SummaryView() {
     const syncOnce = () => {
       void bridge.readSessionSummary(activeSession.id).then((synced) => {
         if (synced?.summaryMarkdown && synced.summaryMarkdown !== activeSession.summaryMarkdown) {
+          const tplId = synced.summaryTemplateId || 'general-meeting';
+          const tplName = templates.find((t) => t.id === tplId)?.name;
           updateSessionSummary(
             activeSession.id,
             synced.summaryMarkdown,
-            synced.summaryTemplateId || 'general-meeting',
+            tplId,
             'mcp-agent',
+            undefined,
+            {
+              templateName: tplName,
+              autoTitle: extractTitleFromSummary(synced.summaryMarkdown) ?? undefined,
+            },
           );
         }
       });
@@ -133,7 +140,11 @@ export function SummaryView() {
   const filteredSessions = sessions.filter((s) => {
     const q = sessionSearch.trim().toLowerCase();
     if (!q) return true;
-    return s.title.toLowerCase().includes(q);
+    const tplName =
+      s.summaryTemplateName ||
+      (s.summaryTemplateId ? templates.find((t) => t.id === s.summaryTemplateId)?.name : '') ||
+      '';
+    return s.title.toLowerCase().includes(q) || tplName.toLowerCase().includes(q);
   });
 
   const handleGenerate = async () => {
@@ -270,8 +281,12 @@ export function SummaryView() {
               const isRunningThis = summarizingSessionId === session.id;
               const isRecordingThis =
                 recordingStatus !== 'idle' && recordingSessionId === session.id;
-              const usedTpl = session.summaryTemplateId
-                ? templates.find((t) => t.id === session.summaryTemplateId)?.name
+              const usedTpl = session.summaryMarkdown
+                ? session.summaryTemplateName ||
+                  (session.summaryTemplateId
+                    ? templates.find((t) => t.id === session.summaryTemplateId)?.name
+                    : undefined) ||
+                  '已总结'
                 : undefined;
 
               return (
@@ -302,12 +317,14 @@ export function SummaryView() {
                       >
                         录制中
                       </span>
-                    ) : session.summaryMarkdown ? (
+                    ) : usedTpl ? (
                       <span
-                        className="px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
-                        style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 max-w-[120px] truncate"
+                        style={{ background: 'var(--vk-indigo-soft)', color: 'var(--vk-indigo)' }}
+                        title={`使用模板：${usedTpl}`}
                       >
-                        已总结
+                        <LayoutTemplate className="w-2.5 h-2.5 shrink-0" />
+                        <span className="truncate">{usedTpl}</span>
                       </span>
                     ) : (
                       <span
@@ -327,7 +344,6 @@ export function SummaryView() {
                       {formatTimestamp(session.durationMs)}
                     </span>
                     <span>{session.segments.length} 条字幕</span>
-                    {usedTpl && <span className="truncate">· {usedTpl}</span>}
                   </div>
                 </button>
               );
@@ -348,6 +364,19 @@ export function SummaryView() {
                 <h2 className="vk-section-title text-base truncate">
                   {activeSession ? activeSession.title : '尚未选择录音'}
                 </h2>
+                {activeSession?.summaryMarkdown && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
+                    style={{ background: 'var(--vk-indigo-soft)', color: 'var(--vk-indigo)' }}
+                  >
+                    <LayoutTemplate className="w-3 h-3" />
+                    {activeSession.summaryTemplateName ||
+                      (activeSession.summaryTemplateId
+                        ? templates.find((t) => t.id === activeSession.summaryTemplateId)?.name
+                        : undefined) ||
+                      '已总结'}
+                  </span>
+                )}
                 {caps.aiMultimodal && <MultimodalBadge />}
                 {activeSession?.summaryWebSearchUsed && (
                   <span

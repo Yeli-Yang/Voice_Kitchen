@@ -66,6 +66,7 @@ export interface PlatformBridge {
   openExternalUrl: (url: string) => Promise<void>;
   getMcpInstallPaths: () => Promise<{ dataDir: string; defaultMcpEntry: string }>;
   recoverOrphanRecordings?: () => Promise<Array<{ sessionId: string; wavSizeBytes: number; durationMs: number }>>;
+  listLocalWhisperModels?: () => Promise<string[]>;
   runLocalStt: (params: {
     provider: 'local-whisper' | 'faster-whisper' | 'local-command';
     wavBytes: Uint8Array;

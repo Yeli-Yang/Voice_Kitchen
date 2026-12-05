@@ -161,6 +161,49 @@ fn run_command_with_timeout(cmd: &mut Command, timeout: Duration, label: &str) -
     })
 }
 
+fn whisper_model_dirs(app: &AppHandle) -> Vec<PathBuf> {
+    let mut dirs = vec![crate::storage::data_root_dir().join("models")];
+    if let Ok(res_dir) = app.path().resource_dir() {
+        dirs.push(res_dir.join("resources").join("models"));
+        dirs.push(res_dir.join("models"));
+    }
+    let mut unique = Vec::new();
+    for dir in dirs {
+        if !unique.contains(&dir) {
+            unique.push(dir);
+        }
+    }
+    unique
+}
+
+#[tauri::command]
+pub fn list_local_whisper_models(app: AppHandle) -> Vec<String> {
+    let mut found = std::collections::BTreeSet::new();
+    for dir in whisper_model_dirs(&app) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("bin"))
+                    .unwrap_or(false)
+                {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        found.insert(stem.to_string());
+                    }
+                }
+            }
+        }
+    }
+    let mut list: Vec<String> = found.into_iter().collect();
+    if let Some(pos) = list.iter().position(|m| m == "ggml-base-q5_1") {
+        let base = list.remove(pos);
+        list.insert(0, base);
+    }
+    list
+}
+
 fn find_whisper_cli(app: &AppHandle) -> Option<PathBuf> {
     let bin_name = if cfg!(target_os = "windows") {
         "whisper-cli.exe"
@@ -276,11 +319,7 @@ pub async fn run_local_stt(
             return Err(format!("调用 faster-whisper 失败: {last_err}，请确认已安装 Python 3"));
         }
 
-        // 内置 whisper.cpp (whisper-cli + ggml-base-q5_1.bin)
-        let resource_dir = app
-            .path()
-            .resource_dir()
-            .map_err(|e| format!("无法获取资源目录: {e}"))?;
+        // 内置 whisper.cpp (支持用户数据目录与安装包内嵌模型目录)
         let raw_model = if safe_model.is_empty() {
             "ggml-base-q5_1".to_string()
         } else {
@@ -291,13 +330,20 @@ pub async fn run_local_stt(
         } else {
             format!("{raw_model}.bin")
         };
-        let model_path = resource_dir.join("resources").join("models").join(&model_name);
-        if !model_path.exists() {
-            return Err(format!(
-                "本地 Whisper 模型尚未就绪 ({})，请在桌面构建前运行 npm run fetch:whisper。",
-                model_path.display()
-            ));
-        }
+        let model_dirs = whisper_model_dirs(&app);
+        let model_path = model_dirs
+            .iter()
+            .map(|dir| dir.join(&model_name))
+            .find(|candidate| candidate.exists())
+            .ok_or_else(|| {
+                let hint_dir = model_dirs
+                    .first()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                format!(
+                    "本地 Whisper 模型 {model_name} 尚未就绪（已检查 {hint_dir} 及安装包内置资源；内置版可在打包前运行 npm run fetch:whisper）。"
+                )
+            })?;
 
         let cli_path = find_whisper_cli(&app)
             .ok_or_else(|| "未找到 whisper-cli 可执行文件，请检查内置资源或 PATH".to_string())?;

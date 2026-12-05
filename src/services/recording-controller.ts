@@ -21,6 +21,7 @@ import {
   clusterVoiceprintsBatch,
 } from './audio/voiceprint-clusterer';
 import { translateAudioDirectWithAi, translateTextWithAi } from './ai/ai-client';
+import { extractTitleFromSummary } from './summary-controller';
 import type { RecordingSession, SupportedLanguageCode, TranscriptSegment } from '../types/domain';
 
 export const MAX_RECORDING_DURATION_MS = 2 * 60 * 60 * 1000;
@@ -315,13 +316,20 @@ async function pollMcpQueueOnce(sessionId: string): Promise<void> {
     if (summarySync?.summaryMarkdown) {
       const cur = useAppStore.getState().sessions.find((s) => s.id === sessionId);
       if (cur && cur.summaryMarkdown !== summarySync.summaryMarkdown) {
+        const tplId = summarySync.summaryTemplateId || 'general-meeting';
+        const tplName = useAppStore.getState().templates.find((t) => t.id === tplId)?.name;
         useAppStore
           .getState()
           .updateSessionSummary(
             sessionId,
             summarySync.summaryMarkdown,
-            summarySync.summaryTemplateId || 'general-meeting',
+            tplId,
             'mcp-agent',
+            undefined,
+            {
+              templateName: tplName,
+              autoTitle: extractTitleFromSummary(summarySync.summaryMarkdown) ?? undefined,
+            },
           );
       }
     }
