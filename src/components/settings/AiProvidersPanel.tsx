@@ -10,6 +10,7 @@ import {
 import { inspectOllamaModelAudioSupport } from '../../services/ai/model-discovery';
 import { getPlatformBridge } from '../../services/platform';
 import {
+  isAiConfigComplete,
   isLocalAiProvider,
   listAllAiProviders,
 } from '../../services/provider-registry';
@@ -36,6 +37,8 @@ export function AiProvidersPanel() {
   const updateCustomAiProvider = useAppStore((s) => s.updateCustomAiProvider);
   const deleteCustomAiProvider = useAppStore((s) => s.deleteCustomAiProvider);
   const setAiFailoverChain = useAppStore((s) => s.setAiFailoverChain);
+  const translationAiProviderKey = useAppStore((s) => s.settings.translationAiProviderKey ?? '');
+  const updateSettings = useAppStore((s) => s.updateSettings);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
 
   const allProviders = listAllAiProviders(slice, bridge.isDesktop);
@@ -126,6 +129,9 @@ export function AiProvidersPanel() {
       endpoint:
         current.isCustom || current.baseId === 'ollama' ? '' : (meta.defaultEndpoint ?? ''),
       model: '',
+      translationModel: '',
+      summaryThinkingEnabled: false,
+      translationThinkingEnabled: false,
       cachedModels: undefined,
       verified: undefined,
       verifiedAt: undefined,
@@ -144,6 +150,9 @@ export function AiProvidersPanel() {
     if (inChainIdx >= 0) {
       setAiFailoverChain(aiFailoverChain.filter((k) => k !== current.key));
     }
+    if (translationAiProviderKey === current.key) {
+      updateSettings({ translationAiProviderKey: '' });
+    }
   };
 
   const multimodalDetail = resolveAiAudioMultimodalDetail(current.baseId, current.config);
@@ -159,8 +168,8 @@ export function AiProvidersPanel() {
       {/* 左侧 AI 提供商列表 */}
       <div className="lg:col-span-4 vk-card p-3 space-y-2">
         <div className="flex items-center justify-between gap-1 px-1">
-          <span className="text-xs font-semibold" style={{ color: 'var(--vk-text-secondary)' }}>
-            大模型 ({allProviders.length})
+          <span className="vk-text-secondary text-xs font-semibold">
+            AI 模型 ({allProviders.length})
           </span>
           <button
             type="button"
@@ -195,6 +204,11 @@ export function AiProvidersPanel() {
                 badges={
                   <>
                     {!item.isCustom && isLocalAiProvider(item.baseId) && <LocalBadge />}
+                    {translationAiProviderKey === item.key && (
+                      <span className="vk-badge-indigo inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-semibold">
+                        翻译首选
+                      </span>
+                    )}
                     {supportsNativeWebSearch(item.baseId, item.config.model || pMeta.defaultModel)
                       .supported && <WebSearchBadge />}
                     {item.aiMultimodal && <MultimodalBadge />}
@@ -218,7 +232,7 @@ export function AiProvidersPanel() {
         <ProviderDetailHeader
           name={current.name}
           isCustom={current.isCustom}
-          customNameAriaLabel="自定义大模型名称"
+          customNameAriaLabel="自定义 AI 名称"
           onCustomNameChange={(name) => updateCustomAiProvider(current.key, { name })}
           checking={checking}
           verified={current.config.verified}
@@ -241,11 +255,11 @@ export function AiProvidersPanel() {
           recheckTitle="立即重新检测连通性与音频能力"
           onRecheck={recheckNow}
           showClearConfig={meta.format !== 'mcp'}
-          clearTitle="清空当前大模型配置并移出 Fallback 链"
+          clearTitle="清空当前配置并移出 Fallback"
           onClearConfig={handleClearConfig}
           inChainIdx={inChainIdx}
           onToggleChain={toggleInChain}
-          deleteLabel="删除自定义大模型"
+          deleteLabel="删除自定义 AI"
           onDeleteCustom={() => {
             const fallbackKey =
               allProviders.find((p) => p.key !== current.key)?.key ?? activeAiId;
@@ -267,104 +281,215 @@ export function AiProvidersPanel() {
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {meta.requiresKey && (
-              <label className="block text-xs space-y-1">
-                <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
-                  API Key
-                </span>
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {meta.requiresKey && (
+                <label className="block text-xs space-y-1">
+                  <span className="vk-text-secondary font-medium">API Key</span>
+                  <input
+                    type="password"
+                    value={current.config.apiKey}
+                    onChange={(e) => handlePatch({ apiKey: e.target.value })}
+                    placeholder="sk-..."
+                    className="vk-input w-full px-3 py-2 rounded-xl text-xs"
+                  />
+                </label>
+              )}
+
+              <label
+                className={`block text-xs space-y-1 ${meta.requiresKey ? '' : 'md:col-span-2'}`}
+              >
+                <span className="vk-text-secondary font-medium">API 端点</span>
                 <input
-                  type="password"
-                  value={current.config.apiKey}
-                  onChange={(e) => handlePatch({ apiKey: e.target.value })}
-                  placeholder="sk-..."
-                  className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
-                  style={{ borderColor: 'var(--vk-border)' }}
+                  type="text"
+                  value={current.config.endpoint}
+                  onChange={(e) => handlePatch({ endpoint: e.target.value })}
+                  placeholder={
+                    current.isCustom
+                      ? '完整 API 端点，如 https://api.openai.com/v1/chat/completions'
+                      : meta.defaultEndpoint
+                  }
+                  className="vk-input w-full px-3 py-2 rounded-xl text-xs"
                 />
               </label>
-            )}
-
-            <div className="block text-xs space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
-                  模型名称
-                </span>
-                {discovering && (
-                  <span className="text-[11px]" style={{ color: 'var(--vk-indigo)' }}>
-                    正在拉取模型…
-                  </span>
-                )}
-                {!discovering && discoverNote && (
-                  <span className="text-[11px]" style={{ color: 'var(--vk-text-tertiary)' }}>
-                    {discoverNote}
-                  </span>
-                )}
-              </div>
-              {current.config.cachedModels && current.config.cachedModels.length > 0 && (
-                <AppleSelect
-                  ariaLabel="已发现大模型列表"
-                  size="md"
-                  className="w-full mb-1.5"
-                  placeholder={`选择模型 (${current.config.cachedModels.length})`}
-                  value={
-                    current.config.cachedModels.some((m) => m.id === current.config.model)
-                      ? current.config.model
-                      : ''
-                  }
-                  options={current.config.cachedModels.map((m) => {
-                    const tag =
-                      m.supportsAudio === true
-                        ? ' [音频]'
-                        : m.supportsAudio === false
-                          ? ' [文本]'
-                          : resolveAiAudioMultimodal(current.baseId, { model: m.id })
-                            ? ' [音频]'
-                            : '';
-                    return { value: m.id, label: `${m.id}${tag}` };
-                  })}
-                  onChange={(val) => void handleSelectModel(val)}
-                />
-              )}
-              <input
-                type="text"
-                value={current.config.model}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  handlePatch({
-                    model: val,
-                    ...(current.config.detectedAudioMultimodalModel &&
-                    current.config.detectedAudioMultimodalModel !== val.trim()
-                      ? {
-                          detectedAudioMultimodal: undefined,
-                          detectedAudioMultimodalModel: undefined,
-                          detectedAudioMultimodalSource: undefined,
-                        }
-                      : {}),
-                  });
-                }}
-                placeholder={meta.defaultModel ? `如 ${meta.defaultModel}` : '输入模型名称'}
-                className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
-                style={{ borderColor: 'var(--vk-border)' }}
-              />
             </div>
 
-            <label className="block text-xs space-y-1 md:col-span-2">
-              <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
-                API 端点
-              </span>
-              <input
-                type="text"
-                value={current.config.endpoint}
-                onChange={(e) => handlePatch({ endpoint: e.target.value })}
-                placeholder={
-                  current.isCustom
-                    ? '完整 API 端点，如 https://api.openai.com/v1/chat/completions 或 .../v1/messages'
-                    : meta.defaultEndpoint
-                }
-                className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
-                style={{ borderColor: 'var(--vk-border)' }}
-              />
-            </label>
+            {/* 总结模型与实时翻译模型分开配置，各自独立思考模式开关 */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {/* 总结模型 */}
+              <div
+                className="p-3 rounded-xl border space-y-2 text-xs"
+                style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold">总结模型</span>
+                  {discovering ? (
+                    <span className="text-[11px]" style={{ color: 'var(--vk-indigo)' }}>
+                      拉取中…
+                    </span>
+                  ) : discoverNote ? (
+                    <span className="vk-text-tertiary text-[11px]">{discoverNote}</span>
+                  ) : null}
+                </div>
+                {current.config.cachedModels && current.config.cachedModels.length > 0 && (
+                  <AppleSelect
+                    ariaLabel="总结模型列表"
+                    size="md"
+                    className="w-full"
+                    placeholder={`选择模型 (${current.config.cachedModels.length})`}
+                    value={
+                      current.config.cachedModels.some((m) => m.id === current.config.model)
+                        ? current.config.model
+                        : ''
+                    }
+                    options={current.config.cachedModels.map((m) => {
+                      const tag =
+                        m.supportsAudio === true
+                          ? ' [音频]'
+                          : m.supportsAudio === false
+                            ? ' [文本]'
+                            : resolveAiAudioMultimodal(current.baseId, { model: m.id })
+                              ? ' [音频]'
+                              : '';
+                      return { value: m.id, label: `${m.id}${tag}` };
+                    })}
+                    onChange={(val) => void handleSelectModel(val)}
+                  />
+                )}
+                <input
+                  type="text"
+                  aria-label="总结模型名称"
+                  value={current.config.model}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    handlePatch({
+                      model: val,
+                      ...(current.config.detectedAudioMultimodalModel &&
+                      current.config.detectedAudioMultimodalModel !== val.trim()
+                        ? {
+                            detectedAudioMultimodal: undefined,
+                            detectedAudioMultimodalModel: undefined,
+                            detectedAudioMultimodalSource: undefined,
+                          }
+                        : {}),
+                    });
+                  }}
+                  placeholder={meta.defaultModel ? `如 ${meta.defaultModel}` : '输入总结模型'}
+                  className="vk-input w-full px-3 py-2 rounded-xl text-xs"
+                  style={{ background: 'var(--vk-surface-solid)' }}
+                />
+                <div
+                  onClick={() =>
+                    handlePatch({
+                      summaryThinkingEnabled: !current.config.summaryThinkingEnabled,
+                    })
+                  }
+                  className="flex items-center justify-between pt-1 cursor-pointer select-none"
+                >
+                  <span className="vk-text-secondary">思考模式</span>
+                  <AppleSwitch
+                    size="sm"
+                    ariaLabel="总结思考模式"
+                    checked={Boolean(current.config.summaryThinkingEnabled)}
+                    onChange={(val) => handlePatch({ summaryThinkingEnabled: val })}
+                  />
+                </div>
+              </div>
+
+              {/* 实时翻译模型 */}
+              <div
+                className="p-3 rounded-xl border space-y-2 text-xs"
+                style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold">实时翻译模型</span>
+                  <button
+                    type="button"
+                    disabled={
+                      translationAiProviderKey !== current.key &&
+                      !isAiConfigComplete(current.baseId, current.config, bridge.isDesktop)
+                    }
+                    onClick={() =>
+                      updateSettings({
+                        translationAiProviderKey:
+                          translationAiProviderKey === current.key ? '' : current.key,
+                      })
+                    }
+                    className="vk-pressable px-2 py-0.5 rounded-full text-[11px] font-medium border disabled:opacity-45 disabled:cursor-not-allowed"
+                    style={{
+                      borderColor:
+                        translationAiProviderKey === current.key
+                          ? 'var(--vk-indigo)'
+                          : 'var(--vk-border)',
+                      background:
+                        translationAiProviderKey === current.key
+                          ? 'var(--vk-indigo-soft)'
+                          : 'var(--vk-surface-solid)',
+                      color:
+                        translationAiProviderKey === current.key
+                          ? 'var(--vk-indigo)'
+                          : 'var(--vk-text-secondary)',
+                    }}
+                    title={
+                      translationAiProviderKey !== current.key &&
+                      !isAiConfigComplete(current.baseId, current.config, bridge.isDesktop)
+                        ? '请先填写 API Key 与总结模型后再设为翻译首选'
+                        : '指定此供应商优先处理实时翻译（不启用则跟随 AI Fallback 主用）'
+                    }
+                  >
+                    {translationAiProviderKey === current.key ? '翻译首选' : '设为翻译首选'}
+                  </button>
+                </div>
+                {current.config.cachedModels && current.config.cachedModels.length > 0 && (
+                  <AppleSelect
+                    ariaLabel="实时翻译模型列表"
+                    size="md"
+                    className="w-full"
+                    placeholder="复用总结模型（或单独选择）"
+                    value={
+                      current.config.cachedModels.some(
+                        (m) => m.id === (current.config.translationModel ?? ''),
+                      )
+                        ? (current.config.translationModel ?? '')
+                        : ''
+                    }
+                    options={[
+                      { value: '', label: '复用总结模型' },
+                      ...current.config.cachedModels.map((m) => ({
+                        value: m.id,
+                        label: m.id,
+                      })),
+                    ]}
+                    onChange={(val) => handlePatch({ translationModel: val })}
+                  />
+                )}
+                <input
+                  type="text"
+                  aria-label="实时翻译模型名称"
+                  value={current.config.translationModel ?? ''}
+                  onChange={(e) => handlePatch({ translationModel: e.target.value })}
+                  placeholder="留空则复用总结模型"
+                  className="vk-input w-full px-3 py-2 rounded-xl text-xs"
+                  style={{ background: 'var(--vk-surface-solid)' }}
+                />
+                <div
+                  onClick={() =>
+                    handlePatch({
+                      translationThinkingEnabled: !current.config.translationThinkingEnabled,
+                    })
+                  }
+                  className="flex items-center justify-between pt-1 cursor-pointer select-none"
+                >
+                  <span className="vk-text-secondary">思考模式</span>
+                  <AppleSwitch
+                    size="sm"
+                    ariaLabel="实时翻译思考模式"
+                    checked={Boolean(current.config.translationThinkingEnabled)}
+                    onChange={(val) => handlePatch({ translationThinkingEnabled: val })}
+                  />
+                </div>
+              </div>
+            </div>
 
             {meta.allowMultimodalToggle && (
               <div
@@ -373,21 +498,21 @@ export function AiProvidersPanel() {
                     supportsAudioMultimodalOverride: !current.config.supportsAudioMultimodalOverride,
                   })
                 }
-                className="inline-flex items-center gap-2 text-xs md:col-span-2 cursor-pointer select-none"
+                className="inline-flex items-center gap-2 text-xs cursor-pointer select-none"
               >
                 <AppleSwitch
                   size="sm"
-                  ariaLabel="支持直接输入 WAV 语音多模态"
+                  ariaLabel="音频多模态直传"
                   checked={Boolean(current.config.supportsAudioMultimodalOverride)}
                   onChange={(val) => handlePatch({ supportsAudioMultimodalOverride: val })}
                 />
-                <span>支持直接输入 WAV 语音多模态</span>
+                <span>支持音频多模态</span>
               </div>
             )}
 
             {meta.multimodalModelHint && (
               <div
-                className="md:col-span-2 text-[11px] px-3 py-2 rounded-xl"
+                className="text-[11px] px-3 py-2 rounded-xl"
                 style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-secondary)' }}
               >
                 {meta.multimodalModelHint}

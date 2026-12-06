@@ -1,18 +1,20 @@
 import { motion } from 'motion/react';
-import { Cpu, Globe, Route, ShieldAlert, Sliders, Sparkles } from 'lucide-react';
+import { BookMarked, Cpu, Globe, Route, ShieldAlert, Sliders, Sparkles } from 'lucide-react';
 import { getPlatformBridge } from '../services/platform';
 import { useAppStore, type SettingsSubTab } from '../store/app-store';
 import { RoutingFailoverPanel } from './settings/RoutingFailoverPanel';
 import { SttProvidersPanel } from './settings/SttProvidersPanel';
 import { AiProvidersPanel } from './settings/AiProvidersPanel';
 import { SearchProvidersPanel } from './settings/SearchProvidersPanel';
+import { GlossaryPanel } from './settings/GlossaryPanel';
 import { SystemSettingsPanel } from './settings/SystemSettingsPanel';
 
 const SETTINGS_TABS: Array<{ id: SettingsSubTab; label: string; icon: typeof Route }> = [
-  { id: 'stt', label: '语音转写', icon: Cpu },
-  { id: 'ai', label: 'AI 大模型', icon: Sparkles },
+  { id: 'stt', label: 'STT', icon: Cpu },
+  { id: 'ai', label: 'AI 模型', icon: Sparkles },
   { id: 'search', label: '联网搜索', icon: Globe },
-  { id: 'routing', label: 'Fallback 配置', icon: Route },
+  { id: 'glossary', label: '术语与热词', icon: BookMarked },
+  { id: 'routing', label: 'Fallback', icon: Route },
   { id: 'system', label: '系统', icon: Sliders },
 ];
 
@@ -105,6 +107,7 @@ export function SettingsView() {
         {settingsSubTab === 'stt' && <SttProvidersPanel />}
         {settingsSubTab === 'ai' && <AiProvidersPanel />}
         {settingsSubTab === 'search' && <SearchProvidersPanel />}
+        {settingsSubTab === 'glossary' && <GlossaryPanel />}
         {settingsSubTab === 'system' && <SystemSettingsPanel />}
       </div>
     </div>

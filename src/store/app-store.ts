@@ -91,7 +91,7 @@ export function evaluateStoreCapabilities(
 }
 
 export type ActiveNavTab = 'studio' | 'summary' | 'templates' | 'history' | 'settings' | 'mcp' | 'about';
-export type SettingsSubTab = 'routing' | 'stt' | 'ai' | 'search' | 'system';
+export type SettingsSubTab = 'routing' | 'stt' | 'ai' | 'search' | 'glossary' | 'system';
 
 interface AppState {
   activeTab: ActiveNavTab;
@@ -287,7 +287,7 @@ export const useAppStore = create<AppState>()(
             ...state.customAiProviders,
             {
               id,
-              name: customName?.trim() || `自定义大模型 ${state.customAiProviders.length + 1}`,
+              name: customName?.trim() || `自定义 AI ${state.customAiProviders.length + 1}`,
               format,
               config: {
                 enabled: true,
@@ -328,6 +328,9 @@ export const useAppStore = create<AppState>()(
         set((state) => ({
           customAiProviders: state.customAiProviders.filter((item) => item.id !== id),
           aiFailoverChain: state.aiFailoverChain.filter((k) => k !== id),
+          ...(state.settings.translationAiProviderKey === id
+            ? { settings: { ...state.settings, translationAiProviderKey: '' } }
+            : {}),
         })),
       aiFailoverChain: [],
       setAiFailoverChain: (chain) =>

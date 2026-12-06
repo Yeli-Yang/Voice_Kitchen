@@ -62,16 +62,16 @@
 
 ## 用 AI Agent 一键安装与部署
 
-将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.0/Install_for_Agent.md) 完成下载、校验与安装：
+将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.1/Install_for_Agent.md) 完成下载、校验与安装：
 
 - **本地安装桌面端**：
-  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.0/Install_for_Agent.md，帮我本地安装 Voice Kitchen 客户端。
+  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.1/Install_for_Agent.md，帮我本地安装 Voice Kitchen 客户端。
 - **部署 Web 版到任意静态平台（Cloudflare / Vercel / Netlify 等）**：
-  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.0/Install_for_Agent.md，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
+  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.1/Install_for_Agent.md，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
 - **配置本地 MCP & Skills**：
-  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.0/Install_for_Agent.md，帮我配置 Voice Kitchen 的本地 MCP 服务和配套 Skills。
+  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.1/Install_for_Agent.md，帮我配置 Voice Kitchen 的本地 MCP 服务和配套 Skills。
 - **全套一键部署**：
-  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.0/Install_for_Agent.md，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
+  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.1/Install_for_Agent.md，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
 
 ---
 

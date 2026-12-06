@@ -179,13 +179,15 @@ export async function runSessionSummary(params: {
       getLabel: (item) => item.name,
       run: async (item) => {
         const allowAudioForEntry = useAudioMultimodal && item.aiMultimodal;
+        const entryAllowThinking =
+          item.config.summaryThinkingEnabled ?? allowSummaryThinking;
         if (!params.enableWebSearch) {
           return summarizeSessionWithAi({
             opts: {
               providerId: item.baseId,
               config: item.config,
               bridge,
-              allowThinking: allowSummaryThinking,
+              allowThinking: entryAllowThinking,
             },
             template,
             sourceLang: session.sourceLanguage,
@@ -224,7 +226,7 @@ export async function runSessionSummary(params: {
                   providerId: item.baseId,
                   config: item.config,
                   bridge,
-                  allowThinking: allowSummaryThinking,
+                  allowThinking: entryAllowThinking,
                 },
                 template,
                 sourceLang: session.sourceLanguage,
@@ -246,7 +248,7 @@ export async function runSessionSummary(params: {
                 providerId: item.baseId,
                 config: item.config,
                 bridge,
-                allowThinking: allowSummaryThinking,
+                allowThinking: entryAllowThinking,
               },
               template,
               sourceLang: session.sourceLanguage,

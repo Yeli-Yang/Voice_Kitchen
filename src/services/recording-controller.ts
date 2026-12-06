@@ -515,13 +515,18 @@ function maybeTriggerSpeculativeInterimTranslation(
     enabledPresetIds: state.settings.enabledGlossaryPresets,
     customGlossaryText: state.settings.customGlossaryText,
   });
+  const effectiveModel = primary.config.translationModel?.trim() || primary.config.model;
+  const effectiveConfig =
+    effectiveModel === primary.config.model
+      ? primary.config
+      : { ...primary.config, model: effectiveModel };
 
   void translateTextWithAi(
     {
       providerId: primary.baseId,
-      config: primary.config,
+      config: effectiveConfig,
       bridge,
-      allowThinking: false,
+      allowThinking: Boolean(primary.config.translationThinkingEnabled),
     },
     trimmed,
     state.settings.sourceLanguage,
@@ -572,13 +577,18 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
     const { result: translation } = await executeFailoverChain({
       items: aiChain,
       getLabel: (item) => item.name,
-      run: (item) =>
-        translateTextStreamWithAi(
+      run: (item) => {
+        const effectiveModel = item.config.translationModel?.trim() || item.config.model;
+        const effectiveConfig =
+          effectiveModel === item.config.model
+            ? item.config
+            : { ...item.config, model: effectiveModel };
+        return translateTextStreamWithAi(
           {
             providerId: item.baseId,
-            config: item.config,
+            config: effectiveConfig,
             bridge,
-            allowThinking: false,
+            allowThinking: Boolean(item.config.translationThinkingEnabled),
           },
           job.text,
           state.settings.sourceLanguage,
@@ -590,7 +600,8 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
               .getState()
               .updateSegmentTranslation(job.sessionId, job.segmentId, partial);
           },
-        ),
+        );
+      },
       onFailover: (from, to) => {
         useRuntimeStore
           .getState()

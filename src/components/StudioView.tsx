@@ -504,7 +504,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
               <h3 className="vk-section-title text-base mb-1">点击下方红色按钮，随时开始录制</h3>
               <p className="text-xs leading-relaxed" style={{ color: 'var(--vk-text-secondary)' }}>
                 {!caps.sttReady
-                  ? '当前尚未配置语音转写 (STT) 服务，录音将先无损保存为 WAV；配好 STT 后可对已有录音一键「重新转写」。'
+                  ? '当前尚未配置 STT 服务，录音将无损保存为 WAV；配好 STT 后可一键「重新转写」。'
                   : '双轨采集就绪：我方麦克风与对方系统声音自动分离，支持实时字幕、AI 翻译与无损 WAV 保存。'}
               </p>
               {!caps.sttReady && (

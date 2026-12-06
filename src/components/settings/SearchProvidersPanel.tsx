@@ -205,7 +205,7 @@ export function SearchProvidersPanel() {
         {isNative ? (
           <div className="space-y-3 text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
             <p className="leading-relaxed">
-              直接调用当前 AI 大模型自身的内置联网检索（支持 Google Gemini、OpenAI、Anthropic Claude、xAI Grok 与通义 Qwen-Omni 等），无需配置外部搜索 API Key。
+              直接调用当前 AI 模型内置联网检索（Gemini / OpenAI / Claude / xAI / Qwen-Omni），无需额外配置 API Key。
             </p>
             <div
               className="px-3 py-2.5 rounded-xl border space-y-1.5"
@@ -230,7 +230,7 @@ export function SearchProvidersPanel() {
                 </div>
               ) : (
                 <div className="text-[11px]" style={{ color: 'var(--vk-text-tertiary)' }}>
-                  可在「AI 大模型」配置 Gemini / OpenAI / Claude / xAI，或在 Fallback 链添加外置搜索引擎作为备选。
+                  可在「AI 模型」配置 Gemini / OpenAI / Claude / xAI，或在 Fallback 链添加外置搜索引擎。
                 </div>
               )}
             </div>

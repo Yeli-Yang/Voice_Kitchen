@@ -124,7 +124,14 @@ export interface AiProviderConfig {
   enabled: boolean;
   apiKey: string;
   endpoint: string;
+  /** 总结模型名称（主模型；若未单独指定实时翻译模型则同时用于翻译） */
   model: string;
+  /** 可选：该服务商专用的实时翻译模型名称（留空则复用 model） */
+  translationModel?: string;
+  /** 会后总结是否允许模型开启思考模式（默认关闭） */
+  summaryThinkingEnabled?: boolean;
+  /** 实时翻译是否允许模型开启思考模式（默认关闭） */
+  translationThinkingEnabled?: boolean;
   customFormat: CustomApiFormat;
   supportsAudioMultimodalOverride?: boolean;
   detectedAudioMultimodal?: boolean;

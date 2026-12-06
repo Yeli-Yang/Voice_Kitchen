@@ -70,14 +70,14 @@ export function OnboardingTour() {
             text: '不配任何账号或密钥，现在就能直接录制高清无损 WAV 音频。',
           },
           {
-            label: '2. 语音转写 STT',
+            label: '2. STT',
             text: isDesktop
-              ? '负责把声音变成文字。桌面端已内置离线 Whisper，开箱就能直接出字幕。'
-              : '负责把声音变成文字。可随时填入云端 STT 密钥开启实时字幕，或录后再一键转写。',
+              ? '把语音转成文字。桌面端内置离线 Whisper，开箱可用。'
+              : '把语音转成文字。填入云端密钥即可开启实时字幕或录后重转。',
           },
           {
-            label: '3. AI 大模型',
-            text: '负责实时翻译与会后总结。以后换了更强的模型，随时可以对旧录音重新总结。',
+            label: '3. AI 模型',
+            text: '负责实时翻译与会后总结，可随时对旧录音更换模型重总结。',
           },
         ],
         tip: '完全不用担心一开始配错：先录下来，随时都能重新转写和重新总结。',
@@ -111,97 +111,97 @@ export function OnboardingTour() {
       },
       {
         id: 'stt',
-        badge: '服务与配置 · 语音转写',
-        title: '配置语音转写 (STT) 服务',
+        badge: '服务与配置 · STT',
+        title: '配置 STT 服务',
         targetSelector: '[data-tour="settings-tab-stt"]',
         navTab: 'settings',
         settingsSubTab: 'stt',
         icon: Cpu,
-        summary: '在这里管理「把语音转成文字」的引擎，支持本地离线与主流云端厂商。',
+        summary: '管理语音识别引擎，支持本地离线与云端厂商。',
         bullets: [
           {
-            label: isDesktop ? '默认内置离线 Whisper' : '一键直达密钥页',
+            label: isDesktop ? '内置离线 Whisper' : '一键获取密钥',
             text: isDesktop
-              ? '桌面端默认启用内置本地 Whisper，无需联网与费用；想追求极速或云端多人分辨，可再配 Azure / Groq 等。'
-              : '选中任意云端厂商后，点击右上角「获取密钥」即可直达官方控制台申请。',
+              ? '桌面端默认启用内置 Whisper，无需联网与费用；如需云端多人分离，可加配 Azure / Groq。'
+              : '选中任意云端厂商后，点击右上角「获取密钥」即可直达官网控制台。',
           },
           {
-            label: '填完自动检测 & 拉取模型',
-            text: '填好 Key 后无需手动点测试，系统会自动校验连通性并拉取可用语音模型列表。',
+            label: '自动检测与拉取模型',
+            text: '填好 Key 后自动校验连通性并拉取可用模型。',
           },
           {
-            label: '一键「清空配置」',
-            text: '填错了或不想再用某个服务商？点击详情页右上角「清空配置」即可重置并移出应用链。',
+            label: '清空配置',
+            text: '点击右上角「清空配置」即可重置并移出 Fallback 链。',
           },
         ],
       },
       {
         id: 'ai',
-        badge: '服务与配置 · AI 大模型',
-        title: '配置 AI 大模型（翻译与总结）',
+        badge: '服务与配置 · AI 模型',
+        title: '配置 AI 模型',
         targetSelector: '[data-tour="settings-tab-ai"]',
         navTab: 'settings',
         settingsSubTab: 'ai',
         icon: Sparkles,
-        summary: '配好任意一个大模型后，即可解锁「录音实时翻译」和「一键生成会议纪要」。',
+        summary: '配好任意模型即可开启实时翻译与会后总结，每个供应商均支持分开指定翻译模型、总结模型与思考模式。',
         bullets: [
           {
-            label: '主流厂商 + 自定义中转站',
-            text: '内置 OpenAI、Claude、Gemini、DeepSeek、通义千问、智谱、Ollama 等，也可添加任意 OpenAI/Claude 兼容接口。',
+            label: '主流厂商 + 自定义接口',
+            text: '内置 OpenAI、Claude、Gemini、DeepSeek、通义、Ollama 等，并支持任意 OpenAI/Claude 兼容网关。',
           },
           {
-            label: '列表标签一眼看懂能力',
-            text: '带「联网搜索」标签表示该厂商支持大模型原生联网；带「音频多模态」标签表示无需 STT 也能直接听音频总结。',
+            label: '能力标签',
+            text: '「联网搜索」支持原生联网；「音频多模态」支持直传音频总结。',
           },
           {
-            label: '隐私本地保存',
+            label: '本地保存密钥',
             text: isDesktop
-              ? '所有密钥均仅保存在你本机，不上传任何第三方服务器。'
-              : 'Web 端可在「系统」设置里开启「仅本次会话保存密钥」，关闭标签页自动清除。',
+              ? '所有密钥仅保存在本机。'
+              : 'Web 端可在「系统」开启「仅当前会话保存密钥」。',
           },
         ],
       },
       {
         id: 'search',
         badge: '服务与配置 · 联网搜索',
-        title: '配置联网搜索（核查最新事实）',
+        title: '配置联网搜索',
         targetSelector: '[data-tour="settings-tab-search"]',
         navTab: 'settings',
         settingsSubTab: 'search',
         icon: Globe,
-        summary: '会议提到新产品、行业术语或最新动态时，联网搜索可帮 AI 自动查证并附上引用来源。',
+        summary: '总结时自动核查专有名词与最新事实并附上引用来源。',
         bullets: [
           {
-            label: 'AI 大模型原生联网',
-            text: '只要你配好了一个带「联网搜索」标签的 AI 大模型，系统就会自动把「AI 原生联网」加入可用链，零额外配置。',
+            label: 'AI 原生联网',
+            text: '配好带「联网搜索」标签的 AI 模型后，自动加入可用链，零额外配置。',
           },
           {
-            label: '外置搜索引擎增强',
-            text: '也可补充博查、Tavily、Brave、Exa 或自建 SearXNG，与原生联网串联互补。',
+            label: '外置搜索引擎',
+            text: '可补充博查、Tavily、Brave 或自建 SearXNG，与原生联网互补。',
           },
         ],
       },
       {
         id: 'fallback',
-        badge: '服务与配置 · Fallback 配置',
-        title: 'Fallback 自动兜底与流式逐字上屏',
+        badge: '服务与配置 · Fallback',
+        title: 'Fallback 与流式 STT',
         targetSelector: '[data-tour="settings-tab-routing"]',
         navTab: 'settings',
         settingsSubTab: 'routing',
         icon: Route,
-        summary: '不用担心单一服务偶尔超时或限流——所有已配好的服务都会自动组成 Fallback 接力链。',
+        summary: '所有已配好的服务会自动组成 Fallback 接力链，主用异常时无缝切换。',
         bullets: [
           {
-            label: '配置完成自动按序加入',
-            text: '每当你配好一个 STT、AI 或联网搜索，系统会自动按配置顺序加入链中：第 1 位标记为 main（主用），其余标记为 fallback：1 / 2…，支持随时上下调序。',
+            label: '自动入链与排序',
+            text: '第 1 位为 main（主用），其余为 fallback：1 / 2…，支持随时调整优先级。',
           },
           {
-            label: '流式逐字上屏',
-            text: '开启「流式逐字上屏」后，使用 Azure 或桌面内置本地 Whisper 均可实现边说边逐字实时显示。',
+            label: '流式 STT',
+            text: '开启「流式 STT」后，Azure 与内置本地 Whisper 均支持边说边实时出字。',
           },
           {
-            label: '离线声纹区分多人',
-            text: '开启离线声纹后，系统音轨里的多位远端发言人会自动标记为「对方 1 / 对方 2…」。',
+            label: '离线声纹聚类',
+            text: '自动将系统音轨中的多位远端发言人区分为「对方 1 / 对方 2…」。',
           },
         ],
       },
