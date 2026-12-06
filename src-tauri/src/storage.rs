@@ -199,6 +199,23 @@ pub async fn save_session_data(
         let merged_json = serde_json::to_string_pretty(&incoming).map_err(|e| e.to_string())?;
         atomic_write_bytes(&session_file, merged_json.as_bytes())?;
 
+        // 若桌面端非 MCP 模式生成了新总结，清理磁盘上可能残留的旧 MCP summary.json，防止焦点同步时旧总结回弹覆盖
+        let incoming_summary_md = incoming
+            .get("summaryMarkdown")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .unwrap_or("");
+        let incoming_summary_mode = incoming
+            .get("summaryMode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !incoming_summary_md.is_empty() && incoming_summary_mode != "mcp-agent" {
+            let stale_summary_json = dir.join("summary.json");
+            if stale_summary_json.exists() {
+                let _ = fs::remove_file(&stale_summary_json);
+            }
+        }
+
         if let Some(b64) = wav_base64 {
             let bytes = STANDARD.decode(b64).map_err(|e| e.to_string())?;
             let wav_path = dir.join("audio.wav");
@@ -259,49 +276,68 @@ pub struct SessionSummarySync {
 pub async fn read_session_summary(session_id: String) -> Result<Option<SessionSummarySync>, String> {
     tokio::task::spawn_blocking(move || {
         let dir = session_dir_checked(&session_id)?;
-        // 优先读取 MCP 独立写入的 summary.json（单写者隔离，避免与桌面端 session.json 写冲突）
         let summary_json_file = dir.join("summary.json");
-        if let Ok(raw) = fs::read_to_string(&summary_json_file) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(md) = val.get("summaryMarkdown").and_then(|v| v.as_str()) {
-                    if !md.trim().is_empty() {
-                        return Ok(Some(SessionSummarySync {
-                            summary_markdown: md.to_string(),
-                            summary_template_id: val
-                                .get("summaryTemplateId")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string()),
-                            summary_target_language: val
-                                .get("summaryTargetLanguage")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string()),
-                            updated_at: val.get("updatedAt").and_then(|v| v.as_u64()),
-                        }));
-                    }
-                }
-            }
-        }
         let session_file = dir.join("session.json");
-        if let Ok(raw) = fs::read_to_string(&session_file) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(md) = val.get("summaryMarkdown").and_then(|v| v.as_str()) {
-                    if !md.trim().is_empty() {
-                        return Ok(Some(SessionSummarySync {
-                            summary_markdown: md.to_string(),
-                            summary_template_id: val
-                                .get("summaryTemplateId")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string()),
-                            summary_target_language: val
-                                .get("summaryTargetLanguage")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string()),
-                            updated_at: None,
-                        }));
-                    }
+
+        let from_summary_json: Option<SessionSummarySync> = fs::read_to_string(&summary_json_file)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|val| {
+                let md = val.get("summaryMarkdown").and_then(|v| v.as_str())?;
+                if md.trim().is_empty() {
+                    return None;
                 }
+                Some(SessionSummarySync {
+                    summary_markdown: md.to_string(),
+                    summary_template_id: val
+                        .get("summaryTemplateId")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    summary_target_language: val
+                        .get("summaryTargetLanguage")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    updated_at: val.get("updatedAt").and_then(|v| v.as_u64()),
+                })
+            });
+
+        let from_session_json: Option<SessionSummarySync> = fs::read_to_string(&session_file)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|val| {
+                let md = val.get("summaryMarkdown").and_then(|v| v.as_str())?;
+                if md.trim().is_empty() {
+                    return None;
+                }
+                Some(SessionSummarySync {
+                    summary_markdown: md.to_string(),
+                    summary_template_id: val
+                        .get("summaryTemplateId")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    summary_target_language: val
+                        .get("summaryTargetLanguage")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    updated_at: val.get("summaryUpdatedAt").and_then(|v| v.as_u64()),
+                })
+            });
+
+        match (from_summary_json, from_session_json) {
+            (Some(mcp_sum), Some(sess_sum)) => {
+                // 比较时间戳，保留最新一份（避免旧 summary.json 覆盖桌面端新总结）
+                let mcp_ts = mcp_sum.updated_at.unwrap_or(0);
+                let sess_ts = sess_sum.updated_at.unwrap_or(0);
+                if sess_ts > mcp_ts {
+                    return Ok(Some(sess_sum));
+                }
+                return Ok(Some(mcp_sum));
             }
+            (Some(mcp_sum), None) => return Ok(Some(mcp_sum)),
+            (None, Some(sess_sum)) => return Ok(Some(sess_sum)),
+            (None, None) => {}
         }
+
         let md_file = dir.join("summary.md");
         if let Ok(md) = fs::read_to_string(&md_file) {
             if !md.trim().is_empty() {

@@ -58,6 +58,7 @@ interface SessionJson {
     endMs: number;
     text: string;
     translation?: string;
+    language?: string;
   }>;
   summaryMarkdown?: string;
   summaryTemplateId?: string;
@@ -138,7 +139,7 @@ function readSession(sessionId: string): SessionJson | null {
 
 const server = new McpServer({
   name: 'voice-kitchen-mcp',
-  version: '1.2.6',
+  version: '1.2.7',
 });
 
 server.tool(
@@ -165,6 +166,9 @@ server.tool(
               const queueMap = new Map(readLiveQueue(s.id).map((q) => [q.segmentId, q]));
               const pendingSegmentCount = (s.segments || []).filter((seg) => {
                 if (seg.translation) return false;
+                if (seg.language && s.targetLanguage && seg.language === s.targetLanguage) {
+                  return false;
+                }
                 const queued = queueMap.get(seg.id);
                 if (!queued) return true;
                 return queued.sourceText !== undefined && queued.sourceText !== seg.text;
@@ -345,6 +349,9 @@ server.tool(
     const segments = session.segments || [];
     const pending = segments.filter((s) => {
       if (s.translation) return false;
+      if (s.language && session.targetLanguage && s.language === session.targetLanguage) {
+        return false;
+      }
       const queued = queueMap.get(s.id);
       if (!queued) return true;
       return queued.sourceText !== undefined && queued.sourceText !== s.text;

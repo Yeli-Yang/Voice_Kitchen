@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { detectTextLanguage, shouldSkipTranslation } from '../src/config/languages';
 import { isLikelyCompleteEndpointUrl } from '../src/components/settings/useAutoVerify';
 import { executeFailoverChain } from '../src/services/failover';
 import { LocalWhisperStreamSession } from '../src/services/stt/local-whisper-stream';
@@ -425,5 +426,55 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
     expect(finals.length).toBe(1);
     expect(finals[0]?.channel).toBe('mic');
     expect(finals[0]?.text).toBe('你好世界，测试流式字幕');
+  });
+
+  it('auto-detects 4 languages (including code-switching) and skips same-language live translation', () => {
+    expect(detectTextLanguage('你好，今天我们来讨论新版本发布')).toBe('zh-CN');
+    expect(detectTextLanguage('这个 API 的 latency 太高了，我们明天 sync 一下')).toBe('zh-CN');
+    expect(detectTextLanguage('今日のミーティングを始めましょう')).toBe('ja-JP');
+    expect(detectTextLanguage('Buongiorno, possiamo rivedere questo progetto oggi perché è molto importante.')).toBe('it-IT');
+    expect(detectTextLanguage("Let's review the API latency and ship tomorrow.")).toBe('en-US');
+    expect(detectTextLanguage('12345')).toBeNull();
+
+    // Auto-skip when detected language matches targetLanguage
+    expect(
+      shouldSkipTranslation({
+        text: '这个 API 的 latency 太高了，我们明天 sync 一下',
+        targetLanguage: 'zh-CN',
+        sourceLanguage: 'auto',
+      }),
+    ).toBe(true);
+    // Translate when foreign language differs from targetLanguage
+    expect(
+      shouldSkipTranslation({
+        text: "Let's review the Q4 roadmap together.",
+        targetLanguage: 'zh-CN',
+        sourceLanguage: 'auto',
+      }),
+    ).toBe(false);
+    expect(
+      shouldSkipTranslation({
+        text: '今日のミーティングを始めましょう',
+        targetLanguage: 'zh-CN',
+        sourceLanguage: 'auto',
+      }),
+    ).toBe(false);
+    // Respect STT-provided detectedLanguage
+    expect(
+      shouldSkipTranslation({
+        text: 'OK',
+        targetLanguage: 'zh-CN',
+        detectedLanguage: 'zh-CN',
+        sourceLanguage: 'auto',
+      }),
+    ).toBe(true);
+    // Skip pure numbers/punctuation
+    expect(
+      shouldSkipTranslation({
+        text: '2026-12-06',
+        targetLanguage: 'zh-CN',
+        sourceLanguage: 'auto',
+      }),
+    ).toBe(true);
   });
 });

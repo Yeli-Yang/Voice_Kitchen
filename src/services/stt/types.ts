@@ -1,4 +1,5 @@
 import type {
+  SourceLanguageCode,
   SttProviderConfig,
   SttProviderId,
   SupportedLanguageCode,
@@ -7,11 +8,12 @@ import type {
 export interface SttTranscribeOptions {
   providerId: SttProviderId;
   config: SttProviderConfig;
-  language: SupportedLanguageCode;
+  language: SourceLanguageCode;
   wav16kMono: Uint8Array;
 }
 
 export interface SttTranscribeResult {
   text: string;
   speakerId?: string;
+  detectedLanguage?: SupportedLanguageCode;
 }

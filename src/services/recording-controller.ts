@@ -1,5 +1,6 @@
 import { useAppStore, evaluateStoreCapabilities } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
+import { detectTextLanguage, shouldSkipTranslation } from '../config/languages';
 import { executeFailoverChain } from './failover';
 import { getEffectiveAiChain, getEffectiveSttChain } from './provider-registry';
 import {
@@ -724,6 +725,7 @@ export async function startRecordingSession(): Promise<void> {
           startMs: number,
           endMs: number,
           cloudSpeakerId?: string,
+          detectedLanguage?: SupportedLanguageCode,
         ) => {
           useRuntimeStore.getState().setInterimSegment(channel, null);
           const curState = useAppStore.getState();
@@ -751,12 +753,25 @@ export async function startRecordingSession(): Promise<void> {
 
           const curAiChain = getEffectiveAiChain(curState, bridge.isDesktop);
           const isMcp = curAiChain[0]?.baseId === 'claude-code-mcp';
+          const skipTranslate = shouldSkipTranslation({
+            text,
+            targetLanguage: curState.settings.targetLanguage,
+            detectedLanguage,
+            sourceLanguage: curState.settings.sourceLanguage,
+          });
           const willTranslate =
             curState.settings.liveTranslateEnabled &&
             curCaps.aiReady &&
-            !isMcp;
+            !isMcp &&
+            !skipTranslate;
           const clearForMcp =
-            curState.settings.liveTranslateEnabled && isMcp;
+            curState.settings.liveTranslateEnabled && isMcp && !skipTranslate;
+          const segLanguage: SupportedLanguageCode =
+            detectedLanguage ??
+            detectTextLanguage(text) ??
+            (curState.settings.sourceLanguage === 'auto'
+              ? curState.settings.targetLanguage
+              : curState.settings.sourceLanguage);
 
           commitFinalizedSttResult({
             sessionId,
@@ -767,7 +782,7 @@ export async function startRecordingSession(): Promise<void> {
             endMs,
             text,
             providerId: `${primaryStt.key}-stream`,
-            language: curState.settings.sourceLanguage,
+            language: segLanguage,
             willTranslate,
             clearForMcp,
           });
@@ -1051,12 +1066,25 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
       }
 
       const isMcp = aiChain[0]?.baseId === 'claude-code-mcp';
+      const skipTranslate = shouldSkipTranslation({
+        text: res.text,
+        targetLanguage: state.settings.targetLanguage,
+        detectedLanguage: res.detectedLanguage,
+        sourceLanguage: state.settings.sourceLanguage,
+      });
       const willTranslate =
         state.settings.liveTranslateEnabled &&
         caps.aiReady &&
-        !isMcp;
+        !isMcp &&
+        !skipTranslate;
       const clearForMcp =
-        state.settings.liveTranslateEnabled && isMcp;
+        state.settings.liveTranslateEnabled && isMcp && !skipTranslate;
+      const segLanguage: SupportedLanguageCode =
+        res.detectedLanguage ??
+        detectTextLanguage(res.text) ??
+        (state.settings.sourceLanguage === 'auto'
+          ? state.settings.targetLanguage
+          : state.settings.sourceLanguage);
 
       commitFinalizedSttResult({
         sessionId: chunk.sessionId,
@@ -1067,7 +1095,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
         endMs: chunk.endMs,
         text: res.text,
         providerId: usedStt.key,
-        language: state.settings.sourceLanguage,
+        language: segLanguage,
         willTranslate,
         clearForMcp,
       });
@@ -1109,6 +1137,20 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
       useRuntimeStore.getState().setPipelineStatus(null, null);
       if (!originalText && !translation) return;
 
+      const skipDirectTranslate =
+        originalText
+          ? shouldSkipTranslation({
+              text: originalText,
+              targetLanguage: state.settings.targetLanguage,
+              sourceLanguage: state.settings.sourceLanguage,
+            })
+          : false;
+      const directSegLang: SupportedLanguageCode =
+        (originalText ? detectTextLanguage(originalText) : null) ??
+        (state.settings.sourceLanguage === 'auto'
+          ? state.settings.targetLanguage
+          : state.settings.sourceLanguage);
+
       const seg: TranscriptSegment = {
         id: `seg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         speakerId,
@@ -1117,8 +1159,8 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
         startMs: chunk.startMs,
         endMs: chunk.endMs,
         text: originalText || '（原生音频直传识别）',
-        translation,
-        language: state.settings.sourceLanguage,
+        translation: skipDirectTranslate ? undefined : translation,
+        language: directSegLang,
         provider: `${usedAi.key}-audio`,
       };
       useAppStore.getState().appendSegment(chunk.sessionId, seg);
@@ -1330,6 +1372,10 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
           }
         }
 
+        const reSegLang: SupportedLanguageCode =
+          res.detectedLanguage ??
+          detectTextLanguage(res.text) ??
+          (session.sourceLanguage === 'auto' ? session.targetLanguage : session.sourceLanguage);
         results.push({
           id: `seg-re-${Date.now()}-${myIdx}`,
           speakerId: finalSpeakerId,
@@ -1338,7 +1384,7 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
           startMs: item.startMs,
           endMs: item.endMs,
           text: res.text,
-          language: session.sourceLanguage,
+          language: reSegLang,
           provider: usedStt.key,
         });
       }

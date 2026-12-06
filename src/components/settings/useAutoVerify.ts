@@ -41,6 +41,24 @@ const aiDiscoveryFingerprints = new Map<string, string>();
 const searchAttemptedFingerprints = new Map<string, string>();
 
 /**
+ * 清空某服务商配置时同步清理自动验证与模型发现指纹缓存，确保重新粘贴同一把 Key 时能正常重拉模型与复检。
+ */
+export function clearProviderVerifyCache(
+  kind: 'stt' | 'ai' | 'search',
+  providerKey: string,
+): void {
+  if (kind === 'stt') {
+    sttAttemptedFingerprints.delete(providerKey);
+    sttDiscoveryFingerprints.delete(providerKey);
+  } else if (kind === 'ai') {
+    aiAttemptedFingerprints.delete(providerKey);
+    aiDiscoveryFingerprints.delete(providerKey);
+  } else {
+    searchAttemptedFingerprints.delete(providerKey);
+  }
+}
+
+/**
  * 防止用户在输入自定义端点尚未输完（例如少打顶级域名）时自动带着密钥向错误域名发起探测请求。
  */
 export function isLikelyCompleteEndpointUrl(raw: string): boolean {

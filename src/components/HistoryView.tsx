@@ -12,7 +12,7 @@ import {
   RefreshCw,
   LayoutTemplate,
 } from 'lucide-react';
-import { getLanguageOption } from '../config/languages';
+import { getLanguageOption, getSourceLanguageLabel } from '../config/languages';
 import { exportSummaryToPdf } from '../services/export/pdf-export';
 import {
   buildDocxTranscript,
@@ -527,7 +527,7 @@ export function HistoryView() {
                   <div className="text-xs mt-1 flex flex-wrap gap-3" style={{ color: 'var(--vk-text-secondary)' }}>
                     <span>{new Date(session.createdAt).toLocaleString()}</span>
                     <span>
-                      {getLanguageOption(session.sourceLanguage).name} → {getLanguageOption(session.targetLanguage).name}
+                      {getSourceLanguageLabel(session.sourceLanguage)} → {getLanguageOption(session.targetLanguage).name}
                     </span>
                     <span>{session.segments.length} 条转写</span>
                     {sizeMb && <span>{sizeMb}</span>}

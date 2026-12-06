@@ -130,6 +130,16 @@ describe('MCP Server Single-Writer & Stitched Segment Re-Translation', () => {
             startMs: 2500,
             endMs: 5000,
             text: 'Let us review',
+            language: 'en-US',
+          },
+          {
+            id: 'seg-3',
+            speakerId: 'me',
+            speakerLabel: '我方',
+            startMs: 5200,
+            endMs: 7000,
+            text: '好的，我们现在开始吧',
+            language: 'zh-CN',
           },
         ],
       };

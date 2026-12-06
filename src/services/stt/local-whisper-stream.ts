@@ -1,5 +1,5 @@
 import { getLanguageOption } from '../../config/languages';
-import type { SupportedLanguageCode } from '../../types/domain';
+import type { SourceLanguageCode } from '../../types/domain';
 import { computeRms, encodeMono16kWav } from '../audio/wav-encoder';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import type { AzureStreamCallbacks } from './azure-stream';
@@ -16,7 +16,7 @@ export interface ActiveSttStreamSession {
 
 export interface LocalWhisperStreamOptions {
   model: string;
-  language: SupportedLanguageCode;
+  language: SourceLanguageCode;
   captureMic: boolean;
   captureSystem: boolean;
   echoGateEnabled: boolean;
@@ -334,14 +334,15 @@ export class LocalWhisperStreamSession implements ActiveSttStreamSession {
   }
 
   private async runLocalWhisper(samples: Float32Array): Promise<string> {
-    const lang = getLanguageOption(this.options.language);
+    const isAuto = this.options.language === 'auto';
+    const lang = isAuto ? null : getLanguageOption(this.options.language);
     const wavBytes = encodeMono16kWav(samples, SAMPLE_RATE);
     const res = await this.options.bridge.runLocalStt({
       provider: 'local-whisper',
       wavBytes,
-      language: lang.whisperCode,
+      language: isAuto ? 'auto' : lang!.whisperCode,
       model: this.options.model.trim() || 'ggml-base-q5_1',
-      promptHint: lang.whisperPromptHint,
+      promptHint: isAuto ? undefined : lang!.whisperPromptHint,
     });
     return sanitizeWhisperText(res.text || '');
   }

@@ -1,6 +1,14 @@
 import type * as SpeechSdkNamespace from 'microsoft-cognitiveservices-speech-sdk';
-import { getLanguageOption } from '../../config/languages';
-import type { SttProviderConfig, SupportedLanguageCode } from '../../types/domain';
+import {
+  AZURE_AUTO_DETECT_CANDIDATES,
+  getLanguageOption,
+  normalizeLanguageCode,
+} from '../../config/languages';
+import type {
+  SourceLanguageCode,
+  SttProviderConfig,
+  SupportedLanguageCode,
+} from '../../types/domain';
 import { computeRms } from '../audio/wav-encoder';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import { fetchAzureSpeechToken, resolveAzureStreamingTarget } from './azure';
@@ -15,6 +23,7 @@ export interface AzureStreamCallbacks {
     startMs: number,
     endMs: number,
     speakerId?: string,
+    detectedLanguage?: SupportedLanguageCode,
   ) => void;
   onStatus?: (message: string) => void;
   onFallback?: (channel: 'mic' | 'sys', reason: string) => void;
@@ -23,7 +32,7 @@ export interface AzureStreamCallbacks {
 interface AzureStreamOptions {
   providerId: 'azure-china' | 'azure-global';
   config: SttProviderConfig;
-  language: SupportedLanguageCode;
+  language: SourceLanguageCode;
   captureMic: boolean;
   captureSystem: boolean;
   echoGateEnabled: boolean;
@@ -116,13 +125,19 @@ export class AzureDualStreamSession {
       this.options.config.endpoint,
     );
     this.resolvedTarget = target;
-    const azureLang = getLanguageOption(this.options.language).azureCode;
+    const isAutoLang = this.options.language === 'auto';
+    const azureLang = isAutoLang ? 'auto' : getLanguageOption(this.options.language).azureCode;
 
     if (this.options.captureMic) {
       await this.startMicTrack(sdk, target, key, authToken, azureLang);
     }
     if (this.options.captureSystem) {
-      await this.startSystemTrack(sdk, target, key, authToken, azureLang);
+      if (isAutoLang) {
+        // 自动多语检测模式下，使用 4 语连续自动检测 SpeechRecognizer + 本地离线声纹聚类
+        await this.startSystemFallbackRecognizer(sdk, target, key, authToken, azureLang);
+      } else {
+        await this.startSystemTrack(sdk, target, key, authToken, azureLang);
+      }
     }
 
     if (authToken) {
@@ -166,10 +181,46 @@ export class AzureDualStreamSession {
         cfg.authorizationToken = authToken;
       }
     }
-    cfg.speechRecognitionLanguage = azureLang;
+    if (azureLang === 'auto') {
+      cfg.setProperty(sdk.PropertyId.SpeechServiceConnection_LanguageIdMode, 'Continuous');
+    } else {
+      cfg.speechRecognitionLanguage = azureLang;
+    }
     cfg.setProperty(sdk.PropertyId.SpeechServiceConnection_InitialSilenceTimeoutMs, '60000');
     cfg.setProperty(sdk.PropertyId.SpeechServiceConnection_EndSilenceTimeoutMs, '650');
     return cfg;
+  }
+
+  private createSpeechRecognizer(
+    sdk: SpeechSdkType,
+    speechConfig: SpeechSdkNamespace.SpeechConfig,
+    audioConfig: SpeechSdkNamespace.AudioConfig,
+    azureLang: string,
+  ): SpeechSdkNamespace.SpeechRecognizer {
+    if (azureLang === 'auto') {
+      const autoDetect = sdk.AutoDetectSourceLanguageConfig.fromLanguages(
+        AZURE_AUTO_DETECT_CANDIDATES,
+      );
+      return sdk.SpeechRecognizer.FromConfig(speechConfig, autoDetect, audioConfig);
+    }
+    return new sdk.SpeechRecognizer(speechConfig, audioConfig);
+  }
+
+  private extractDetectedLanguage(
+    sdk: SpeechSdkType,
+    result: SpeechSdkNamespace.SpeechRecognitionResult,
+    azureLang: string,
+  ): SupportedLanguageCode | undefined {
+    if (azureLang !== 'auto') return undefined;
+    try {
+      const detected = sdk.AutoDetectSourceLanguageResult.fromResult(result)?.language;
+      if (detected) {
+        return normalizeLanguageCode(detected);
+      }
+    } catch {
+      // ignore SDK property absence
+    }
+    return undefined;
   }
 
   private async startMicTrack(
@@ -183,7 +234,7 @@ export class AzureDualStreamSession {
     const format = sdk.AudioStreamFormat.getWaveFormatPCM(16000, 16, 1);
     const pushStream = sdk.AudioInputStream.createPushStream(format);
     const audioConfig = sdk.AudioConfig.fromStreamInput(pushStream);
-    const recognizer = new sdk.SpeechRecognizer(speechConfig, audioConfig);
+    const recognizer = this.createSpeechRecognizer(sdk, speechConfig, audioConfig, azureLang);
 
     const handle: TrackHandle = {
       channel: 'mic',
@@ -212,7 +263,8 @@ export class AzureDualStreamSession {
           const durMs = Math.max(400, Math.round((ev.result.duration ?? 0) / 10_000));
           const endMs = this.lastTimestampMs > 0 ? this.lastTimestampMs : offsetMs + durMs;
           const startMs = Math.max(0, endMs - durMs);
-          this.options.callbacks.onFinal('mic', text, startMs, endMs);
+          const detectedLang = this.extractDetectedLanguage(sdk, ev.result, azureLang);
+          this.options.callbacks.onFinal('mic', text, startMs, endMs, undefined, detectedLang);
         } else {
           this.options.callbacks.onInterim('mic', '');
         }
@@ -378,7 +430,7 @@ export class AzureDualStreamSession {
     const format = sdk.AudioStreamFormat.getWaveFormatPCM(16000, 16, 1);
     const pushStream = sdk.AudioInputStream.createPushStream(format);
     const audioConfig = sdk.AudioConfig.fromStreamInput(pushStream);
-    const recognizer = new sdk.SpeechRecognizer(speechConfig, audioConfig);
+    const recognizer = this.createSpeechRecognizer(sdk, speechConfig, audioConfig, azureLang);
 
     const handle: TrackHandle = {
       channel: 'sys',
@@ -407,7 +459,8 @@ export class AzureDualStreamSession {
           const durMs = Math.max(400, Math.round((ev.result.duration ?? 0) / 10_000));
           const endMs = this.lastTimestampMs > 0 ? this.lastTimestampMs : offsetMs + durMs;
           const startMs = Math.max(0, endMs - durMs);
-          this.options.callbacks.onFinal('sys', text, startMs, endMs);
+          const detectedLang = this.extractDetectedLanguage(sdk, ev.result, azureLang);
+          this.options.callbacks.onFinal('sys', text, startMs, endMs, undefined, detectedLang);
         } else {
           this.options.callbacks.onInterim('sys', '');
         }

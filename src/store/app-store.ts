@@ -27,7 +27,7 @@ import {
   supportsNativeWebSearch,
 } from '../config/ai-providers';
 import { BUILTIN_TEMPLATES } from '../config/templates';
-import { normalizeLanguageCode } from '../config/languages';
+import { normalizeLanguageCode, normalizeSourceLanguageCode } from '../config/languages';
 import { EXTERNAL_SEARCH_PROVIDERS, LLM_NATIVE_SEARCH_ID } from '../services/ai/web-search';
 import {
   getEffectiveAiChain,
@@ -814,7 +814,7 @@ export const useAppStore = create<AppState>()(
         liveStreamingSttEnabled: true,
         offlineVoiceprintEnabled: true,
         liveTranslateEnabled: false,
-        sourceLanguage: 'zh-CN',
+        sourceLanguage: 'auto',
         targetLanguage: 'zh-CN',
         summaryTargetLanguage: 'zh-CN',
         exportDirectory: '',
@@ -931,7 +931,7 @@ export const useAppStore = create<AppState>()(
           for (const s of incoming) {
             map.set(s.id, {
               ...s,
-              sourceLanguage: normalizeLanguageCode(s.sourceLanguage, 'zh-CN'),
+              sourceLanguage: normalizeSourceLanguageCode(s.sourceLanguage, 'auto'),
               targetLanguage: normalizeLanguageCode(s.targetLanguage, 'zh-CN'),
               summaryTargetLanguage: s.summaryTargetLanguage
                 ? normalizeLanguageCode(s.summaryTargetLanguage, 'zh-CN')
@@ -1238,7 +1238,7 @@ export const useAppStore = create<AppState>()(
         const mergedSettings: SystemSettings = {
           ...currentState.settings,
           ...(persisted.settings ?? {}),
-          sourceLanguage: normalizeLanguageCode(persisted.settings?.sourceLanguage, 'zh-CN'),
+          sourceLanguage: normalizeSourceLanguageCode(persisted.settings?.sourceLanguage, 'auto'),
           targetLanguage: normalizeLanguageCode(persisted.settings?.targetLanguage, 'zh-CN'),
           summaryTargetLanguage: normalizeLanguageCode(
             persisted.settings?.summaryTargetLanguage,

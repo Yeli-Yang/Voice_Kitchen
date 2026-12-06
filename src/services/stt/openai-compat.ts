@@ -49,7 +49,8 @@ export async function transcribeWithRestMultipart(
 ): Promise<SttTranscribeResult> {
   const { providerId, config, language, wav16kMono } = options;
   const meta = getSttProviderMeta(providerId);
-  const lang = getLanguageOption(language);
+  const isAuto = language === 'auto';
+  const lang = isAuto ? null : getLanguageOption(language);
   const url = config.endpoint.trim() || meta.defaultEndpoint || '';
 
   if (!url) {
@@ -62,6 +63,13 @@ export async function transcribeWithRestMultipart(
   }
 
   if (providerId === 'elevenlabs') {
+    const extraFields: Record<string, string> = {
+      model_id: modelName,
+      diarize: 'true',
+    };
+    if (!isAuto && lang) {
+      extraFields.language_code = lang.whisperCode;
+    }
     const resp = await bridge.proxyHttp({
       url,
       method: 'POST',
@@ -73,11 +81,7 @@ export async function transcribeWithRestMultipart(
         filename: 'chunk.wav',
         mimeType: 'audio/wav',
         fileBase64: uint8ArrayToBase64(wav16kMono),
-        extraFields: {
-          model_id: modelName,
-          language_code: lang.whisperCode,
-          diarize: 'true',
-        },
+        extraFields,
       },
     });
     if (!resp.ok) {
@@ -91,6 +95,12 @@ export async function transcribeWithRestMultipart(
   }
 
   if (providerId === 'xai') {
+    const extraFields: Record<string, string> = {
+      model: modelName,
+    };
+    if (!isAuto && lang) {
+      extraFields.language = lang.whisperCode;
+    }
     const resp = await bridge.proxyHttp({
       url,
       method: 'POST',
@@ -102,10 +112,7 @@ export async function transcribeWithRestMultipart(
         filename: 'chunk.wav',
         mimeType: 'audio/wav',
         fileBase64: uint8ArrayToBase64(wav16kMono),
-        extraFields: {
-          model: modelName,
-          language: lang.whisperCode,
-        },
+        extraFields,
       },
     });
     if (!resp.ok) {
@@ -125,10 +132,12 @@ export async function transcribeWithRestMultipart(
 
   const extraFields: Record<string, string> = {
     model: modelName,
-    language: lang.whisperCode,
   };
-  if (providerId !== 'mistral' && lang.whisperPromptHint.trim()) {
-    extraFields.prompt = lang.whisperPromptHint;
+  if (!isAuto && lang) {
+    extraFields.language = lang.whisperCode;
+    if (providerId !== 'mistral' && lang.whisperPromptHint.trim()) {
+      extraFields.prompt = lang.whisperPromptHint;
+    }
   }
 
   const resp = await bridge.proxyHttp({

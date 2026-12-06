@@ -289,7 +289,7 @@ pub async fn run_local_stt(
         }
 
         if provider == "faster-whisper" {
-            let py_script = "import sys; from faster_whisper import WhisperModel; m = WhisperModel(sys.argv[1], compute_type='int8'); segs, _ = m.transcribe(sys.argv[2], language=sys.argv[3]); print(''.join(s.text for s in segs))";
+            let py_script = "import sys; from faster_whisper import WhisperModel; m = WhisperModel(sys.argv[1], compute_type='int8'); lang = None if sys.argv[3] in ('', 'auto') else sys.argv[3]; segs, _ = m.transcribe(sys.argv[2], language=lang); print(''.join(s.text for s in segs))";
             let model_arg = if safe_model.is_empty() {
                 "base".to_string()
             } else {

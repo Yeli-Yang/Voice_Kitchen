@@ -1,5 +1,5 @@
 import type { Paragraph as DocxParagraph } from 'docx';
-import { getLanguageOption } from '../../config/languages';
+import { getLanguageOption, getSourceLanguageLabel } from '../../config/languages';
 import type { RecordingSession } from '../../types/domain';
 import { formatTimestamp, sanitizeFilename } from '../../utils/time';
 
@@ -9,7 +9,7 @@ export { formatTimestamp, sanitizeFilename };
  * 导出 STT 文本为 Markdown (.md)
  */
 export function buildMarkdownTranscript(session: RecordingSession): string {
-  const srcLang = getLanguageOption(session.sourceLanguage).name;
+  const srcLang = getSourceLanguageLabel(session.sourceLanguage);
   const tgtLang = getLanguageOption(session.targetLanguage).name;
   const created = new Date(session.createdAt).toLocaleString();
 
@@ -56,7 +56,7 @@ export function buildMarkdownTranscript(session: RecordingSession): string {
  */
 export async function buildDocxTranscript(session: RecordingSession): Promise<Uint8Array> {
   const { Document, HeadingLevel, Packer, Paragraph, TextRun } = await import('docx');
-  const srcLang = getLanguageOption(session.sourceLanguage).name;
+  const srcLang = getSourceLanguageLabel(session.sourceLanguage);
   const tgtLang = getLanguageOption(session.targetLanguage).name;
   const created = new Date(session.createdAt).toLocaleString();
 

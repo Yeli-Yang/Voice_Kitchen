@@ -16,7 +16,7 @@ import {
   FallbackRoleBadge,
   LocalBadge,
 } from '../SpringPrimitives';
-import { useSttAutoVerify } from './useAutoVerify';
+import { clearProviderVerifyCache, useSttAutoVerify } from './useAutoVerify';
 
 export function SttProvidersPanel() {
   const bridge = getPlatformBridge();
@@ -122,6 +122,7 @@ export function SttProvidersPanel() {
     } else {
       updateSttConfig(current.baseId as SttProviderId, cleared);
     }
+    clearProviderVerifyCache('stt', current.key);
     if (inChainIdx >= 0) {
       setSttFailoverChain(sttFailoverChain.filter((k) => k !== current.key));
     }

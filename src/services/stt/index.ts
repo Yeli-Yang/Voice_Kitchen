@@ -1,6 +1,6 @@
 import { getLanguageOption } from '../../config/languages';
 import { getSttProviderMeta } from '../../config/stt-providers';
-import type { SttProviderConfig, SttProviderId, SupportedLanguageCode } from '../../types/domain';
+import type { SourceLanguageCode, SttProviderConfig, SttProviderId } from '../../types/domain';
 import { encodeMono16kWav } from '../audio/wav-encoder';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import { transcribeWithAzure } from './azure';
@@ -23,14 +23,15 @@ export async function transcribeAudioChunk(
     providerId === 'local-command' ||
     (providerId === 'faster-whisper' && !config.endpoint.trim())
   ) {
-    const lang = getLanguageOption(language);
+    const isAuto = language === 'auto';
+    const lang = isAuto ? null : getLanguageOption(language);
     return await bridge.runLocalStt({
       provider: providerId,
       wavBytes: wav16kMono,
-      language: lang.whisperCode,
+      language: isAuto ? 'auto' : lang!.whisperCode,
       model: config.model.trim() || (providerId === 'local-whisper' ? 'ggml-base-q5_1' : 'base'),
       command: config.command,
-      promptHint: lang.whisperPromptHint,
+      promptHint: isAuto ? undefined : lang!.whisperPromptHint,
     });
   }
 
@@ -53,7 +54,7 @@ export async function transcribeAudioChunk(
 export async function testSttConnection(
   providerId: SttProviderId,
   config: SttProviderConfig,
-  language: SupportedLanguageCode,
+  language: SourceLanguageCode,
   bridge: PlatformBridge,
 ): Promise<string> {
   const meta = getSttProviderMeta(providerId);

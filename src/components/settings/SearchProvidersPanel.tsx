@@ -17,7 +17,7 @@ import {
   FallbackRoleBadge,
   LocalBadge,
 } from '../SpringPrimitives';
-import { useSearchAutoVerify } from './useAutoVerify';
+import { clearProviderVerifyCache, useSearchAutoVerify } from './useAutoVerify';
 
 export function SearchProvidersPanel() {
   const bridge = getPlatformBridge();
@@ -129,6 +129,7 @@ export function SearchProvidersPanel() {
     } else {
       updateSearchConfig(current.baseType as ExternalSearchProviderId, cleared);
     }
+    clearProviderVerifyCache('search', current.key);
     if (inChainIdx >= 0) {
       setSearchFailoverChain(searchFailoverChain.filter((k) => k !== current.key));
     }

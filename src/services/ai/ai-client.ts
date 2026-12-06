@@ -1,8 +1,9 @@
 import { getAiProviderMeta, supportsNativeWebSearch } from '../../config/ai-providers';
-import { getLanguageOption } from '../../config/languages';
+import { getLanguageOption, getSourceLanguageLabel } from '../../config/languages';
 import type {
   AiProviderConfig,
   AiProviderId,
+  SourceLanguageCode,
   SummaryTemplate,
   SupportedLanguageCode,
   TranscriptSegment,
@@ -546,11 +547,14 @@ export function parseSseChatContent(raw: string): string {
 export async function translateTextWithAi(
   opts: AiRunOptions,
   text: string,
-  sourceLang: SupportedLanguageCode,
+  sourceLang: SourceLanguageCode,
   targetLang: SupportedLanguageCode,
   recentContext?: Array<{ text: string; translation?: string }>,
 ): Promise<string> {
-  const src = getLanguageOption(sourceLang).name;
+  const srcDesc =
+    sourceLang === 'auto'
+      ? '自动识别的源语言（可能包含中/英/意/日多语混说）'
+      : getLanguageOption(sourceLang).name;
   const tgt = getLanguageOption(targetLang).name;
   const ctxLines =
     recentContext && recentContext.length > 0
@@ -561,23 +565,24 @@ export async function translateTextWithAi(
       : '';
   return await runAiTextCompletion(
     opts,
-    '你是实时同声传译译员。仅输出当前句自然流畅的目标语言译文，不要解释、不加引号、不重复上下文。',
-    `${ctxLines}请将以下${src}语音内容精准翻译成${tgt}：\n${text}`,
+    '你是实时同声传译译员。仅输出当前句自然流畅的目标语言译文，不要解释、不加引号、不重复上下文；若原文已完全属于目标语言，请原样返回。',
+    `${ctxLines}请将以下${srcDesc}语音内容精准翻译成${tgt}：\n${text}`,
   );
 }
 
 export async function translateAudioDirectWithAi(
   opts: AiRunOptions,
   wav16kMono: Uint8Array,
-  sourceLang: SupportedLanguageCode,
+  sourceLang: SourceLanguageCode,
   targetLang: SupportedLanguageCode,
 ): Promise<{ originalText: string; translation: string }> {
-  const src = getLanguageOption(sourceLang).name;
+  const srcDesc =
+    sourceLang === 'auto' ? '自动识别（可能是中/英/意/日或多语混说）' : getLanguageOption(sourceLang).name;
   const tgt = getLanguageOption(targetLang).name;
   const raw = await runAiAudioCompletion(
     opts,
-    '你是实时语音多模态翻译引擎。听取音频后以 JSON 返回：{"original":"听写原文","translation":"目标语言译文"}。仅返回 JSON。',
-    `音频源语言可能是${src}，请听写并翻译成${tgt}。`,
+    '你是实时语音多模态翻译引擎。听取音频后以 JSON 返回：{"original":"听写原文","translation":"目标语言译文"}。若原文已属于目标语言，translation 留空字符串。仅返回 JSON。',
+    `音频源语言可能是${srcDesc}，请听写并翻译成${tgt}。`,
     wav16kMono,
   );
   try {
@@ -648,7 +653,7 @@ export function parseSummaryTitleTag(rawText: string): { title?: string; body: s
 export async function summarizeSessionWithAi(params: {
   opts: AiRunOptions;
   template: SummaryTemplate;
-  sourceLang: SupportedLanguageCode;
+  sourceLang: SourceLanguageCode;
   targetLang: SupportedLanguageCode;
   segments: TranscriptSegment[];
   wavBytes?: Uint8Array;
@@ -666,7 +671,7 @@ export async function summarizeSessionWithAi(params: {
   webSearchUsed?: 'native' | 'external';
   citations?: WebSearchCitation[];
 }> {
-  const src = getLanguageOption(params.sourceLang).name;
+  const src = getSourceLanguageLabel(params.sourceLang);
   const tgt = getLanguageOption(params.targetLang).name;
 
   const transcriptText = params.segments

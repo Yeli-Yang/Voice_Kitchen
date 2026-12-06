@@ -18,7 +18,7 @@ import {
   RotateCcw,
   Search,
 } from 'lucide-react';
-import { SUPPORTED_LANGUAGES } from '../config/languages';
+import { SOURCE_LANGUAGE_OPTIONS, SUPPORTED_LANGUAGES } from '../config/languages';
 import {
   resolvePrimaryAiDisplay,
   resolvePrimarySttDisplay,
@@ -437,14 +437,17 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1.5 text-xs">
+          <div
+            className="inline-flex items-center gap-1.5 text-xs"
+            title="默认自动识别中/英/意/日及多语混说；与目标翻译语言一致的句子会自动免译"
+          >
             <span className="font-medium shrink-0" style={{ color: 'var(--vk-text-secondary)' }}>
               源：
             </span>
             <AppleSelect
               ariaLabel="源语言"
               value={settings.sourceLanguage}
-              options={SUPPORTED_LANGUAGES.map((l) => ({ value: l.code, label: l.name }))}
+              options={SOURCE_LANGUAGE_OPTIONS.map((l) => ({ value: l.code, label: l.name }))}
               onChange={(val) =>
                 updateSettings({ sourceLanguage: val as typeof settings.sourceLanguage })
               }

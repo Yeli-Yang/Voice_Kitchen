@@ -24,7 +24,7 @@ import {
   MultimodalBadge,
   WebSearchBadge,
 } from '../SpringPrimitives';
-import { useAiAutoVerify } from './useAutoVerify';
+import { clearProviderVerifyCache, useAiAutoVerify } from './useAutoVerify';
 
 export function AiProvidersPanel() {
   const bridge = getPlatformBridge();
@@ -168,6 +168,7 @@ export function AiProvidersPanel() {
     } else {
       updateAiConfig(current.baseId as AiProviderId, cleared);
     }
+    clearProviderVerifyCache('ai', current.key);
     if (inChainIdx >= 0) {
       setAiFailoverChain(aiFailoverChain.filter((k) => k !== current.key));
     }

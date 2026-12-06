@@ -1,4 +1,5 @@
 export type SupportedLanguageCode = 'zh-CN' | 'en-US' | 'it-IT' | 'ja-JP';
+export type SourceLanguageCode = 'auto' | SupportedLanguageCode;
 
 export type SttProviderId =
   | 'azure-china'
@@ -198,7 +199,7 @@ export interface RecordingSession {
   title: string;
   createdAt: number;
   durationMs: number;
-  sourceLanguage: SupportedLanguageCode;
+  sourceLanguage: SourceLanguageCode;
   targetLanguage: SupportedLanguageCode;
   sampleRate: number;
   channels: number;
@@ -242,7 +243,7 @@ export interface SystemSettings {
   liveStreamingSttEnabled?: boolean;
   offlineVoiceprintEnabled?: boolean;
   liveTranslateEnabled: boolean;
-  sourceLanguage: SupportedLanguageCode;
+  sourceLanguage: SourceLanguageCode;
   targetLanguage: SupportedLanguageCode;
   summaryTargetLanguage?: SupportedLanguageCode;
   exportDirectory: string;
