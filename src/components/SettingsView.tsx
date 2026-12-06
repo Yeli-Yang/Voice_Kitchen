@@ -12,7 +12,7 @@ const SETTINGS_TABS: Array<{ id: SettingsSubTab; label: string; icon: typeof Rou
   { id: 'stt', label: '语音转写', icon: Cpu },
   { id: 'ai', label: 'AI 大模型', icon: Sparkles },
   { id: 'search', label: '联网搜索', icon: Globe },
-  { id: 'routing', label: 'Failover 配置', icon: Route },
+  { id: 'routing', label: 'Fallback 配置', icon: Route },
   { id: 'system', label: '系统', icon: Sliders },
 ];
 
@@ -44,6 +44,7 @@ export function SettingsView() {
               <button
                 key={tab.id}
                 type="button"
+                data-tour={`settings-tab-${tab.id}`}
                 onClick={() => setSettingsSubTab(tab.id)}
                 className="relative vk-pressable px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
                 style={{

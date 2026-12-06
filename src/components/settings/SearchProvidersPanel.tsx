@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { AlertCircle, Check, CheckCircle2, ExternalLink, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, Eraser, ExternalLink, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { supportsNativeWebSearch } from '../../config/ai-providers';
 import { getExternalSearchProviderMeta, LLM_NATIVE_SEARCH_ID } from '../../services/ai/web-search';
 import { getPlatformBridge } from '../../services/platform';
@@ -11,7 +11,12 @@ import {
 } from '../../services/provider-registry';
 import { useAppStore } from '../../store/app-store';
 import type { ExternalSearchProviderId, SearchProviderConfig } from '../../types/domain';
-import { APPLE_SPRING_CRISP, FreeBadge, LocalBadge } from '../SpringPrimitives';
+import {
+  APPLE_SPRING_CRISP,
+  AppleSelect,
+  FallbackRoleBadge,
+  LocalBadge,
+} from '../SpringPrimitives';
 import { useSearchAutoVerify } from './useAutoVerify';
 
 export function SearchProvidersPanel() {
@@ -108,6 +113,27 @@ export function SearchProvidersPanel() {
     }
   };
 
+  const handleClearConfig = () => {
+    if (isNative) return;
+    const cleared: Partial<SearchProviderConfig> = {
+      apiKey: '',
+      endpoint: '',
+      maxResults: 5,
+      verified: undefined,
+      verifiedAt: undefined,
+      lastCheckMessage: undefined,
+      lastCheckError: undefined,
+    };
+    if (current.isCustom) {
+      updateCustomSearchProvider(current.key, { config: cleared });
+    } else {
+      updateSearchConfig(current.baseType as ExternalSearchProviderId, cleared);
+    }
+    if (inChainIdx >= 0) {
+      setSearchFailoverChain(searchFailoverChain.filter((k) => k !== current.key));
+    }
+  };
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
       {/* 左侧联网搜索提供商 */}
@@ -167,21 +193,10 @@ export function SearchProvidersPanel() {
                     <span className="text-xs font-semibold truncate">{item.name}</span>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    {!item.isCustom &&
-                      !isItemNative &&
-                      (isLocalSearchProvider(item.baseType) ? (
-                        <LocalBadge />
-                      ) : sMeta.isFree ? (
-                        <FreeBadge />
-                      ) : null)}
-                    {chainIdx >= 0 && (
-                      <span
-                        className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0"
-                        style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
-                      >
-                        {chainIdx === 0 ? '主用' : `备#${chainIdx + 1}`}
-                      </span>
+                    {!item.isCustom && !isItemNative && isLocalSearchProvider(item.baseType) && (
+                      <LocalBadge />
                     )}
+                    {chainIdx >= 0 && <FallbackRoleBadge index={chainIdx} />}
                   </div>
                 </div>
                 <div className="text-[11px] truncate pl-4 mt-0.5" style={{ color: 'var(--vk-text-tertiary)' }}>
@@ -272,6 +287,18 @@ export function SearchProvidersPanel() {
                 <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
               </button>
             )}
+            {!isNative && (
+              <button
+                type="button"
+                onClick={handleClearConfig}
+                title="清空当前搜索配置并移出 Fallback 链"
+                className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border"
+                style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
+              >
+                <Eraser className="w-3.5 h-3.5" />
+                清空配置
+              </button>
+            )}
             <button
               type="button"
               onClick={toggleInChain}
@@ -283,7 +310,7 @@ export function SearchProvidersPanel() {
               }}
             >
               {inChainIdx >= 0 ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-              {inChainIdx >= 0 ? `容灾链中 (${inChainIdx === 0 ? '主用' : `备#${inChainIdx + 1}`})` : '加入容灾链'}
+              {inChainIdx >= 0 ? `应用中 (${inChainIdx === 0 ? 'main' : `fallback：${inChainIdx}`})` : '加入 Fallback'}
             </button>
             {current.isCustom && (
               <button
@@ -330,7 +357,7 @@ export function SearchProvidersPanel() {
                 </div>
               ) : (
                 <div className="text-[11px]" style={{ color: 'var(--vk-text-tertiary)' }}>
-                  可在「AI 大模型」配置 Gemini / OpenAI / Claude / xAI，或在下方 Failover 链添加外置搜索引擎作为备选。
+                  可在「AI 大模型」配置 Gemini / OpenAI / Claude / xAI，或在 Fallback 链添加外置搜索引擎作为备选。
                 </div>
               )}
             </div>
@@ -351,21 +378,23 @@ export function SearchProvidersPanel() {
               />
             </label>
 
-            <label className="block space-y-1">
-              <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
+            <div className="block space-y-1">
+              <span className="font-medium block" style={{ color: 'var(--vk-text-secondary)' }}>
                 单次条数
               </span>
-              <select
-                value={current.config.maxResults || 5}
-                onChange={(e) => handlePatch({ maxResults: Number(e.target.value) || 5 })}
-                className="w-full px-3 py-2 rounded-xl border bg-transparent"
-                style={{ borderColor: 'var(--vk-border)' }}
-              >
-                <option value={3}>3 条</option>
-                <option value={5}>5 条</option>
-                <option value={8}>8 条</option>
-              </select>
-            </label>
+              <AppleSelect
+                ariaLabel="单次条数"
+                size="md"
+                className="w-full"
+                value={String(current.config.maxResults || 5)}
+                options={[
+                  { value: '3', label: '3 条' },
+                  { value: '5', label: '5 条' },
+                  { value: '8', label: '8 条' },
+                ]}
+                onChange={(val) => handlePatch({ maxResults: Number(val) || 5 })}
+              />
+            </div>
 
             <label className="block space-y-1 md:col-span-2">
               <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>

@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getAiProviderMeta, resolveAiAudioMultimodal } from '../../config/ai-providers';
+import {
+  getAiProviderMeta,
+  resolveAiAudioMultimodal,
+  supportsNativeWebSearch,
+} from '../../config/ai-providers';
 import { getSttProviderMeta } from '../../config/stt-providers';
 import { runAiTextCompletion } from '../../services/ai/ai-client';
 import {
@@ -119,10 +123,10 @@ export function useSttAutoVerify(params: {
     [providerKey, baseId, isCustom],
   );
 
-  const ensureInChainIfEmpty = useCallback(() => {
+  const appendToChainIfMissing = useCallback(() => {
     const store = useAppStore.getState();
-    if (store.sttFailoverChain.length === 0) {
-      store.setSttFailoverChain([providerKey]);
+    if (!store.sttFailoverChain.includes(providerKey)) {
+      store.setSttFailoverChain([...store.sttFailoverChain, providerKey]);
     }
   }, [providerKey]);
 
@@ -189,6 +193,7 @@ export function useSttAutoVerify(params: {
           lastCheckMessage: '本地命令已就绪（需点击授权后执行）',
           lastCheckError: undefined,
         });
+        appendToChainIfMissing();
       }
       return;
     }
@@ -220,7 +225,7 @@ export function useSttAutoVerify(params: {
         lastCheckMessage: msg,
         lastCheckError: undefined,
       });
-      ensureInChainIfEmpty();
+      appendToChainIfMissing();
     } catch (err) {
       if (reqSeqRef.current !== mySeq) return;
       patchConfig({
@@ -232,7 +237,7 @@ export function useSttAutoVerify(params: {
     } finally {
       if (reqSeqRef.current === mySeq) setChecking(false);
     }
-  }, [providerKey, baseId, config, fp, bridge, patchConfig, ensureInChainIfEmpty]);
+  }, [providerKey, baseId, config, fp, bridge, patchConfig, appendToChainIfMissing]);
 
   useEffect(() => {
     if (!isSttConfigComplete(baseId, config, bridge.isDesktop)) {
@@ -287,12 +292,16 @@ export function useAiAutoVerify(params: {
     [providerKey, baseId, isCustom],
   );
 
-  const ensureInChainIfEmpty = useCallback(() => {
+  const appendToChainIfMissing = useCallback(() => {
     const store = useAppStore.getState();
-    if (store.aiFailoverChain.length === 0) {
-      store.setAiFailoverChain([providerKey]);
+    if (!store.aiFailoverChain.includes(providerKey)) {
+      store.setAiFailoverChain([...store.aiFailoverChain, providerKey]);
     }
-  }, [providerKey]);
+    const nativeSearch = supportsNativeWebSearch(baseId, config.model || meta.defaultModel);
+    if (nativeSearch.supported && !store.searchFailoverChain.includes(LLM_NATIVE_SEARCH_ID)) {
+      store.setSearchFailoverChain([...store.searchFailoverChain, LLM_NATIVE_SEARCH_ID]);
+    }
+  }, [providerKey, baseId, config.model, meta.defaultModel]);
 
   const fp = aiFingerprint(baseId, config);
   const credFp = aiCredentialFingerprint(baseId, config);
@@ -428,7 +437,7 @@ export function useAiAutoVerify(params: {
         lastCheckMessage: `连接正常（${reply.slice(0, 24)}）`,
         lastCheckError: undefined,
       });
-      ensureInChainIfEmpty();
+      appendToChainIfMissing();
     } catch (err) {
       if (reqSeqRef.current !== mySeq) return;
       patchConfig({
@@ -440,7 +449,7 @@ export function useAiAutoVerify(params: {
     } finally {
       if (reqSeqRef.current === mySeq) setChecking(false);
     }
-  }, [providerKey, baseId, config, fp, bridge, patchConfig, ensureInChainIfEmpty]);
+  }, [providerKey, baseId, config, fp, bridge, patchConfig, appendToChainIfMissing]);
 
   useEffect(() => {
     if (!isAiConfigComplete(baseId, config, bridge.isDesktop)) {
@@ -495,16 +504,10 @@ export function useSearchAutoVerify(params: {
     [providerKey, baseType, isCustom],
   );
 
-  const ensureInChainIfEmpty = useCallback(() => {
+  const appendToChainIfMissing = useCallback(() => {
     const store = useAppStore.getState();
-    if (store.searchFailoverChain.length === 0) {
-      store.setSearchFailoverChain([providerKey]);
-    } else if (
-      store.searchFailoverChain.length === 1 &&
-      store.searchFailoverChain[0] === LLM_NATIVE_SEARCH_ID &&
-      providerKey !== LLM_NATIVE_SEARCH_ID
-    ) {
-      store.setSearchFailoverChain([LLM_NATIVE_SEARCH_ID, providerKey]);
+    if (!store.searchFailoverChain.includes(providerKey)) {
+      store.setSearchFailoverChain([...store.searchFailoverChain, providerKey]);
     }
   }, [providerKey]);
 
@@ -543,7 +546,7 @@ export function useSearchAutoVerify(params: {
         lastCheckMessage: msg,
         lastCheckError: undefined,
       });
-      ensureInChainIfEmpty();
+      appendToChainIfMissing();
     } catch (err) {
       if (reqSeqRef.current !== mySeq) return;
       patchConfig({
@@ -555,7 +558,7 @@ export function useSearchAutoVerify(params: {
     } finally {
       if (reqSeqRef.current === mySeq) setChecking(false);
     }
-  }, [providerKey, baseType, config, fp, bridge, patchConfig, ensureInChainIfEmpty]);
+  }, [providerKey, baseType, config, fp, bridge, patchConfig, appendToChainIfMissing]);
 
   useEffect(() => {
     if (baseType === LLM_NATIVE_SEARCH_ID || !isSearchConfigComplete(baseType, config)) {

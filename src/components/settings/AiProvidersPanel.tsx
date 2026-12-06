@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { AlertCircle, Check, CheckCircle2, ExternalLink, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, Eraser, ExternalLink, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
   getAiProviderMeta,
   resolveAiAudioMultimodal,
   resolveAiAudioMultimodalDetail,
+  supportsNativeWebSearch,
 } from '../../config/ai-providers';
 import { inspectOllamaModelAudioSupport } from '../../services/ai/model-discovery';
 import { getPlatformBridge } from '../../services/platform';
@@ -14,7 +15,15 @@ import {
 } from '../../services/provider-registry';
 import { useAppStore } from '../../store/app-store';
 import type { AiProviderConfig, AiProviderId } from '../../types/domain';
-import { APPLE_SPRING_CRISP, FreeBadge, LocalBadge, MultimodalBadge } from '../SpringPrimitives';
+import {
+  APPLE_SPRING_CRISP,
+  AppleSelect,
+  AppleSwitch,
+  FallbackRoleBadge,
+  LocalBadge,
+  MultimodalBadge,
+  WebSearchBadge,
+} from '../SpringPrimitives';
 import { useAiAutoVerify } from './useAutoVerify';
 
 export function AiProvidersPanel() {
@@ -139,6 +148,31 @@ export function AiProvidersPanel() {
     }
   };
 
+  const handleClearConfig = () => {
+    const cleared: Partial<AiProviderConfig> = {
+      apiKey: '',
+      endpoint:
+        current.isCustom || current.baseId === 'ollama' ? '' : (meta.defaultEndpoint ?? ''),
+      model: '',
+      cachedModels: undefined,
+      verified: undefined,
+      verifiedAt: undefined,
+      lastCheckMessage: undefined,
+      lastCheckError: undefined,
+      detectedAudioMultimodal: undefined,
+      detectedAudioMultimodalModel: undefined,
+      detectedAudioMultimodalSource: undefined,
+    };
+    if (current.isCustom) {
+      updateCustomAiProvider(current.key, { config: cleared });
+    } else {
+      updateAiConfig(current.baseId as AiProviderId, cleared);
+    }
+    if (inChainIdx >= 0) {
+      setAiFailoverChain(aiFailoverChain.filter((k) => k !== current.key));
+    }
+  };
+
   const multimodalDetail = resolveAiAudioMultimodalDetail(current.baseId, current.config);
   const multimodalSourceLabel: Record<typeof multimodalDetail.source, string> = {
     endpoint: '端点声明',
@@ -202,22 +236,12 @@ export function AiProvidersPanel() {
                     />
                     <span className="text-xs font-semibold truncate">{item.name}</span>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {!item.isCustom &&
-                      (isLocalAiProvider(item.baseId) ? (
-                        <LocalBadge />
-                      ) : pMeta.isFree ? (
-                        <FreeBadge />
-                      ) : null)}
+                  <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+                    {!item.isCustom && isLocalAiProvider(item.baseId) && <LocalBadge />}
+                    {supportsNativeWebSearch(item.baseId, item.config.model || pMeta.defaultModel)
+                      .supported && <WebSearchBadge />}
                     {item.aiMultimodal && <MultimodalBadge />}
-                    {chainIdx >= 0 && (
-                      <span
-                        className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold"
-                        style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
-                      >
-                        {chainIdx === 0 ? '主用' : `备#${chainIdx + 1}`}
-                      </span>
-                    )}
+                    {chainIdx >= 0 && <FallbackRoleBadge index={chainIdx} />}
                   </div>
                 </div>
                 <div className="text-[11px] truncate pl-4 mt-0.5" style={{ color: 'var(--vk-text-tertiary)' }}>
@@ -313,6 +337,18 @@ export function AiProvidersPanel() {
                 <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
               </button>
             )}
+            {meta.format !== 'mcp' && (
+              <button
+                type="button"
+                onClick={handleClearConfig}
+                title="清空当前大模型配置并移出 Fallback 链"
+                className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border"
+                style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
+              >
+                <Eraser className="w-3.5 h-3.5" />
+                清空配置
+              </button>
+            )}
             <button
               type="button"
               onClick={toggleInChain}
@@ -324,7 +360,7 @@ export function AiProvidersPanel() {
               }}
             >
               {inChainIdx >= 0 ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-              {inChainIdx >= 0 ? `容灾链中 (${inChainIdx === 0 ? '主用' : `备#${inChainIdx + 1}`})` : '加入容灾链'}
+              {inChainIdx >= 0 ? `应用中 (${inChainIdx === 0 ? 'main' : `fallback：${inChainIdx}`})` : '加入 Fallback'}
             </button>
             {current.isCustom && (
               <button
@@ -392,19 +428,17 @@ export function AiProvidersPanel() {
                 )}
               </div>
               {current.config.cachedModels && current.config.cachedModels.length > 0 && (
-                <select
-                  aria-label="已发现大模型列表"
+                <AppleSelect
+                  ariaLabel="已发现大模型列表"
+                  size="md"
+                  className="w-full mb-1.5"
+                  placeholder={`选择模型 (${current.config.cachedModels.length})`}
                   value={
                     current.config.cachedModels.some((m) => m.id === current.config.model)
                       ? current.config.model
                       : ''
                   }
-                  onChange={(e) => void handleSelectModel(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs mb-1.5"
-                  style={{ borderColor: 'var(--vk-border)' }}
-                >
-                  <option value="">选择模型 ({current.config.cachedModels.length})</option>
-                  {current.config.cachedModels.map((m) => {
+                  options={current.config.cachedModels.map((m) => {
                     const tag =
                       m.supportsAudio === true
                         ? ' [音频]'
@@ -413,14 +447,10 @@ export function AiProvidersPanel() {
                           : resolveAiAudioMultimodal(current.baseId, { model: m.id })
                             ? ' [音频]'
                             : '';
-                    return (
-                      <option key={m.id} value={m.id}>
-                        {m.id}
-                        {tag}
-                      </option>
-                    );
+                    return { value: m.id, label: `${m.id}${tag}` };
                   })}
-                </select>
+                  onChange={(val) => void handleSelectModel(val)}
+                />
               )}
               <input
                 type="text"
@@ -464,16 +494,22 @@ export function AiProvidersPanel() {
             </label>
 
             {meta.allowMultimodalToggle && (
-              <label className="inline-flex items-center gap-2 text-xs md:col-span-2 cursor-pointer">
-                <input
-                  type="checkbox"
+              <div
+                onClick={() =>
+                  handlePatch({
+                    supportsAudioMultimodalOverride: !current.config.supportsAudioMultimodalOverride,
+                  })
+                }
+                className="inline-flex items-center gap-2 text-xs md:col-span-2 cursor-pointer select-none"
+              >
+                <AppleSwitch
+                  size="sm"
+                  ariaLabel="支持直接输入 WAV 语音多模态"
                   checked={Boolean(current.config.supportsAudioMultimodalOverride)}
-                  onChange={(e) =>
-                    handlePatch({ supportsAudioMultimodalOverride: e.target.checked })
-                  }
+                  onChange={(val) => handlePatch({ supportsAudioMultimodalOverride: val })}
                 />
-                支持直接输入 WAV 语音多模态
-              </label>
+                <span>支持直接输入 WAV 语音多模态</span>
+              </div>
             )}
 
             {meta.multimodalModelHint && (

@@ -194,7 +194,7 @@ export async function runSessionSummary(params: {
 
         if (searchChain.length === 0) {
           throw new Error(
-            '当前联网搜索 Failover 链为空或尚无可用搜索节点，请先在「服务与配置 → 联网搜索」完成设置',
+            '当前联网搜索 Fallback 链为空或尚无可用搜索节点，请先在「服务与配置 → 联网搜索」完成设置',
           );
         }
 

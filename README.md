@@ -4,7 +4,7 @@
 
 ## 普通用户三步上手（无需编程环境）
 
-1. **下载安装包**：前往 [GitHub Releases 最新版本页](https://github.com/Yeli-eu/Voice_Kitchen/releases/latest) 下载对应系统的安装包（所有发布包与安装包均提供 `SHA256SUMS.txt` 校验）：
+1. **下载安装包**：前往 [GitHub Releases 最新版本页](https://github.com/Yeli-Yang/Voice_Kitchen/releases/latest) 下载对应系统的安装包（所有发布包与安装包均提供 `SHA256SUMS.txt` 校验）：
    - **Windows**：下载 `VoiceKitchen_*_x64-setup.exe`（原生 WASAPI Loopback 双轨内录，无需虚拟声卡）。
    - **macOS（需 macOS 14.2+）**：Apple 芯片选 `VoiceKitchen_*_aarch64.dmg`，Intel 芯片选 `VoiceKitchen_*_x64.dmg`（原生 Core Audio Process Tap 双轨内录，**无需安装 BlackHole 虚拟声卡、无需录屏权限、保留系统音量键**；首次录音按提示授权「仅系统音频录制」即可）。
 2. **首次打开放行系统提示**（当前开源构建尚未购买商业代码签名证书）：
@@ -19,24 +19,24 @@
 ## 核心特性
 
 - **双轨采集与发言人区分**：Windows 使用原生 WASAPI Loopback、macOS（14.2+）使用原生 Core Audio Process Tap，**双端均免虚拟声卡**无感同步采集「系统内录（对方）」与「麦克风（我方）」，并自动识别耳机/外放切换回声门限。
-- **三子系统完全解耦与自动容灾**：录音、语音转写、AI 大模型与联网搜索相互独立，支持多自定义端点与主备 Failover 容灾链，录后可随时「重新转写」补全逐字稿。
-- **桌面端默认内置离线 Whisper + 多云端语音服务**：桌面端默认即用内嵌静态编译 `whisper-cli` 与 `ggml-base-q5_1.bin`（整包 `<200MB`，Web 端默认 Azure 中国语音），同时支持 Azure 中国/全球（支持实时逐字流式）、faster-whisper、Groq、OpenAI、xAI Grok Voice、ElevenLabs、Mistral、DeepInfra、科大讯飞、豆包、腾讯云、Qwen-Audio、Qwen3-ASR 与自定义端点。
-- **多协议 AI、联网校对与合规本地 MCP**：支持 OpenAI / Claude / Gemini / DeepSeek / 通义 / Ollama 本地及多自定义大模型，内置「大模型原生联网」与外置搜索容灾链；提供本地 stdio MCP Server（兼容 Claude Code、Cursor、Codex CLI、Gemini CLI 等），不联网、不触碰 OAuth 或反代。
+- **三子系统完全解耦与自动 Fallback**：录音、语音转写、AI 大模型与联网搜索相互独立，完成配置的服务商按序自动加入 Fallback 链（`main` / `fallback：N`），录后可随时「重新转写」补全逐字稿。
+- **桌面端默认内置离线 Whisper + 流式逐字上屏 + 多云端语音服务**：桌面端默认即用内嵌静态编译 `whisper-cli` 与 `ggml-base-q5_1.bin`（整包 `<200MB`，支持本地离线流式逐字上屏；Web 端默认 Azure 中国语音），同时支持 Azure 中国/全球（支持实时逐字流式）、faster-whisper、Groq、OpenAI、xAI Grok Voice、ElevenLabs、Mistral、DeepInfra、科大讯飞、豆包、腾讯云、Qwen-Audio、Qwen3-ASR 与自定义端点。
+- **多协议 AI、联网校对与合规本地 MCP**：支持 OpenAI / Claude / Gemini / DeepSeek / 通义 / Ollama 本地及多自定义大模型，内置「大模型原生联网」与外置搜索 Fallback 链；提供本地 stdio MCP Server（兼容 Claude Code、Cursor、Codex CLI、Gemini CLI 等），不联网、不触碰 OAuth 或反代。
 - **严格锁定导出格式与专属成品目录**：音频导出为无损 **WAV**；转写文本支持 **Markdown (.md)** 与 **Word (.docx)**；AI 总结支持导出 **PDF**；桌面端导出默认落入独立的 **`文档/VoiceKitchen Exports/`** 专属目录，卸载应用时 100% 保留。
 - **桌面上层悬浮窗与自动更新**：支持开机自启、关闭最小化到托盘、全局快捷键 `Ctrl/Cmd + Shift + R`、悬浮字幕胶囊，以及带 SHA-256 校验的应用内检查与更新。
 
 ## 用 AI Agent 一键安装与部署
 
-将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-eu/Voice_Kitchen/blob/v1.2.4/Install_for_Agent.md) 完成下载、校验与安装：
+将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.2.5/Install_for_Agent.md) 完成下载、校验与安装：
 
 - **本地安装桌面端**：
-  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/v1.2.4/Install_for_Agent.md，帮我本地安装 Voice Kitchen 客户端。
+  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.2.5/Install_for_Agent.md，帮我本地安装 Voice Kitchen 客户端。
 - **部署 Web 版到任意静态平台（Cloudflare / Vercel / Netlify 等）**：
-  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/v1.2.4/Install_for_Agent.md，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
+  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.2.5/Install_for_Agent.md，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
 - **配置本地 MCP & Skills**：
-  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/v1.2.4/Install_for_Agent.md，帮我配置 Voice Kitchen 的本地 MCP 服务和配套 Skills。
+  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.2.5/Install_for_Agent.md，帮我配置 Voice Kitchen 的本地 MCP 服务和配套 Skills。
 - **全套一键部署**：
-  > 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/v1.2.4/Install_for_Agent.md，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
+  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.2.5/Install_for_Agent.md，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
 
 ## 极致纯净卸载（保留已导出成品文件）
 

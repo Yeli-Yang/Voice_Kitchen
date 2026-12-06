@@ -5,7 +5,7 @@ export interface FailoverResult<TItem, TResult> {
 }
 
 /**
- * 按优先级顺序依次执行容灾链路中的服务商；前序服务失败时自动切换至下一个可用备选。
+ * 按优先级顺序依次执行 Fallback 链路中的服务商；前序服务失败时自动切换至下一个可用备选。
  */
 export async function executeFailoverChain<TItem, TResult>(params: {
   items: TItem[];
@@ -15,7 +15,7 @@ export async function executeFailoverChain<TItem, TResult>(params: {
 }): Promise<FailoverResult<TItem, TResult>> {
   const { items, getLabel, run, onFailover } = params;
   if (items.length === 0) {
-    throw new Error('容灾链路中没有可用服务商');
+    throw new Error('Fallback 链路中没有可用服务商');
   }
 
   let lastError: unknown;

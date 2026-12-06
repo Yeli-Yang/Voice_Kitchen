@@ -497,7 +497,7 @@ export function HistoryView() {
                             setEditingId(session.id);
                             setTitleDraft(session.title);
                           }}
-                          className="p-1 rounded-md opacity-60 hover:opacity-100"
+                          className="vk-pressable p-1 rounded-lg opacity-60 hover:opacity-100"
                           aria-label="重命名会话"
                           title="重命名会话"
                         >

@@ -41,7 +41,12 @@ import {
   stopRecordingSession,
 } from '../services/recording-controller';
 import { WaveformVisualizer } from './WaveformVisualizer';
-import { APPLE_SPRING_CRISP, FreeBadge, LocalBadge, MultimodalBadge } from './SpringPrimitives';
+import {
+  APPLE_SPRING_CRISP,
+  AppleSelect,
+  LocalBadge,
+  MultimodalBadge,
+} from './SpringPrimitives';
 
 const REMOTE_SPEAKER_PALETTE = [
   'var(--vk-indigo)',
@@ -153,8 +158,6 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const setSettingsSubTab = useAppStore((s) => s.setSettingsSubTab);
-  const setActiveSttId = useAppStore((s) => s.setActiveSttId);
-  const setSttFailoverChain = useAppStore((s) => s.setSttFailoverChain);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const renameSpeaker = useAppStore((s) => s.renameSpeaker);
   const updateSegmentText = useAppStore((s) => s.updateSegmentText);
@@ -405,7 +408,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             {sttDisplay.backupCount > 0 && (
               <span className="opacity-75">+{sttDisplay.backupCount}</span>
             )}
-            {sttDisplay.isLocal ? <LocalBadge /> : sttDisplay.isFree ? <FreeBadge /> : null}
+            {sttDisplay.isLocal && <LocalBadge />}
             {!caps.sttReady && <span className="opacity-75">(未配置)</span>}
           </button>
           <button
@@ -424,49 +427,39 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             {aiDisplay.backupCount > 0 && (
               <span className="opacity-75">+{aiDisplay.backupCount}</span>
             )}
-            {aiDisplay.isLocal ? <LocalBadge /> : aiDisplay.isFree ? <FreeBadge /> : null}
+            {aiDisplay.isLocal && <LocalBadge />}
             {caps.aiMultimodal && <MultimodalBadge />}
           </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex items-center gap-1.5 text-xs">
+          <div className="inline-flex items-center gap-1.5 text-xs">
             <span className="font-medium shrink-0" style={{ color: 'var(--vk-text-secondary)' }}>
               源：
             </span>
-            <select
+            <AppleSelect
+              ariaLabel="源语言"
               value={settings.sourceLanguage}
-              onChange={(e) => updateSettings({ sourceLanguage: e.target.value as typeof settings.sourceLanguage })}
-              className="px-2.5 py-1.5 rounded-xl text-xs font-medium border bg-transparent"
-              style={{ borderColor: 'var(--vk-border)' }}
-              aria-label="源语言"
-            >
-              {SUPPORTED_LANGUAGES.map((l) => (
-                <option key={l.code} value={l.code}>
-                  {l.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              options={SUPPORTED_LANGUAGES.map((l) => ({ value: l.code, label: l.name }))}
+              onChange={(val) =>
+                updateSettings({ sourceLanguage: val as typeof settings.sourceLanguage })
+              }
+            />
+          </div>
           <span className="text-xs opacity-50">→</span>
-          <label className="inline-flex items-center gap-1.5 text-xs">
+          <div className="inline-flex items-center gap-1.5 text-xs">
             <span className="font-medium shrink-0" style={{ color: 'var(--vk-text-secondary)' }}>
               译：
             </span>
-            <select
+            <AppleSelect
+              ariaLabel="目标语言"
               value={settings.targetLanguage}
-              onChange={(e) => updateSettings({ targetLanguage: e.target.value as typeof settings.targetLanguage })}
-              className="px-2.5 py-1.5 rounded-xl text-xs font-medium border bg-transparent"
-              style={{ borderColor: 'var(--vk-border)' }}
-              aria-label="目标语言"
-            >
-              {SUPPORTED_LANGUAGES.map((l) => (
-                <option key={l.code} value={l.code}>
-                  {l.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              options={SUPPORTED_LANGUAGES.map((l) => ({ value: l.code, label: l.name }))}
+              onChange={(val) =>
+                updateSettings({ targetLanguage: val as typeof settings.targetLanguage })
+              }
+            />
+          </div>
         </div>
       </div>
 
@@ -625,148 +618,33 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           className="flex-1 overflow-y-auto p-5 space-y-2.5 vk-scroll-fade"
         >
           {!activeSession || (activeSession.segments.length === 0 && activeInterims.length === 0) ? (
-            !settings.onboardingDismissed && !caps.sttReady && !activeSession ? (
-              <div className="h-full flex flex-col items-center justify-center p-4">
-                <div
-                  className="w-full max-w-2xl rounded-2xl border p-5 space-y-4"
-                  style={{ background: 'var(--vk-surface-subtle)', borderColor: 'var(--vk-border)' }}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <span
-                        className="inline-block px-2 py-0.5 rounded-full text-xs font-semibold mb-1.5"
-                        style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
-                      >
-                        欢迎使用 Voice Kitchen · 3 步快速就绪
-                      </span>
-                      <h3 className="vk-section-title text-base">
-                        选择最适合你的转写方案，或直接开始无损录音
-                      </h3>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => updateSettings({ onboardingDismissed: true })}
-                      className="text-xs underline shrink-0"
-                      style={{ color: 'var(--vk-text-secondary)' }}
-                    >
-                      不再提示
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                    {bridge.isDesktop && (
-                      <div
-                        className="p-3.5 rounded-xl border flex flex-col justify-between gap-3"
-                        style={{ background: 'var(--vk-surface-solid)', borderColor: 'var(--vk-border)' }}
-                      >
-                        <div>
-                          <div className="font-semibold mb-1">1. 完全离线（内置 Whisper）</div>
-                          <p style={{ color: 'var(--vk-text-secondary)' }}>
-                            无需 API Key 与网络，调用内嵌量化模型离线识别中文、英文与意大利语。
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSttFailoverChain(['local-whisper']);
-                            updateSettings({ onboardingDismissed: true });
-                            setStatusNotice('已切换为内置离线 Whisper，现在可直接点击「开始录音」');
-                          }}
-                          className="vk-pressable w-full py-1.5 rounded-lg font-semibold text-white"
-                          style={{ background: 'var(--vk-green)' }}
-                        >
-                          一键启用离线 Whisper
-                        </button>
-                      </div>
-                    )}
-
-                    <div
-                      className="p-3.5 rounded-xl border flex flex-col justify-between gap-3"
-                      style={{ background: 'var(--vk-surface-solid)', borderColor: 'var(--vk-border)' }}
-                    >
-                      <div>
-                        <div className="font-semibold mb-1">
-                          {bridge.isDesktop ? '2. 免费云端高速字幕' : '1. 免费云端高速字幕'}
-                        </div>
-                        <p style={{ color: 'var(--vk-text-secondary)' }}>
-                          推荐 Azure 中国（5h/月免费）或 Groq Whisper 免费层，秒级出字且支持多人分辨。
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveSttId('groq');
-                          setSettingsSubTab('stt');
-                          setActiveTab('settings');
-                        }}
-                        className="vk-pressable w-full py-1.5 rounded-lg font-semibold text-white"
-                        style={{ background: 'var(--vk-accent)' }}
-                      >
-                        去填免费 STT Key
-                      </button>
-                    </div>
-
-                    <div
-                      className="p-3.5 rounded-xl border flex flex-col justify-between gap-3"
-                      style={{ background: 'var(--vk-surface-solid)', borderColor: 'var(--vk-border)' }}
-                    >
-                      <div>
-                        <div className="font-semibold mb-1">
-                          {bridge.isDesktop ? '3. 先纯录音，录后重转' : '2. 先纯录音，录后重转'}
-                        </div>
-                        <p style={{ color: 'var(--vk-text-secondary)' }}>
-                          先按下方红色按钮无损保存 WAV；后续随时补充 Key 并点击「重新转写」。
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => updateSettings({ onboardingDismissed: true })}
-                        className="vk-pressable w-full py-1.5 rounded-lg font-semibold border"
-                        style={{ borderColor: 'var(--vk-border)' }}
-                      >
-                        我知道了
-                      </button>
-                    </div>
-                  </div>
-
-                  <p className="text-xs leading-relaxed" style={{ color: 'var(--vk-text-secondary)' }}>
-                    {bridge.platformName === 'macos'
-                      ? '提示：macOS 14.2+ 已原生支持 Core Audio 系统内录 + 麦克风双轨分离，无需虚拟声卡，首次录音按弹窗授权「仅系统音频录制」即可。'
-                      : bridge.platformName === 'windows'
-                        ? '提示：Windows 端已原生内置 WASAPI Loopback 系统内录 + 麦克风双轨分离，无需额外虚拟声卡。'
-                        : '提示：Web 端使用「双轨」或「仅电脑音」时，在浏览器弹窗中勾选分享系统音频即可。'}
-                  </p>
-                </div>
+            <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto py-12">
+              <div
+                className="w-12 h-12 rounded-2xl flex items-center justify-center mb-3"
+                style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
+              >
+                <Mic className="w-6 h-6" />
               </div>
-            ) : (
-              <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto py-12">
-                <div
-                  className="w-12 h-12 rounded-2xl flex items-center justify-center mb-3"
-                  style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
+              <h3 className="vk-section-title text-base mb-1">点击下方红色按钮，随时开始录制</h3>
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--vk-text-secondary)' }}>
+                {!caps.sttReady
+                  ? '当前尚未配置语音转写 (STT) 服务，录音将先无损保存为 WAV；配好 STT 后可对已有录音一键「重新转写」。'
+                  : '双轨采集就绪：我方麦克风与对方系统声音自动分离，支持实时字幕、AI 翻译与无损 WAV 保存。'}
+              </p>
+              {!caps.sttReady && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsSubTab('stt');
+                    setActiveTab('settings');
+                  }}
+                  className="vk-pressable mt-3 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white"
+                  style={{ background: 'var(--vk-accent)' }}
                 >
-                  <Mic className="w-6 h-6" />
-                </div>
-                <h3 className="vk-section-title text-base mb-1">点击下方红色按钮，随时开始录制</h3>
-                <p className="text-xs leading-relaxed" style={{ color: 'var(--vk-text-secondary)' }}>
-                  {!caps.sttReady
-                    ? '当前尚未配置语音转写 (STT) 服务，录音将先无损保存为 WAV；配好 STT 后可对已有录音一键「重新转写」。'
-                    : '双轨采集就绪：我方麦克风与对方系统声音自动分离，支持实时字幕、AI 翻译与无损 WAV 保存。'}
-                </p>
-                {!caps.sttReady && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSettingsSubTab('stt');
-                      setActiveTab('settings');
-                    }}
-                    className="vk-pressable mt-3 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white"
-                    style={{ background: 'var(--vk-accent)' }}
-                  >
-                    去配置 STT（推荐免费 Groq / Azure）
-                  </button>
-                )}
-              </div>
-            )
+                  去配置 STT（推荐 Azure / Groq）
+                </button>
+              )}
+            </div>
           ) : (
             activeSession.segments
               .filter((seg) => {
@@ -949,7 +827,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
               >
                 <div className="flex items-center gap-2 mb-1">
                   <span
-                    className="w-2 h-2 rounded-full animate-pulse shrink-0"
+                    className="w-2 h-2 rounded-full animate-pulse motion-reduce:animate-none shrink-0"
                     style={{ background: accent }}
                   />
                   <span className="text-xs font-semibold" style={{ color: accent }}>

@@ -27,6 +27,7 @@ import { useAppStore, type ActiveNavTab } from './store/app-store';
 import { useRuntimeStore } from './store/runtime-store';
 import { DraggablePillShell } from './components/SpringPrimitives';
 import { FloatingPill } from './components/FloatingPill';
+import { OnboardingTour } from './components/OnboardingTour';
 import { StudioView } from './components/StudioView';
 import { UpdateBanner } from './components/UpdateBanner';
 
@@ -416,7 +417,7 @@ export function App() {
               <div className="flex items-center gap-2.5">
                 <div
                   className="w-9 h-9 rounded-2xl flex items-center justify-center text-white shadow-sm shrink-0"
-                  style={{ background: 'linear-gradient(135deg, #0a84ff, #5e5ce6)' }}
+                  style={{ background: 'linear-gradient(135deg, var(--vk-accent), var(--vk-indigo))' }}
                 >
                   <AudioWaveform className="w-5 h-5" />
                 </div>
@@ -456,6 +457,7 @@ export function App() {
                   <button
                     key={item.id}
                     type="button"
+                    data-tour={`nav-${item.id}`}
                     aria-current={active ? 'page' : undefined}
                     onClick={() => setActiveTab(item.id)}
                     className="vk-pressable shrink-0 md:w-full flex items-center gap-2 px-3 py-2 md:py-2.5 rounded-xl text-sm font-medium text-left"
@@ -505,6 +507,7 @@ export function App() {
 
             <button
               type="button"
+              data-tour="nav-about"
               onClick={() => setActiveTab('about')}
               aria-current={activeTab === 'about' ? 'page' : undefined}
               className="vk-pressable w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs font-medium"
@@ -570,6 +573,7 @@ export function App() {
           {pipContainer && createPortal(<FloatingPill isPipWindow defaultExpanded />, pipContainer)}
         </main>
       </div>
+      <OnboardingTour />
     </MotionConfig>
   );
 }

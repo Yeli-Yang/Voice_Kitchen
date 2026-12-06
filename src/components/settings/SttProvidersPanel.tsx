@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, CheckCircle2, AlertCircle, ExternalLink, Loader2, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { Check, CheckCircle2, AlertCircle, Eraser, ExternalLink, Loader2, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { getSttProviderMeta } from '../../config/stt-providers';
 import { getPlatformBridge } from '../../services/platform';
 import {
@@ -10,7 +10,12 @@ import {
 import { normalizeAzureEndpoint } from '../../services/stt/azure';
 import { useAppStore } from '../../store/app-store';
 import type { SttProviderConfig, SttProviderId } from '../../types/domain';
-import { APPLE_SPRING_CRISP, FreeBadge, LocalBadge } from '../SpringPrimitives';
+import {
+  APPLE_SPRING_CRISP,
+  AppleSelect,
+  FallbackRoleBadge,
+  LocalBadge,
+} from '../SpringPrimitives';
 import { useSttAutoVerify } from './useAutoVerify';
 
 export function SttProvidersPanel() {
@@ -96,6 +101,32 @@ export function SttProvidersPanel() {
     }
   };
 
+  const handleClearConfig = () => {
+    setCmdMsg(null);
+    const cleared: Partial<SttProviderConfig> = {
+      apiKey: '',
+      appId: '',
+      apiSecret: '',
+      region: current.baseId === 'azure-china' ? 'chinaeast2' : current.baseId === 'azure-global' ? 'eastus' : '',
+      endpoint: current.isCustom ? '' : (meta.defaultEndpoint ?? ''),
+      model: current.baseId === 'local-whisper' ? (meta.defaultModel ?? 'ggml-base-q5_1') : '',
+      command: '',
+      cachedModels: undefined,
+      verified: undefined,
+      verifiedAt: undefined,
+      lastCheckMessage: undefined,
+      lastCheckError: undefined,
+    };
+    if (current.isCustom) {
+      updateCustomSttProvider(current.key, { config: cleared });
+    } else {
+      updateSttConfig(current.baseId as SttProviderId, cleared);
+    }
+    if (inChainIdx >= 0) {
+      setSttFailoverChain(sttFailoverChain.filter((k) => k !== current.key));
+    }
+  };
+
   const azurePreview =
     current.baseId === 'azure-china' || current.baseId === 'azure-global'
       ? normalizeAzureEndpoint(current.baseId, current.config.region, current.config.endpoint)
@@ -160,20 +191,8 @@ export function SttProvidersPanel() {
                     <span className="text-xs font-semibold truncate">{item.name}</span>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    {!item.isCustom &&
-                      (isLocalSttProvider(item.baseId) ? (
-                        <LocalBadge />
-                      ) : pMeta.isFree ? (
-                        <FreeBadge />
-                      ) : null)}
-                    {chainIdx >= 0 && (
-                      <span
-                        className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold"
-                        style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
-                      >
-                        {chainIdx === 0 ? '主用' : `备#${chainIdx + 1}`}
-                      </span>
-                    )}
+                    {!item.isCustom && isLocalSttProvider(item.baseId) && <LocalBadge />}
+                    {chainIdx >= 0 && <FallbackRoleBadge index={chainIdx} />}
                   </div>
                 </div>
                 <div className="text-[11px] truncate pl-4 mt-0.5" style={{ color: 'var(--vk-text-tertiary)' }}>
@@ -260,6 +279,16 @@ export function SttProvidersPanel() {
             </button>
             <button
               type="button"
+              onClick={handleClearConfig}
+              title="清空当前提供商配置并移出 Fallback 链"
+              className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border"
+              style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
+            >
+              <Eraser className="w-3.5 h-3.5" />
+              清空配置
+            </button>
+            <button
+              type="button"
               onClick={toggleInChain}
               className="vk-pressable inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border"
               style={{
@@ -269,7 +298,7 @@ export function SttProvidersPanel() {
               }}
             >
               {inChainIdx >= 0 ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-              {inChainIdx >= 0 ? `容灾链中 (${inChainIdx === 0 ? '主用' : `备#${inChainIdx + 1}`})` : '加入容灾链'}
+              {inChainIdx >= 0 ? `应用中 (${inChainIdx === 0 ? 'main' : `fallback：${inChainIdx}`})` : '加入 Fallback'}
             </button>
             {current.isCustom && (
               <button
@@ -311,27 +340,24 @@ export function SttProvidersPanel() {
                     )}
                   </div>
                   {current.config.cachedModels && current.config.cachedModels.length > 0 && (
-                    <select
-                      aria-label="可用语音模型列表"
+                    <AppleSelect
+                      ariaLabel="可用语音模型列表"
+                      size="md"
+                      className="w-full mb-1.5"
+                      placeholder={`选择模型 (${current.config.cachedModels.length})`}
                       value={
                         current.config.cachedModels.some((m) => m.id === current.config.model)
                           ? current.config.model
                           : ''
                       }
-                      onChange={(e) => {
-                        if (e.target.value) handlePatch({ model: e.target.value });
+                      options={current.config.cachedModels.map((m) => ({
+                        value: m.id,
+                        label: `${m.id}${m.source === 'local' ? ' [本地]' : m.isSpeechModel ? ' [语音]' : ''}`,
+                      }))}
+                      onChange={(val) => {
+                        if (val) handlePatch({ model: val });
                       }}
-                      className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs mb-1.5"
-                      style={{ borderColor: 'var(--vk-border)' }}
-                    >
-                      <option value="">选择模型 ({current.config.cachedModels.length})</option>
-                      {current.config.cachedModels.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.id}
-                          {m.source === 'local' ? ' [本地]' : m.isSpeechModel ? ' [语音]' : ''}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   )}
                   <input
                     type="text"

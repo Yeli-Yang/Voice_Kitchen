@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
 const GITHUB_LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/Yeli-eu/Voice_Kitchen/releases/latest";
+    "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest";
 const MAX_INSTALLER_BYTES: u64 = 400 * 1024 * 1024;
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -79,7 +79,7 @@ pub fn is_allowed_update_url(raw: &str) -> bool {
     };
     if host == "github.com" {
         let path_lower = url.path().to_ascii_lowercase();
-        return path_lower.starts_with("/yeli-eu/voice_kitchen/releases/download/");
+        return path_lower.starts_with("/yeli-yang/voice_kitchen/releases/download/");
     }
     host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com"
 }
@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn enforces_github_https_allowlist() {
         assert!(is_allowed_update_url(
-            "https://github.com/Yeli-eu/Voice_Kitchen/releases/download/v1.2.0/setup.exe"
+            "https://github.com/Yeli-Yang/Voice_Kitchen/releases/download/v1.2.0/setup.exe"
         ));
         assert!(is_allowed_update_url(
             "https://objects.githubusercontent.com/github-production-release-asset/foo.dmg"
@@ -546,7 +546,7 @@ mod tests {
         assert!(!is_allowed_update_url(
             "https://github.com/other-org/other-repo/releases/download/v1.0.0/setup.exe"
         ));
-        assert!(!is_allowed_update_url("http://github.com/Yeli-eu/Voice_Kitchen/releases/download/v1.2.0/foo.exe"));
+        assert!(!is_allowed_update_url("http://github.com/Yeli-Yang/Voice_Kitchen/releases/download/v1.2.0/foo.exe"));
         assert!(!is_allowed_update_url("https://evil.example.com/setup.exe"));
     }
 

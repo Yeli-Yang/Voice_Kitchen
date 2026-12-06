@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { isLikelyCompleteEndpointUrl } from '../src/components/settings/useAutoVerify';
 import { executeFailoverChain } from '../src/services/failover';
+import { LocalWhisperStreamSession } from '../src/services/stt/local-whisper-stream';
+import type { PlatformBridge } from '../src/services/platform/platform-bridge';
 import { LLM_NATIVE_SEARCH_ID } from '../src/services/ai/web-search';
 import {
   getEffectiveAiChain,
@@ -61,7 +63,7 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
         getLabel: (i: string) => i,
         run: async () => 'never',
       }),
-    ).rejects.toThrow('容灾链路中没有可用服务商');
+    ).rejects.toThrow('Fallback 链路中没有可用服务商');
   });
 
   it('supports adding multiple custom STT/AI/Search providers, chaining them, and pruning deleted ones', () => {
@@ -363,5 +365,65 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
     expect(isLikelyCompleteEndpointUrl('https://api')).toBe(false);
     expect(isLikelyCompleteEndpointUrl('https://api.c')).toBe(false);
     expect(isLikelyCompleteEndpointUrl('not-a-url')).toBe(false);
+  });
+
+  it('streams incremental interim and final subtitles via LocalWhisperStreamSession', async () => {
+    const interims: Array<{ channel: string; text: string }> = [];
+    const finals: Array<{ channel: string; text: string; startMs: number; endMs: number }> = [];
+    let callCount = 0;
+
+    const mockBridge = {
+      isDesktop: true,
+      runLocalStt: async () => {
+        callCount += 1;
+        return { text: callCount === 1 ? '你好世界' : '你好世界，测试流式字幕' };
+      },
+    } as unknown as PlatformBridge;
+
+    const session = new LocalWhisperStreamSession({
+      model: 'ggml-base-q5_1',
+      language: 'zh-CN',
+      captureMic: true,
+      captureSystem: false,
+      echoGateEnabled: false,
+      bridge: mockBridge,
+      interimIntervalMs: 300,
+      endSilenceMs: 400,
+      minInterimSamples: 4800,
+      minFinalSamples: 3200,
+      callbacks: {
+        onInterim: (channel, text) => interims.push({ channel, text }),
+        onFinal: (channel, text, startMs, endMs) => finals.push({ channel, text, startMs, endMs }),
+      },
+    });
+
+    await session.start();
+    expect(session.isTrackActive('mic')).toBe(true);
+    expect(session.isTrackActive('sys')).toBe(false);
+
+    const speechFrame = new Float32Array(3200); // 200ms @ 16kHz
+    for (let i = 0; i < speechFrame.length; i++) {
+      speechFrame[i] = Math.sin((2 * Math.PI * 300 * i) / 16000) * 0.25;
+    }
+    const silenceFrame = new Float32Array(3200);
+    const empty = new Float32Array(0);
+
+    // Feed 600ms of speech -> triggers interim at 400ms+
+    session.pushPcm(speechFrame, empty, 200);
+    session.pushPcm(speechFrame, empty, 400);
+    session.pushPcm(speechFrame, empty, 600);
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Feed 600ms of silence -> triggers final
+    session.pushPcm(silenceFrame, empty, 800);
+    session.pushPcm(silenceFrame, empty, 1000);
+    session.pushPcm(silenceFrame, empty, 1200);
+
+    await session.stop();
+
+    expect(interims.some((i) => i.channel === 'mic' && i.text === '你好世界')).toBe(true);
+    expect(finals.length).toBe(1);
+    expect(finals[0]?.channel).toBe('mic');
+    expect(finals[0]?.text).toBe('你好世界，测试流式字幕');
   });
 });

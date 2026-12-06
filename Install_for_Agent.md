@@ -1,9 +1,9 @@
 ---
 name: voice-kitchen-install
 description: Install Voice Kitchen desktop app, deploy local MCP server and skills, deploy generic static Web PWA, or answer usage questions.
-repo: https://github.com/Yeli-eu/Voice_Kitchen
-raw_url: https://raw.githubusercontent.com/Yeli-eu/Voice_Kitchen/main/Install_for_Agent.md
-releases_api: https://api.github.com/repos/Yeli-eu/Voice_Kitchen/releases/latest
+repo: https://github.com/Yeli-Yang/Voice_Kitchen
+raw_url: https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/main/Install_for_Agent.md
+releases_api: https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest
 ---
 
 # Voice Kitchen Agent Skill
@@ -31,7 +31,7 @@ Query releases_api and match asset by platform:
 
 Windows PowerShell:
 ```powershell
-$rel = Invoke-RestMethod "https://api.github.com/repos/Yeli-eu/Voice_Kitchen/releases/latest"
+$rel = Invoke-RestMethod "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest"
 $asset = $rel.assets | Where-Object { $_.name -like "VoiceKitchen_*_x64-setup.exe" } | Select-Object -First 1
 $out = Join-Path $env:USERPROFILE "Downloads\$($asset.name)"
 Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $out
@@ -43,14 +43,14 @@ macOS shell:
 ```bash
 ARCH=$(uname -m)
 PATTERN=$([ "$ARCH" = "arm64" ] && echo "aarch64.dmg" || echo "x64.dmg")
-URL=$(curl -sL https://api.github.com/repos/Yeli-eu/Voice_Kitchen/releases/latest | grep browser_download_url | grep "$PATTERN" | head -n1 | cut -d'"' -f4)
+URL=$(curl -sL https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest | grep browser_download_url | grep "$PATTERN" | head -n1 | cut -d'"' -f4)
 OUT="$HOME/Downloads/$(basename "$URL")"
 curl -L "$URL" -o "$OUT" && ls -lh "$OUT" && open "$OUT"
 ```
 
 Option B: Build from source (requires Node >= 22, Rust, and MSVC VCTools on Windows or Xcode CLT on macOS).
 ```bash
-git clone https://github.com/Yeli-eu/Voice_Kitchen.git
+git clone https://github.com/Yeli-Yang/Voice_Kitchen.git
 cd Voice_Kitchen
 npm ci
 npm --prefix mcp-server ci && npm run mcp:build
@@ -112,7 +112,7 @@ Web PWA is pure static HTML/JS/CSS with no backend database.
 
 1. Build static bundle:
 ```bash
-git clone https://github.com/Yeli-eu/Voice_Kitchen.git
+git clone https://github.com/Yeli-Yang/Voice_Kitchen.git
 cd Voice_Kitchen
 npm ci
 npm run build:web
@@ -159,7 +159,7 @@ Desktop Controls:
 - Supports autostart, minimize to tray, and always-on-top floating pill with live STT and translation toggles.
 
 ## Short User Prompts
-- Desktop install: 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我本地安装Voice Kitchen客户端。
-- Web deploy: 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，把Voice Kitchen Web 版部署到 [Cloudflare Workers / Vercel / Netlify / 我的静态服务器]。
-- MCP setup: 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我配置Voice Kitchen的本地 MCP 服务和配套 Skills。
-- Usage guide: 读取 https://github.com/Yeli-eu/Voice_Kitchen/blob/main/Install_for_Agent.md，告诉我Voice Kitchen怎么用。
+- Desktop install: 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我本地安装Voice Kitchen客户端。
+- Web deploy: 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/main/Install_for_Agent.md，把Voice Kitchen Web 版部署到 [Cloudflare Workers / Vercel / Netlify / 我的静态服务器]。
+- MCP setup: 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我配置Voice Kitchen的本地 MCP 服务和配套 Skills。
+- Usage guide: 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/main/Install_for_Agent.md，告诉我Voice Kitchen怎么用。

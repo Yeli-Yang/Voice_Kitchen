@@ -30,7 +30,12 @@ import { extractTitleFromSummary, runSessionSummary } from '../services/summary-
 import { evaluateStoreCapabilities, useAppStore } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
 import type { SupportedLanguageCode } from '../types/domain';
-import { APPLE_SPRING_CRISP, MultimodalBadge } from './SpringPrimitives';
+import {
+  APPLE_SPRING_CRISP,
+  AppleSelect,
+  AppleSwitch,
+  MultimodalBadge,
+} from './SpringPrimitives';
 
 export function SummaryView() {
   const sttEnabled = useAppStore((s) => s.sttEnabled);
@@ -481,51 +486,55 @@ export function SummaryView() {
               >
                 <Languages className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-accent)' }} />
                 <span style={{ color: 'var(--vk-text-secondary)' }}>目标语言</span>
-                <select
-                  aria-label="总结目标语言"
+                <AppleSelect
+                  ariaLabel="总结目标语言"
+                  variant="embedded"
                   value={targetLanguage}
-                  onChange={(e) => {
-                    const nextLang = e.target.value as SupportedLanguageCode;
+                  options={SUPPORTED_LANGUAGES.map((lang) => ({
+                    value: lang.code,
+                    label: lang.name,
+                  }))}
+                  onChange={(val) => {
+                    const nextLang = val as SupportedLanguageCode;
                     setTargetLanguage(nextLang);
                     updateSettings({ summaryTargetLanguage: nextLang });
                   }}
-                  className="bg-transparent font-medium outline-none cursor-pointer"
-                >
-                  {SUPPORTED_LANGUAGES.map((lang) => (
-                    <option key={lang.code} value={lang.code}>
-                      {lang.name}
-                    </option>
-                  ))}
-                </select>
+                />
               </label>
 
               {caps.aiMultimodal && (
-                <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
-                  <input
-                    type="checkbox"
+                <div
+                  onClick={() => setPreferMultimodal(!preferMultimodal)}
+                  className="inline-flex items-center gap-2 text-xs cursor-pointer select-none"
+                >
+                  <AppleSwitch
+                    size="sm"
+                    ariaLabel="音频直传 (≤9min)"
                     checked={preferMultimodal}
-                    onChange={(e) => setPreferMultimodal(e.target.checked)}
+                    onChange={setPreferMultimodal}
                   />
-                  音频直传 (≤9min)
-                </label>
+                  <span>音频直传 (≤9min)</span>
+                </div>
               )}
 
-              <label
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer"
+              <div
+                onClick={() => setEnableWebSearch(!enableWebSearch)}
+                className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer select-none transition-colors"
                 style={{
                   borderColor: enableWebSearch ? 'var(--vk-accent)' : 'var(--vk-border)',
                   background: enableWebSearch ? 'var(--vk-accent-soft)' : 'transparent',
                 }}
                 title="开启后将结合网络资料纠正专有名词与错误码并补充官方文档依据"
               >
-                <input
-                  type="checkbox"
+                <AppleSwitch
+                  size="sm"
+                  ariaLabel="联网纠错与补充"
                   checked={enableWebSearch}
-                  onChange={(e) => setEnableWebSearch(e.target.checked)}
+                  onChange={setEnableWebSearch}
                 />
                 <Globe className="w-3.5 h-3.5" style={{ color: 'var(--vk-accent)' }} />
                 <span>联网纠错与补充</span>
-              </label>
+              </div>
             </div>
 
             {/* 重新总结 / 生成 AI 总结按钮及紧邻模板选择框 */}
@@ -536,23 +545,16 @@ export function SummaryView() {
               >
                 <LayoutTemplate className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-text-secondary)' }} />
                 <span style={{ color: 'var(--vk-text-secondary)' }}>模板</span>
-                <select
-                  aria-label="总结模板选择"
+                <AppleSelect
+                  ariaLabel="总结模板选择"
+                  variant="embedded"
                   value={activeTemplate?.id ?? ''}
                   disabled={templates.length === 0}
-                  onChange={(e) => setSelectedTemplateId(e.target.value)}
-                  className="bg-transparent font-medium outline-none cursor-pointer max-w-[180px]"
-                >
-                  {templates.length === 0 ? (
-                    <option value="">暂无模板</option>
-                  ) : (
-                    templates.map((tpl) => (
-                      <option key={tpl.id} value={tpl.id}>
-                        {tpl.name}
-                      </option>
-                    ))
-                  )}
-                </select>
+                  placeholder="暂无模板"
+                  options={templates.map((tpl) => ({ value: tpl.id, label: tpl.name }))}
+                  onChange={setSelectedTemplateId}
+                  className="max-w-[180px]"
+                />
               </div>
 
               <button
@@ -590,7 +592,7 @@ export function SummaryView() {
                 {!webSearchAvailable
                   ? `当前尚未就绪可用的联网搜索方式（主用模型 ${aiDisplay.name} 未支持原生联网且未配置外置搜索）。`
                   : headSearch?.baseType === LLM_NATIVE_SEARCH_ID
-                    ? `联网模式：将优先通过大模型原生联网校对${searchChain.length > 1 ? `（容灾备选 ${searchChain.length - 1} 个）` : ''}（会向外联网检索核对术语，机密会议请谨慎开启）。`
+                    ? `联网模式：将优先通过大模型原生联网校对${searchChain.length > 1 ? `（Fallback 备选 ${searchChain.length - 1} 个）` : ''}（会向外联网检索核对术语，机密会议请谨慎开启）。`
                     : `联网模式：将由 AI 提取关键词后发送至外置搜索引擎（${primarySearchName}）检索核查；涉及机密/敏感会议请关闭。`}
               </span>
               {!webSearchAvailable && (

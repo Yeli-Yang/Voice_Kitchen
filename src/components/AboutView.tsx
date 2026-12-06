@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { motion } from 'motion/react';
 import {
   AudioWaveform,
+  BookOpen,
   Check,
   CheckCircle2,
   Clock,
@@ -21,7 +22,7 @@ import {
 } from '../services/updater';
 import { useAppStore } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
-import { APPLE_SPRING_CRISP } from './SpringPrimitives';
+import { APPLE_SPRING_CRISP, AppleSelect } from './SpringPrimitives';
 
 const INTERVAL_OPTIONS: Array<{ hours: number; label: string }> = [
   { hours: 0, label: '仅手动检查' },
@@ -74,7 +75,7 @@ export function AboutView() {
           <div
             className="w-20 h-20 rounded-[24px] flex items-center justify-center text-white shadow-lg"
             style={{
-              background: 'linear-gradient(135deg, #0a84ff, #5e5ce6)',
+              background: 'linear-gradient(135deg, var(--vk-accent), var(--vk-indigo))',
               boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.4), var(--vk-shadow-md)',
             }}
           >
@@ -102,6 +103,21 @@ export function AboutView() {
                 构建时间：{formattedBuildTime}
               </p>
             )}
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={() => updateSettings({ onboardingDismissed: false })}
+                className="vk-pressable px-3.5 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5"
+                style={{
+                  borderColor: 'var(--vk-border)',
+                  background: 'var(--vk-surface-solid)',
+                  color: 'var(--vk-text-primary)',
+                }}
+              >
+                <BookOpen className="w-3.5 h-3.5" style={{ color: 'var(--vk-accent)' }} />
+                重新查看新手指引
+              </button>
+            </div>
           </div>
         </div>
 
@@ -155,21 +171,15 @@ export function AboutView() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="自动检查更新频率"
-                value={intervalHours}
-                onChange={(e) =>
-                  updateSettings({ updateCheckIntervalHours: Number(e.target.value) })
-                }
-                className="px-2.5 py-1.5 rounded-xl border bg-transparent font-medium"
-                style={{ borderColor: 'var(--vk-border)' }}
-              >
-                {INTERVAL_OPTIONS.map((opt) => (
-                  <option key={opt.hours} value={opt.hours}>
-                    定时：{opt.label}
-                  </option>
-                ))}
-              </select>
+              <AppleSelect
+                ariaLabel="自动检查更新频率"
+                value={String(intervalHours)}
+                options={INTERVAL_OPTIONS.map((opt) => ({
+                  value: String(opt.hours),
+                  label: `定时：${opt.label}`,
+                }))}
+                onChange={(val) => updateSettings({ updateCheckIntervalHours: Number(val) })}
+              />
 
               <button
                 type="button"

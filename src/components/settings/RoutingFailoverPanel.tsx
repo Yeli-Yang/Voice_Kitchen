@@ -25,7 +25,7 @@ import {
 import { getPlatformBridge } from '../../services/platform';
 import { LLM_NATIVE_SEARCH_ID } from '../../services/ai/web-search';
 import { useAppStore, type SettingsSubTab } from '../../store/app-store';
-import { APPLE_SPRING_CRISP } from '../SpringPrimitives';
+import { APPLE_SPRING_CRISP, AppleSwitch, FallbackRoleBadge } from '../SpringPrimitives';
 
 interface ChainItemView {
   key: string;
@@ -141,15 +141,7 @@ function FailoverLane(props: {
                   }}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className="px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0"
-                      style={{
-                        background: idx === 0 ? accentColor : 'var(--vk-surface-subtle)',
-                        color: idx === 0 ? '#fff' : 'var(--vk-text-secondary)',
-                      }}
-                    >
-                      {idx === 0 ? '主用' : `备选 #${idx + 1}`}
-                    </span>
+                    <FallbackRoleBadge index={idx} />
                     <div className="min-w-0">
                       <div className="font-semibold truncate flex items-center gap-1.5">
                         <span className="truncate">{item.name}</span>
@@ -189,7 +181,7 @@ function FailoverLane(props: {
                     <button
                       type="button"
                       onClick={() => removeItem(item.key)}
-                      aria-label="移出容灾链"
+                      aria-label="移出 Fallback 链"
                       className="vk-pressable p-1.5 rounded-lg border hover:opacity-80"
                       style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)' }}
                     >
@@ -360,7 +352,7 @@ export function RoutingFailoverPanel(props: {
       className="space-y-4"
     >
       <FailoverLane
-        title="语音转写 (STT) Failover 链"
+        title="语音转写 (STT) Fallback 链"
         icon={Cpu}
         accentColor="var(--vk-accent)"
         softBg="var(--vk-accent-soft)"
@@ -370,42 +362,62 @@ export function RoutingFailoverPanel(props: {
         onGoConfigure={() => onNavigateTab('stt')}
         disabled={!sttEnabled}
         headerRight={
-          <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
-            <input
-              type="checkbox"
+          <div
+            onClick={() => setSttEnabled(!sttEnabled)}
+            className="inline-flex items-center gap-2 text-xs cursor-pointer select-none"
+          >
+            <AppleSwitch
+              size="sm"
+              ariaLabel="启用语音转写 Fallback 链"
               checked={sttEnabled}
-              onChange={(e) => setSttEnabled(e.target.checked)}
+              onChange={setSttEnabled}
             />
-            启用
-          </label>
+            <span>启用</span>
+          </div>
         }
         footer={
           <div
             className="pt-2 border-t grid grid-cols-1 md:grid-cols-2 gap-3 text-xs"
             style={{ borderColor: 'var(--vk-border)' }}
           >
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
+            <div
+              onClick={() =>
+                updateSettings({
+                  liveStreamingSttEnabled: !(settings.liveStreamingSttEnabled ?? true),
+                })
+              }
+              className="flex items-center gap-2.5 cursor-pointer select-none"
+            >
+              <AppleSwitch
+                size="sm"
+                ariaLabel="流式逐字上屏"
                 checked={settings.liveStreamingSttEnabled ?? true}
-                onChange={(e) => updateSettings({ liveStreamingSttEnabled: e.target.checked })}
+                onChange={(val) => updateSettings({ liveStreamingSttEnabled: val })}
               />
-              <span>流式逐字上屏（目前仅支持 Azure）</span>
-            </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
+              <span>流式逐字上屏（支持 Azure 与内置本地 Whisper）</span>
+            </div>
+            <div
+              onClick={() =>
+                updateSettings({
+                  offlineVoiceprintEnabled: !(settings.offlineVoiceprintEnabled ?? true),
+                })
+              }
+              className="flex items-center gap-2.5 cursor-pointer select-none"
+            >
+              <AppleSwitch
+                size="sm"
+                ariaLabel="离线声纹说话人聚类"
                 checked={settings.offlineVoiceprintEnabled ?? true}
-                onChange={(e) => updateSettings({ offlineVoiceprintEnabled: e.target.checked })}
+                onChange={(val) => updateSettings({ offlineVoiceprintEnabled: val })}
               />
               <span>离线声纹说话人聚类</span>
-            </label>
+            </div>
           </div>
         }
       />
 
       <FailoverLane
-        title="AI 大模型 Failover 链"
+        title="AI 大模型 Fallback 链"
         icon={Sparkles}
         accentColor="var(--vk-indigo)"
         softBg="var(--vk-indigo-soft)"
@@ -415,19 +427,23 @@ export function RoutingFailoverPanel(props: {
         onGoConfigure={() => onNavigateTab('ai')}
         disabled={!aiEnabled}
         headerRight={
-          <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
-            <input
-              type="checkbox"
+          <div
+            onClick={() => setAiEnabled(!aiEnabled)}
+            className="inline-flex items-center gap-2 text-xs cursor-pointer select-none"
+          >
+            <AppleSwitch
+              size="sm"
+              ariaLabel="启用 AI 大模型 Fallback 链"
               checked={aiEnabled}
-              onChange={(e) => setAiEnabled(e.target.checked)}
+              onChange={setAiEnabled}
             />
-            启用
-          </label>
+            <span>启用</span>
+          </div>
         }
       />
 
       <FailoverLane
-        title="联网搜索 Failover 链"
+        title="联网搜索 Fallback 链"
         icon={Globe}
         accentColor="var(--vk-green)"
         softBg="var(--vk-green-soft)"

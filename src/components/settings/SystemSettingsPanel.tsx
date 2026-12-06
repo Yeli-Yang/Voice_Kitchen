@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { motion } from 'motion/react';
 import { getPlatformBridge } from '../../services/platform';
 import { useAppStore } from '../../store/app-store';
-import { APPLE_SPRING_CRISP } from '../SpringPrimitives';
+import { APPLE_SPRING_CRISP, AppleSelect, AppleSwitch } from '../SpringPrimitives';
 
 export function SystemSettingsPanel() {
   const bridge = getPlatformBridge();
@@ -70,25 +70,26 @@ export function SystemSettingsPanel() {
       className="vk-card p-5 space-y-4 text-xs"
     >
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <label className="block p-3.5 rounded-xl border space-y-1.5" style={{ borderColor: 'var(--vk-border)' }}>
-          <span className="font-semibold">外观模式</span>
-          <select
+        <div className="block p-3.5 rounded-xl border space-y-1.5" style={{ borderColor: 'var(--vk-border)' }}>
+          <span className="font-semibold block">外观模式</span>
+          <AppleSelect
+            ariaLabel="外观模式"
+            size="md"
+            className="w-full"
             value={settings.theme}
-            onChange={(e) =>
-              updateSettings({ theme: e.target.value as 'system' | 'light' | 'dark' })
-            }
-            className="w-full px-2.5 py-1.5 rounded-lg border bg-transparent"
-            style={{ borderColor: 'var(--vk-border)' }}
-          >
-            <option value="system">跟随系统</option>
-            <option value="light">浅色</option>
-            <option value="dark">深色</option>
-          </select>
-        </label>
+            options={[
+              { value: 'system', label: '跟随系统' },
+              { value: 'light', label: '浅色' },
+              { value: 'dark', label: '深色' },
+            ]}
+            onChange={(val) => updateSettings({ theme: val as 'system' | 'light' | 'dark' })}
+          />
+        </div>
 
         {!bridge.isDesktop && (
-          <label
-            className="flex items-center justify-between gap-3 p-3.5 rounded-xl border cursor-pointer"
+          <div
+            onClick={() => updateSettings({ sessionOnlyKeys: !settings.sessionOnlyKeys })}
+            className="flex items-center justify-between gap-3 p-3.5 rounded-xl border cursor-pointer select-none"
             style={{ borderColor: 'var(--vk-border)' }}
           >
             <div>
@@ -97,61 +98,72 @@ export function SystemSettingsPanel() {
                 关闭标签页自动清除密钥
               </div>
             </div>
-            <input
-              type="checkbox"
+            <AppleSwitch
+              ariaLabel="仅当前会话保存密钥"
               checked={Boolean(settings.sessionOnlyKeys)}
-              onChange={(e) => updateSettings({ sessionOnlyKeys: e.target.checked })}
+              onChange={(val) => updateSettings({ sessionOnlyKeys: val })}
             />
-          </label>
+          </div>
         )}
 
         {bridge.isDesktop && (
           <>
-            <label
-              className="flex items-center justify-between p-3.5 rounded-xl border cursor-pointer"
+            <div
+              onClick={() => {
+                const val = !settings.autoStart;
+                updateSettings({ autoStart: val });
+                void bridge.setAutoStart(val).catch((err) => {
+                  setErrMsg(err instanceof Error ? err.message : String(err));
+                });
+              }}
+              className="flex items-center justify-between p-3.5 rounded-xl border cursor-pointer select-none"
               style={{ borderColor: 'var(--vk-border)' }}
             >
               <span className="font-semibold">开机自启动</span>
-              <input
-                type="checkbox"
+              <AppleSwitch
+                ariaLabel="开机自启动"
                 checked={settings.autoStart}
-                onChange={(e) => {
-                  const val = e.target.checked;
+                onChange={(val) => {
                   updateSettings({ autoStart: val });
                   void bridge.setAutoStart(val).catch((err) => {
                     setErrMsg(err instanceof Error ? err.message : String(err));
                   });
                 }}
               />
-            </label>
+            </div>
 
-            <label
-              className="flex items-center justify-between p-3.5 rounded-xl border cursor-pointer"
+            <div
+              onClick={() => {
+                const val = !settings.minimizeToTray;
+                updateSettings({ minimizeToTray: val });
+                void bridge.setMinimizeToTray(val);
+              }}
+              className="flex items-center justify-between p-3.5 rounded-xl border cursor-pointer select-none"
               style={{ borderColor: 'var(--vk-border)' }}
             >
               <span className="font-semibold">关闭窗口时最小化到托盘</span>
-              <input
-                type="checkbox"
+              <AppleSwitch
+                ariaLabel="关闭窗口时最小化到托盘"
                 checked={settings.minimizeToTray}
-                onChange={(e) => {
-                  const val = e.target.checked;
+                onChange={(val) => {
                   updateSettings({ minimizeToTray: val });
                   void bridge.setMinimizeToTray(val);
                 }}
               />
-            </label>
+            </div>
 
-            <label
-              className="flex items-center justify-between p-3.5 rounded-xl border cursor-pointer"
+            <div
+              onClick={() => updateSettings({ showFloatingPill: !settings.showFloatingPill })}
+              className="flex items-center justify-between p-3.5 rounded-xl border cursor-pointer select-none"
               style={{ borderColor: 'var(--vk-border)' }}
             >
               <span className="font-semibold">录音时显示置顶悬浮窗</span>
-              <input
-                type="checkbox"
+              <AppleSwitch
+                ariaLabel="录音时显示置顶悬浮窗"
                 checked={settings.showFloatingPill}
-                onChange={(e) => updateSettings({ showFloatingPill: e.target.checked })}
+                onChange={(val) => updateSettings({ showFloatingPill: val })}
               />
-            </label>
+            </div>
 
             <label
               className="block p-3.5 rounded-xl border space-y-1.5"

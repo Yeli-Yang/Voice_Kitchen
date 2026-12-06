@@ -4,9 +4,9 @@ import { getPlatformBridge } from './platform';
 import { isTauriEnvironment } from './platform/platform-bridge';
 import { useRuntimeStore } from '../store/runtime-store';
 
-export const GITHUB_REPO_URL = 'https://github.com/Yeli-eu/Voice_Kitchen';
+export const GITHUB_REPO_URL = 'https://github.com/Yeli-Yang/Voice_Kitchen';
 const GITHUB_LATEST_RELEASE_API =
-  'https://api.github.com/repos/Yeli-eu/Voice_Kitchen/releases/latest';
+  'https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest';
 const DISMISS_STORAGE_KEY = 'voice-kitchen-dismissed-update-v1';
 const DISMISS_TTL_MS = 12 * 60 * 60 * 1000;
 
@@ -47,7 +47,7 @@ export function compareSemver(a: string, b: string): number {
 }
 
 export function getCurrentAppVersion(): string {
-  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.4';
+  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.5';
 }
 
 export function getCurrentBuildTime(): string {

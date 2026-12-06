@@ -19,6 +19,10 @@ import type { PlatformAudioChunkEvent } from './platform/platform-bridge';
 import { transcribeAudioChunk } from './stt';
 import { AzureDualStreamSession } from './stt/azure-stream';
 import {
+  LocalWhisperStreamSession,
+  type ActiveSttStreamSession,
+} from './stt/local-whisper-stream';
+import {
   OfflineVoiceprintClusterer,
   clusterVoiceprintsBatch,
 } from './audio/voiceprint-clusterer';
@@ -63,7 +67,7 @@ let stopRequestedDuringStart = false;
 let limitWarningShown = false;
 let autoStopTriggered = false;
 let currentRecordingSessionId: string | null = null;
-let activeAzureStream: AzureDualStreamSession | null = null;
+let activeSttStream: ActiveSttStreamSession | null = null;
 const remoteVoiceprintClusterer = new OfflineVoiceprintClusterer({
   similarityThreshold: 0.78,
   maxSpeakers: 6,
@@ -588,10 +592,16 @@ export async function startRecordingSession(): Promise<void> {
       }, 1500);
     }
 
-    const shouldUseAzureStreaming =
+    const isAzurePrimary = Boolean(
+      primaryStt && (primaryStt.baseId === 'azure-china' || primaryStt.baseId === 'azure-global'),
+    );
+    const isLocalWhisperPrimary = Boolean(
+      bridge.isDesktop && primaryStt && primaryStt.baseId === 'local-whisper',
+    );
+    const shouldUseStreamingStt =
       store.settings.liveSttEnabled &&
       caps.sttReady &&
-      Boolean(primaryStt && (primaryStt.baseId === 'azure-china' || primaryStt.baseId === 'azure-global')) &&
+      (isAzurePrimary || isLocalWhisperPrimary) &&
       (store.settings.liveStreamingSttEnabled ?? true);
 
     const initialEchoGateEnabled =
@@ -604,10 +614,10 @@ export async function startRecordingSession(): Promise<void> {
       captureMic: store.settings.captureMicAudio,
       captureSystem: store.settings.captureSystemAudio,
       echoGateEnabled: initialEchoGateEnabled,
-      streamPcmEnabled: shouldUseAzureStreaming,
+      streamPcmEnabled: shouldUseStreamingStt,
       onEchoGateChange: (enabled) => {
         latestEchoGateEnabled = enabled;
-        activeAzureStream?.setEchoGateEnabled(enabled);
+        activeSttStream?.setEchoGateEnabled(enabled);
       },
       onLevels: (mic, sys, durationMs) => {
         const rt = useRuntimeStore.getState();
@@ -633,7 +643,7 @@ export async function startRecordingSession(): Promise<void> {
         if (frame.sysSamples.length > 0) {
           appendSysRingSamples(frame.sysSamples, frame.timestampMs);
         }
-        activeAzureStream?.pushPcm(frame.micSamples, frame.sysSamples, frame.timestampMs);
+        activeSttStream?.pushPcm(frame.micSamples, frame.sysSamples, frame.timestampMs);
       },
       onChunk: (chunk) => {
         const ch = chunk.channel === 'sys' ? 'sys' : chunk.channel === 'mic' ? 'mic' : null;
@@ -641,7 +651,7 @@ export async function startRecordingSession(): Promise<void> {
         if (
           ch &&
           latestSettings.liveSttEnabled &&
-          activeAzureStream?.isTrackActive(ch)
+          activeSttStream?.isTrackActive(ch)
         ) {
           return;
         }
@@ -655,120 +665,147 @@ export async function startRecordingSession(): Promise<void> {
       },
     });
 
-    if (shouldUseAzureStreaming && primaryStt && !stopRequestedDuringStart) {
-      runtime.setPipelineStatus('正在连接 Azure 实时逐字流式字幕通道…', null);
-      const streamSession = new AzureDualStreamSession({
-        providerId: primaryStt.baseId === 'azure-global' ? 'azure-global' : 'azure-china',
-        config: primaryStt.config,
-        language: store.settings.sourceLanguage,
-        captureMic: store.settings.captureMicAudio,
-        captureSystem: store.settings.captureSystemAudio,
-        echoGateEnabled: latestEchoGateEnabled,
-        bridge,
-        callbacks: {
-          onInterim: (channel, text, cloudSpeakerId) => {
-            const rt = useRuntimeStore.getState();
-            if (!useAppStore.getState().settings.liveSttEnabled || !text.trim()) {
-              rt.setInterimSegment(channel, null);
-              return;
-            }
-            const curSession = useAppStore.getState().sessions.find((s) => s.id === sessionId);
-            let speakerId = channel === 'mic' ? 'me' : 'remote';
-            let speakerLabel =
-              channel === 'mic'
-                ? (curSession?.speakerNames.me ?? '我方 (麦克风)')
-                : (curSession?.speakerNames.remote ?? '对方 (系统音)');
-            if (channel === 'sys' && cloudSpeakerId) {
-              const resolved = resolveRemoteSpeakerIdentity({
-                sessionId,
-                cloudSpeakerId,
-                startMs: rt.recordingDurationMs,
-                endMs: rt.recordingDurationMs,
-                useVoiceprint: false,
-              });
-              speakerId = resolved.speakerId;
-              speakerLabel = resolved.speakerLabel;
-            }
-            rt.setInterimSegment(channel, {
-              channel,
-              speakerId,
-              speakerLabel,
-              speakerRole: channel === 'mic' ? 'me' : 'remote',
-              startMs: rt.recordingDurationMs,
-              text: text.trim(),
-              updatedAt: Date.now(),
-            });
-          },
-          onFinal: (channel, text, startMs, endMs, cloudSpeakerId) => {
-            useRuntimeStore.getState().setInterimSegment(channel, null);
-            const curState = useAppStore.getState();
-            const curCaps = evaluateStoreCapabilities(curState, bridge.isDesktop);
-            if (!curState.settings.liveSttEnabled) return;
-
-            const curSession = curState.sessions.find((s) => s.id === sessionId);
-            let speakerId = 'me';
-            let speakerLabel = curSession?.speakerNames.me ?? '我方 (麦克风)';
-            const role: 'me' | 'remote' = channel === 'sys' ? 'remote' : 'me';
-
-            if (channel === 'sys') {
-              const useVp = curState.settings.offlineVoiceprintEnabled ?? true;
-              const resolved = resolveRemoteSpeakerIdentity({
-                sessionId,
-                cloudSpeakerId,
-                samples16k: !cloudSpeakerId && useVp ? sliceRecentSysRing(endMs - startMs) : undefined,
-                startMs,
-                endMs,
-                useVoiceprint: useVp,
-              });
-              speakerId = resolved.speakerId;
-              speakerLabel = resolved.speakerLabel;
-            }
-
-            const curAiChain = getEffectiveAiChain(curState, bridge.isDesktop);
-            const isMcp = curAiChain[0]?.baseId === 'claude-code-mcp';
-            const willTranslate =
-              curState.settings.liveTranslateEnabled &&
-              curCaps.aiReady &&
-              !isMcp;
-            const clearForMcp =
-              curState.settings.liveTranslateEnabled && isMcp;
-
-            commitFinalizedSttResult({
+    if (shouldUseStreamingStt && primaryStt && !stopRequestedDuringStart) {
+      runtime.setPipelineStatus(
+        isLocalWhisperPrimary
+          ? '正在初始化本地内置 Whisper 流式逐字字幕…'
+          : '正在连接 Azure 实时逐字流式字幕通道…',
+        null,
+      );
+      const streamCallbacks = {
+        onInterim: (channel: 'mic' | 'sys', text: string, cloudSpeakerId?: string) => {
+          const rt = useRuntimeStore.getState();
+          if (!useAppStore.getState().settings.liveSttEnabled || !text.trim()) {
+            rt.setInterimSegment(channel, null);
+            return;
+          }
+          const curSession = useAppStore.getState().sessions.find((s) => s.id === sessionId);
+          let speakerId = channel === 'mic' ? 'me' : 'remote';
+          let speakerLabel =
+            channel === 'mic'
+              ? (curSession?.speakerNames.me ?? '我方 (麦克风)')
+              : (curSession?.speakerNames.remote ?? '对方 (系统音)');
+          if (channel === 'sys' && cloudSpeakerId) {
+            const resolved = resolveRemoteSpeakerIdentity({
               sessionId,
-              speakerId,
-              speakerLabel,
-              role,
+              cloudSpeakerId,
+              startMs: rt.recordingDurationMs,
+              endMs: rt.recordingDurationMs,
+              useVoiceprint: false,
+            });
+            speakerId = resolved.speakerId;
+            speakerLabel = resolved.speakerLabel;
+          }
+          rt.setInterimSegment(channel, {
+            channel,
+            speakerId,
+            speakerLabel,
+            speakerRole: channel === 'mic' ? 'me' : 'remote',
+            startMs: rt.recordingDurationMs,
+            text: text.trim(),
+            updatedAt: Date.now(),
+          });
+        },
+        onFinal: (
+          channel: 'mic' | 'sys',
+          text: string,
+          startMs: number,
+          endMs: number,
+          cloudSpeakerId?: string,
+        ) => {
+          useRuntimeStore.getState().setInterimSegment(channel, null);
+          const curState = useAppStore.getState();
+          const curCaps = evaluateStoreCapabilities(curState, bridge.isDesktop);
+          if (!curState.settings.liveSttEnabled) return;
+
+          const curSession = curState.sessions.find((s) => s.id === sessionId);
+          let speakerId = 'me';
+          let speakerLabel = curSession?.speakerNames.me ?? '我方 (麦克风)';
+          const role: 'me' | 'remote' = channel === 'sys' ? 'remote' : 'me';
+
+          if (channel === 'sys') {
+            const useVp = curState.settings.offlineVoiceprintEnabled ?? true;
+            const resolved = resolveRemoteSpeakerIdentity({
+              sessionId,
+              cloudSpeakerId,
+              samples16k: !cloudSpeakerId && useVp ? sliceRecentSysRing(endMs - startMs) : undefined,
               startMs,
               endMs,
-              text,
-              providerId: `${primaryStt.key}-stream`,
-              language: curState.settings.sourceLanguage,
-              willTranslate,
-              clearForMcp,
+              useVoiceprint: useVp,
             });
-          },
-          onStatus: (msg) => {
-            useRuntimeStore.getState().setPipelineStatus(msg);
-          },
-          onFallback: (channel, reason) => {
-            useRuntimeStore.getState().setInterimSegment(channel, null);
-            useRuntimeStore.getState().setPipelineStatus(reason);
-          },
+            speakerId = resolved.speakerId;
+            speakerLabel = resolved.speakerLabel;
+          }
+
+          const curAiChain = getEffectiveAiChain(curState, bridge.isDesktop);
+          const isMcp = curAiChain[0]?.baseId === 'claude-code-mcp';
+          const willTranslate =
+            curState.settings.liveTranslateEnabled &&
+            curCaps.aiReady &&
+            !isMcp;
+          const clearForMcp =
+            curState.settings.liveTranslateEnabled && isMcp;
+
+          commitFinalizedSttResult({
+            sessionId,
+            speakerId,
+            speakerLabel,
+            role,
+            startMs,
+            endMs,
+            text,
+            providerId: `${primaryStt.key}-stream`,
+            language: curState.settings.sourceLanguage,
+            willTranslate,
+            clearForMcp,
+          });
         },
-      });
+        onStatus: (msg: string) => {
+          useRuntimeStore.getState().setPipelineStatus(msg);
+        },
+        onFallback: (channel: 'mic' | 'sys', reason: string) => {
+          useRuntimeStore.getState().setInterimSegment(channel, null);
+          useRuntimeStore.getState().setPipelineStatus(reason);
+        },
+      };
+
+      const streamSession: ActiveSttStreamSession = isLocalWhisperPrimary
+        ? new LocalWhisperStreamSession({
+            model: primaryStt.config.model || 'ggml-base-q5_1',
+            language: store.settings.sourceLanguage,
+            captureMic: store.settings.captureMicAudio,
+            captureSystem: store.settings.captureSystemAudio,
+            echoGateEnabled: latestEchoGateEnabled,
+            bridge,
+            callbacks: streamCallbacks,
+          })
+        : new AzureDualStreamSession({
+            providerId: primaryStt.baseId === 'azure-global' ? 'azure-global' : 'azure-china',
+            config: primaryStt.config,
+            language: store.settings.sourceLanguage,
+            captureMic: store.settings.captureMicAudio,
+            captureSystem: store.settings.captureSystemAudio,
+            echoGateEnabled: latestEchoGateEnabled,
+            bridge,
+            callbacks: streamCallbacks,
+          });
 
       try {
         await streamSession.start();
-        activeAzureStream = streamSession;
+        activeSttStream = streamSession;
       } catch (err) {
         await streamSession.stop().catch(() => {});
-        activeAzureStream = null;
-        streamFailNotice = `Azure 流式通道连接失败（${err instanceof Error ? err.message : String(err)}），已自动使用精准整句切片识别`;
+        activeSttStream = null;
+        streamFailNotice = `${isLocalWhisperPrimary ? '本地 Whisper' : 'Azure'} 流式通道初始化失败（${err instanceof Error ? err.message : String(err)}），已自动使用精准整句切片识别`;
       }
     }
 
     runtime.setPipelineStatus(
-      activeAzureStream ? 'Azure 真流式逐字字幕已连接' : streamFailNotice,
+      activeSttStream
+        ? isLocalWhisperPrimary
+          ? '本地内置 Whisper 流式逐字字幕已启用'
+          : 'Azure 真流式逐字字幕已连接'
+        : streamFailNotice,
       null,
     );
     runtime.setRecordingStatus('recording');
@@ -777,9 +814,9 @@ export async function startRecordingSession(): Promise<void> {
       void stopRecordingSession().catch(() => {});
     }
   } catch (err) {
-    if (activeAzureStream) {
-      await activeAzureStream.stop().catch(() => {});
-      activeAzureStream = null;
+    if (activeSttStream) {
+      await activeSttStream.stop().catch(() => {});
+      activeSttStream = null;
     }
     useRuntimeStore.getState().clearAllInterimSegments();
     clearMcpPollTimer();
@@ -812,7 +849,7 @@ export async function startRecordingSession(): Promise<void> {
 export async function pauseRecordingSession(): Promise<void> {
   const runtime = useRuntimeStore.getState();
   if (runtime.recordingStatus !== 'recording') return;
-  activeAzureStream?.pause();
+  activeSttStream?.pause();
   await getPlatformBridge().pauseCapture();
   runtime.setAudioLevels(0, 0);
   runtime.clearAllInterimSegments();
@@ -824,7 +861,7 @@ export async function resumeRecordingSession(): Promise<void> {
   const runtime = useRuntimeStore.getState();
   if (runtime.recordingStatus !== 'paused') return;
   await getPlatformBridge().resumeCapture();
-  activeAzureStream?.resume();
+  activeSttStream?.resume();
   runtime.setPipelineStatus(limitWarningShown ? RECORDING_LIMIT_APPROACHING_MSG : null);
   runtime.setRecordingStatus('recording');
 }
@@ -877,9 +914,9 @@ export async function stopRecordingSession(options?: {
     }
 
     // 停录时先结束流式 STT（冲刷尾句定稿）并完成最后一次 MCP 增量拉取
-    if (activeAzureStream) {
-      const streamRef = activeAzureStream;
-      activeAzureStream = null;
+    if (activeSttStream) {
+      const streamRef = activeSttStream;
+      activeSttStream = null;
       await streamRef.stop().catch(() => {});
     }
     useRuntimeStore.getState().clearAllInterimSegments();

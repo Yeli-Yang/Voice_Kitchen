@@ -1,5 +1,7 @@
-import React, { useRef, useState } from 'react';
-import { motion, useMotionValue, animate } from 'motion/react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion, useMotionValue, animate } from 'motion/react';
+import { Check, ChevronDown } from 'lucide-react';
 
 export const APPLE_SPRING_CRISP = {
   type: 'spring' as const,
@@ -56,6 +58,36 @@ export function LocalBadge() {
   );
 }
 
+export function WebSearchBadge() {
+  return (
+    <span
+      className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-semibold tracking-wide"
+      style={{
+        background: 'var(--vk-accent-soft)',
+        color: 'var(--vk-accent)',
+      }}
+    >
+      联网搜索
+    </span>
+  );
+}
+
+export function FallbackRoleBadge({ index }: { index: number }) {
+  const isMain = index === 0;
+  return (
+    <span
+      className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold tracking-wide shrink-0"
+      style={
+        isMain
+          ? { background: 'var(--vk-accent)', color: '#ffffff' }
+          : { background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }
+      }
+    >
+      {isMain ? 'main' : `fallback：${index}`}
+    </span>
+  );
+}
+
 export function MultimodalBadge() {
   return (
     <span
@@ -67,6 +99,302 @@ export function MultimodalBadge() {
     >
       音频多模态
     </span>
+  );
+}
+
+export interface AppleSwitchProps {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+  ariaLabel?: string;
+  size?: 'sm' | 'md';
+}
+
+/**
+ * Apple 风格弹簧开关（替代原生 checkbox）：临界阻尼滑块 + 胶囊轨道 + 无障碍 switch 语义。
+ */
+export function AppleSwitch({
+  checked,
+  onChange,
+  disabled = false,
+  ariaLabel,
+  size = 'md',
+}: AppleSwitchProps) {
+  const isSm = size === 'sm';
+  const trackClass = isSm ? 'w-8 h-[18px]' : 'w-9 h-5';
+  const thumbSize = isSm ? 14 : 16;
+  const travel = isSm ? 14 : 16;
+
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      disabled={disabled}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!disabled) onChange(!checked);
+      }}
+      className={`vk-pressable relative inline-flex items-center rounded-full p-0.5 shrink-0 transition-colors disabled:opacity-45 ${trackClass}`}
+      style={{
+        background: checked ? 'var(--vk-accent)' : 'var(--vk-border)',
+      }}
+    >
+      <motion.span
+        animate={{ x: checked ? travel : 0 }}
+        transition={APPLE_SPRING_CRISP}
+        className="block rounded-full bg-white shadow-sm pointer-events-none"
+        style={{ width: thumbSize, height: thumbSize }}
+      />
+    </button>
+  );
+}
+
+export interface AppleSelectOption {
+  value: string;
+  label: string;
+  disabled?: boolean;
+}
+
+export interface AppleSelectProps {
+  value: string;
+  options: AppleSelectOption[];
+  onChange: (value: string) => void;
+  placeholder?: string;
+  disabled?: boolean;
+  ariaLabel?: string;
+  variant?: 'outlined' | 'embedded';
+  size?: 'sm' | 'md';
+  className?: string;
+  menuClassName?: string;
+}
+
+/**
+ * Apple 风格毛玻璃圆角下拉菜单（替代系统原生方形 select 弹窗）：
+ * - Portal 渲染防裁剪，锚定触发器边缘并自动上下翻转
+ * - 临界阻尼弹簧展开、选中项蓝色勾选、完整键盘导航（↑/↓/Enter/Esc）
+ */
+export function AppleSelect({
+  value,
+  options,
+  onChange,
+  placeholder = '请选择',
+  disabled = false,
+  ariaLabel,
+  variant = 'outlined',
+  size = 'sm',
+  className = '',
+  menuClassName = '',
+}: AppleSelectProps) {
+  const [open, setOpen] = useState(false);
+  const [highlightIdx, setHighlightIdx] = useState(-1);
+  const [pos, setPos] = useState<{
+    top: number;
+    left: number;
+    minWidth: number;
+    openUp: boolean;
+  } | null>(null);
+
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedOption = options.find((opt) => opt.value === value);
+
+  const updatePosition = () => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const estimatedH = Math.min(260, options.length * 34 + 12);
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const openUp = spaceBelow < estimatedH + 12 && rect.top > estimatedH + 12;
+    const minWidth = Math.max(rect.width, 136);
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - minWidth - 8));
+    setPos({
+      top: openUp ? rect.top - 6 : rect.bottom + 6,
+      left,
+      minWidth,
+      openUp,
+    });
+  };
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePosition();
+    const curIdx = options.findIndex((opt) => opt.value === value && !opt.disabled);
+    setHighlightIdx(curIdx >= 0 ? curIdx : 0);
+  }, [open, value, options.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setHighlightIdx((i) => {
+          for (let step = 1; step <= options.length; step++) {
+            const next = (i + step + options.length) % options.length;
+            if (!options[next]?.disabled) return next;
+          }
+          return i;
+        });
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setHighlightIdx((i) => {
+          for (let step = 1; step <= options.length; step++) {
+            const next = (i - step + options.length) % options.length;
+            if (!options[next]?.disabled) return next;
+          }
+          return i;
+        });
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        if (highlightIdx >= 0 && options[highlightIdx] && !options[highlightIdx].disabled) {
+          e.preventDefault();
+          onChange(options[highlightIdx].value);
+          setOpen(false);
+          triggerRef.current?.focus();
+        }
+      }
+    };
+    const onReposition = () => updatePosition();
+
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onReposition);
+    window.addEventListener('scroll', onReposition, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onReposition);
+      window.removeEventListener('scroll', onReposition, true);
+    };
+  }, [open, options, highlightIdx, onChange]);
+
+  const paddingClass =
+    variant === 'embedded'
+      ? 'pl-1 pr-0.5 py-0'
+      : size === 'md'
+        ? 'px-3 py-2'
+        : 'px-2.5 py-1.5';
+
+  const triggerBaseClass =
+    variant === 'embedded'
+      ? `vk-pressable inline-flex items-center justify-between gap-1.5 rounded-lg text-xs font-medium bg-transparent disabled:opacity-50 ${paddingClass} ${className}`
+      : `vk-pressable inline-flex items-center justify-between gap-2 rounded-xl border text-xs font-medium disabled:opacity-50 ${paddingClass} ${className}`;
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        role="combobox"
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        aria-label={ariaLabel}
+        disabled={disabled}
+        onClick={() => {
+          if (!disabled) setOpen((prev) => !prev);
+        }}
+        className={triggerBaseClass}
+        style={
+          variant === 'outlined'
+            ? {
+                borderColor: open ? 'var(--vk-accent)' : 'var(--vk-border)',
+                background: 'var(--vk-surface-solid)',
+                color: 'var(--vk-text-primary)',
+              }
+            : {
+                color: 'var(--vk-text-primary)',
+              }
+        }
+      >
+        <span className="truncate">{selectedOption ? selectedOption.label : placeholder}</span>
+        <ChevronDown
+          className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
+          style={{ color: 'var(--vk-text-tertiary)' }}
+        />
+      </button>
+
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <AnimatePresence>
+            {open && pos && (
+              <motion.div
+                ref={menuRef}
+                role="listbox"
+                aria-label={ariaLabel}
+                initial={{ opacity: 0, scale: 0.96, y: pos.openUp ? 4 : -4 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.96, y: pos.openUp ? 4 : -4 }}
+                transition={APPLE_SPRING_CRISP}
+                className={`fixed z-[120] vk-glass-chrome rounded-2xl p-1.5 overflow-y-auto ${menuClassName}`}
+                style={{
+                  top: pos.openUp ? undefined : pos.top,
+                  bottom: pos.openUp ? window.innerHeight - pos.top : undefined,
+                  left: pos.left,
+                  minWidth: pos.minWidth,
+                  maxWidth: 'min(320px, calc(100vw - 16px))',
+                  maxHeight: '260px',
+                  transformOrigin: pos.openUp ? 'bottom center' : 'top center',
+                }}
+              >
+                {options.length === 0 ? (
+                  <div
+                    className="px-2.5 py-2 text-xs text-center"
+                    style={{ color: 'var(--vk-text-tertiary)' }}
+                  >
+                    {placeholder}
+                  </div>
+                ) : (
+                  options.map((opt, idx) => {
+                    const isSelected = opt.value === value;
+                    const isHighlighted = idx === highlightIdx;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        disabled={opt.disabled}
+                        onMouseEnter={() => setHighlightIdx(idx)}
+                        onClick={() => {
+                          if (opt.disabled) return;
+                          onChange(opt.value);
+                          setOpen(false);
+                          triggerRef.current?.focus();
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-xs text-left transition-colors disabled:opacity-40"
+                        style={{
+                          background: isSelected
+                            ? 'var(--vk-accent-soft)'
+                            : isHighlighted
+                              ? 'var(--vk-surface-subtle)'
+                              : 'transparent',
+                          color: isSelected ? 'var(--vk-accent)' : 'var(--vk-text-primary)',
+                          fontWeight: isSelected ? 600 : 500,
+                        }}
+                      >
+                        <span className="truncate">{opt.label}</span>
+                        {isSelected && (
+                          <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-accent)' }} />
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body,
+        )}
+    </>
   );
 }
 
