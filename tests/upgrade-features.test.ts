@@ -39,7 +39,6 @@ import { BUILTIN_TEMPLATES } from '../src/config/templates';
 import {
   parseOpenAiResponsesOutput,
   summarizeSessionWithAi,
-  testWebSearchConnection,
 } from '../src/services/ai/ai-client';
 import {
   deriveModelsEndpoints,
@@ -49,6 +48,7 @@ import {
   buildExternalSearchRequest,
   parseExternalSearchResponse,
   sanitizeCitationUrl,
+  testExternalSearchConnection,
 } from '../src/services/ai/web-search';
 import { DualChannelVadSegmenter, VAD_FRAME_SAMPLES } from '../src/services/audio/vad-segmenter';
 import { decodeWavTo16kStereo, encodeStereoWav } from '../src/services/audio/wav-encoder';
@@ -1083,7 +1083,7 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     const flushed = vad.flush(15000);
     expect(flushed).toHaveLength(1); // tail frames were retained into next active utterance
 
-    // 3. Unified testWebSearchConnection adapts to auto / native-only / external-only
+    // 3. External search connectivity test + native search detection
     const fakeBridge = {
       isDesktop: false,
       platformName: 'web',
@@ -1107,48 +1107,19 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
       }),
     } as unknown as PlatformBridge;
 
-    const autoBoth = await testWebSearchConnection({
-      webSearch: {
-        mode: 'auto',
+    const tavilyMsg = await testExternalSearchConnection(
+      {
+        mode: 'external-only',
         externalProvider: 'tavily',
         apiKey: 'tvly-test',
         endpoint: '',
         maxResults: 5,
       },
-      aiProviderId: 'deepseek',
-      aiConfig: {
-        enabled: true,
-        apiKey: 'sk-ds',
-        endpoint: 'https://api.deepseek.com/chat/completions',
-        model: 'deepseek-chat',
-        customFormat: 'openai',
-      },
-      bridge: fakeBridge,
-    });
-    expect(autoBoth.ok).toBe(true);
-    expect(autoBoth.text).toContain('大模型原生搜索');
-    expect(autoBoth.text).toContain('外置搜索');
-
-    const nativeOnlyNoModel = await testWebSearchConnection({
-      webSearch: {
-        mode: 'native-only',
-        externalProvider: 'tavily',
-        apiKey: '',
-        endpoint: '',
-        maxResults: 5,
-      },
-      aiProviderId: 'gemini',
-      aiConfig: {
-        enabled: true,
-        apiKey: 'gem-key',
-        endpoint: 'https://generativelanguage.googleapis.com/v1beta',
-        model: '',
-        customFormat: 'openai',
-      },
-      bridge: fakeBridge,
-    });
-    expect(nativeOnlyNoModel.ok).toBe(false);
-    expect(nativeOnlyNoModel.text).toContain('模型名称');
+      fakeBridge,
+    );
+    expect(tavilyMsg).toContain('Tavily');
+    expect(supportsNativeWebSearch('gemini', 'gemini-2.5-flash').supported).toBe(true);
+    expect(supportsNativeWebSearch('ollama', 'qwen2.5:7b').supported).toBe(false);
 
     // 4. Persist migrate preserves legacy keys/templates & strips cachedModels on partialize
     const persistOpts = useAppStore.persist.getOptions();

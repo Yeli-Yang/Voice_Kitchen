@@ -9,13 +9,14 @@ export const VAD_SAMPLE_RATE = 16000;
 export const VAD_FRAME_SAMPLES = 480; // 30ms
 export const VAD_FRAME_MS = 30;
 
-const PRE_ROLL_FRAMES = 8; // 240ms
+const PRE_ROLL_FRAMES = 10; // 300ms（更完整保留句首轻声起音）
 const ONSET_FRAMES = 3; // 90ms
 const END_SILENCE_FRAMES = 20; // 600ms
 const SOFT_MAX_FRAMES = 334; // ~10.02s
 const SOFT_PAUSE_FRAMES = 7; // 210ms 换气间隙切分
 const HARD_MAX_FRAMES = 500; // 15s 强制上限
-const MIN_UTTERANCE_FRAMES = 15; // 450ms 最小有效整句
+const MIN_UTTERANCE_FRAMES = 15; // 450ms 麦克风最小有效整句
+const MIN_SYS_UTTERANCE_FRAMES = 9; // 270ms 系统音最小有效句（保留“好的/对/明白”等短回应）
 const MIN_FLUSH_FRAMES = 8; // 240ms 暂停/停止冲刷最小长度
 
 export interface VadEmittedChunk {
@@ -101,8 +102,15 @@ class ChannelVadState {
     const { rms, zcr } = analyzeFrame(frame);
     const voiceBandOk = zcr <= 0.45 || rms >= 0.04;
 
-    const onsetThreshold = Math.max(0.01, this.noiseFloor * 2.8);
-    const holdThreshold = Math.max(0.006, this.noiseFloor * 1.8);
+    // 系统内录为纯数字回环音频、几乎无环境底噪，采用更灵敏的起音与保持门限以防漏掉轻声会议发言
+    const onsetThreshold =
+      this.channel === 'sys'
+        ? Math.max(0.0055, this.noiseFloor * 2.4)
+        : Math.max(0.01, this.noiseFloor * 2.8);
+    const holdThreshold =
+      this.channel === 'sys'
+        ? Math.max(0.0035, this.noiseFloor * 1.6)
+        : Math.max(0.006, this.noiseFloor * 1.8);
 
     // 跨通道串音抑制：仅对启用了系统内录的麦克风轨生效
     let echoSuppressedOnset = false;
@@ -157,7 +165,8 @@ class ChannelVadState {
     const hitHardCap = totalFrames >= HARD_MAX_FRAMES;
 
     if (hitEndSilence || hitSoftSplit) {
-      return this.finalizeUtterance(baseMs, MIN_UTTERANCE_FRAMES);
+      const minFrames = this.channel === 'sys' ? MIN_SYS_UTTERANCE_FRAMES : MIN_UTTERANCE_FRAMES;
+      return this.finalizeUtterance(baseMs, minFrames);
     }
     if (hitHardCap) {
       return this.splitAtEnergyTrough();

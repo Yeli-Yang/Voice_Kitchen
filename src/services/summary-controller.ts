@@ -1,4 +1,5 @@
 import { supportsNativeWebSearch } from '../config/ai-providers';
+import { resolveActiveGlossaryEntries } from '../config/glossaries';
 import { summarizeSessionWithAi } from './ai/ai-client';
 import { executeExternalWebSearch, LLM_NATIVE_SEARCH_ID } from './ai/web-search';
 import { executeFailoverChain } from './failover';
@@ -167,6 +168,12 @@ export async function runSessionSummary(params: {
       ? (await bridge.readSessionWav16k(session.id)) ?? undefined
       : undefined;
 
+    const activeGlossary = resolveActiveGlossaryEntries({
+      enabledPresetIds: store.settings.enabledGlossaryPresets,
+      customGlossaryText: store.settings.customGlossaryText,
+    });
+    const allowSummaryThinking = Boolean(store.settings.summaryThinkingEnabled);
+
     const { result } = await executeFailoverChain({
       items: aiChain,
       getLabel: (item) => item.name,
@@ -178,6 +185,7 @@ export async function runSessionSummary(params: {
               providerId: item.baseId,
               config: item.config,
               bridge,
+              allowThinking: allowSummaryThinking,
             },
             template,
             sourceLang: session.sourceLanguage,
@@ -185,6 +193,7 @@ export async function runSessionSummary(params: {
             segments: session.segments,
             wavBytes: allowAudioForEntry ? wavBytes : undefined,
             preferMultimodalAudio: allowAudioForEntry,
+            glossaryEntries: activeGlossary,
             webSearch: {
               enabled: false,
               settings: store.settings.webSearch,
@@ -197,6 +206,9 @@ export async function runSessionSummary(params: {
             '当前联网搜索 Fallback 链为空或尚无可用搜索节点，请先在「服务与配置 → 联网搜索」完成设置',
           );
         }
+
+        // 跨外置搜索 Fallback 节点复用同一份提词结果，避免每切一个搜索引擎重复调用一次 LLM 提词
+        let cachedSearchQueries: string[] | undefined;
 
         const { result: searchBacked } = await executeFailoverChain({
           items: searchChain,
@@ -212,6 +224,7 @@ export async function runSessionSummary(params: {
                   providerId: item.baseId,
                   config: item.config,
                   bridge,
+                  allowThinking: allowSummaryThinking,
                 },
                 template,
                 sourceLang: session.sourceLanguage,
@@ -219,6 +232,7 @@ export async function runSessionSummary(params: {
                 segments: session.segments,
                 wavBytes: allowAudioForEntry ? wavBytes : undefined,
                 preferMultimodalAudio: allowAudioForEntry,
+                glossaryEntries: activeGlossary,
                 webSearch: {
                   enabled: true,
                   settings: { ...store.settings.webSearch, mode: 'native-only' },
@@ -232,6 +246,7 @@ export async function runSessionSummary(params: {
                 providerId: item.baseId,
                 config: item.config,
                 bridge,
+                allowThinking: allowSummaryThinking,
               },
               template,
               sourceLang: session.sourceLanguage,
@@ -239,11 +254,16 @@ export async function runSessionSummary(params: {
               segments: session.segments,
               wavBytes: allowAudioForEntry ? wavBytes : undefined,
               preferMultimodalAudio: allowAudioForEntry,
+              glossaryEntries: activeGlossary,
               webSearch: {
                 enabled: true,
                 settings: wsCfg,
                 externalSearchReadyOverride: true,
                 externalSearchRunner: (q) => executeExternalWebSearch(q, wsCfg, bridge),
+                precomputedSearchQueries: cachedSearchQueries,
+                onQueriesExtracted: (qs) => {
+                  cachedSearchQueries = qs;
+                },
               },
             });
           },

@@ -11,7 +11,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 static STORAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-pub fn validate_session_id(session_id: &str) -> Result<(), String> {
+fn validate_session_id(session_id: &str) -> Result<(), String> {
     let ok = session_id.len() >= 3
         && session_id.len() <= 64
         && session_id
@@ -23,7 +23,7 @@ pub fn validate_session_id(session_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn sanitize_file_stem(name: &str) -> String {
+fn sanitize_file_stem(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| match c {

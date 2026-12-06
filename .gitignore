@@ -12,7 +12,7 @@ release-assets/
 
 # Large local STT weights & sidecar binaries (fetch via npm run fetch:whisper)
 src-tauri/resources/models/*.bin
-src-tauri/binaries/
+src-tauri/resources/binaries/
 
 # Env & OS artifacts
 .env

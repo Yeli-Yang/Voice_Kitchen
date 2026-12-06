@@ -72,8 +72,7 @@ export interface SttDiscoveredModel {
 export interface SttProviderMeta {
   id: SttProviderId;
   name: string;
-  shortDesc: string; // 严格 <= 10 字
-  isFree: boolean;
+  shortDesc: string;
   category: 'cloud' | 'local' | 'custom';
   defaultEndpoint?: string;
   defaultModel?: string;
@@ -94,8 +93,7 @@ export interface SttProviderMeta {
 export interface AiProviderMeta {
   id: AiProviderId;
   name: string;
-  shortDesc: string; // 严格 <= 10 字
-  isFree: boolean;
+  shortDesc: string;
   supportsAudioMultimodal: boolean;
   format: 'openai' | 'claude' | 'gemini' | 'mcp';
   defaultEndpoint?: string;
@@ -249,7 +247,14 @@ export interface SystemSettings {
   exportDirectory: string;
   sessionOnlyKeys?: boolean;
   onboardingDismissed?: boolean;
-  usingHeadphones?: boolean; // 已废弃：桌面端自动按播放设备识别耳机，Web 端使用浏览器原生 AEC
   updateCheckIntervalHours?: number; // 自动检查更新周期（小时）；0 表示仅手动检查
+  /** 可选：为实时翻译单独指定极速 AI 服务商（留空则跟随 AI Fallback 主用模型） */
+  translationAiProviderKey?: string;
+  /** 总结时是否允许模型开启思考模式（默认关闭；实时翻译始终关闭思考以保证极速） */
+  summaryThinkingEnabled?: boolean;
+  /** 已启用的内置专业术语表预设 ID 列表（如 azure-zh-en / philosophy-it-zh） */
+  enabledGlossaryPresets?: string[];
+  /** 用户自定义术语表（每行 原文=译文 或 CSV/TXT 导入） */
+  customGlossaryText?: string;
   webSearch: WebSearchSettings;
 }

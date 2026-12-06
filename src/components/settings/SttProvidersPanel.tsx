@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, CheckCircle2, AlertCircle, Eraser, ExternalLink, Loader2, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { Plus, ShieldCheck } from 'lucide-react';
 import { getSttProviderMeta } from '../../config/stt-providers';
 import { getPlatformBridge } from '../../services/platform';
 import {
@@ -9,53 +9,25 @@ import {
 } from '../../services/provider-registry';
 import { normalizeAzureEndpoint } from '../../services/stt/azure';
 import { useAppStore } from '../../store/app-store';
+import { useProviderSlice } from '../../store/useProviderSlice';
 import type { SttProviderConfig, SttProviderId } from '../../types/domain';
 import {
   APPLE_SPRING_CRISP,
   AppleSelect,
-  FallbackRoleBadge,
   LocalBadge,
 } from '../SpringPrimitives';
+import { ProviderDetailHeader, ProviderListItem } from './ProviderShell';
 import { clearProviderVerifyCache, useSttAutoVerify } from './useAutoVerify';
 
 export function SttProvidersPanel() {
   const bridge = getPlatformBridge();
-  const sttEnabled = useAppStore((s) => s.sttEnabled);
-  const activeSttId = useAppStore((s) => s.activeSttId);
-  const sttConfigs = useAppStore((s) => s.sttConfigs);
+  const slice = useProviderSlice();
+  const { activeSttId, sttFailoverChain } = slice;
   const updateSttConfig = useAppStore((s) => s.updateSttConfig);
-  const customSttProviders = useAppStore((s) => s.customSttProviders);
   const addCustomSttProvider = useAppStore((s) => s.addCustomSttProvider);
   const updateCustomSttProvider = useAppStore((s) => s.updateCustomSttProvider);
   const deleteCustomSttProvider = useAppStore((s) => s.deleteCustomSttProvider);
-  const sttFailoverChain = useAppStore((s) => s.sttFailoverChain);
   const setSttFailoverChain = useAppStore((s) => s.setSttFailoverChain);
-  const aiEnabled = useAppStore((s) => s.aiEnabled);
-  const activeAiId = useAppStore((s) => s.activeAiId);
-  const aiConfigs = useAppStore((s) => s.aiConfigs);
-  const customAiProviders = useAppStore((s) => s.customAiProviders);
-  const aiFailoverChain = useAppStore((s) => s.aiFailoverChain);
-  const searchConfigs = useAppStore((s) => s.searchConfigs);
-  const customSearchProviders = useAppStore((s) => s.customSearchProviders);
-  const searchFailoverChain = useAppStore((s) => s.searchFailoverChain);
-  const settings = useAppStore((s) => s.settings);
-
-  const slice = {
-    sttEnabled,
-    activeSttId,
-    sttConfigs,
-    customSttProviders,
-    sttFailoverChain,
-    aiEnabled,
-    activeAiId,
-    aiConfigs,
-    customAiProviders,
-    aiFailoverChain,
-    searchConfigs,
-    customSearchProviders,
-    searchFailoverChain,
-    settings,
-  };
 
   const allProviders = listAllSttProviders(slice, bridge.isDesktop);
   const [selectedKey, setSelectedKey] = useState<string>(sttFailoverChain[0] ?? activeSttId);
@@ -158,48 +130,22 @@ export function SttProvidersPanel() {
         <div className="space-y-1 max-h-[540px] overflow-y-auto pr-0.5">
           {allProviders.map((item) => {
             const pMeta = getSttProviderMeta(item.baseId);
-            const isSelected = item.key === current.key;
-            const chainIdx = sttFailoverChain.indexOf(item.key);
-            const verified = item.config.verified;
-
             return (
-              <button
+              <ProviderListItem
                 key={item.key}
-                type="button"
+                name={item.name}
+                subtitle={item.isCustom ? item.config.endpoint || '自定义 REST 接口' : pMeta.shortDesc}
+                selected={item.key === current.key}
+                verified={item.config.verified}
+                chainIdx={sttFailoverChain.indexOf(item.key)}
+                accentColor="var(--vk-accent)"
+                softBg="var(--vk-accent-soft)"
+                badges={!item.isCustom && isLocalSttProvider(item.baseId) ? <LocalBadge /> : undefined}
                 onClick={() => {
                   setSelectedKey(item.key);
                   setCmdMsg(null);
                 }}
-                className="vk-pressable w-full text-left px-3 py-2.5 rounded-xl border transition-colors"
-                style={{
-                  background: isSelected ? 'var(--vk-accent-soft)' : 'transparent',
-                  borderColor: isSelected ? 'var(--vk-accent)' : 'transparent',
-                }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{
-                        background:
-                          verified === true
-                            ? 'var(--vk-green)'
-                            : verified === false
-                              ? 'var(--vk-red)'
-                              : 'var(--vk-border)',
-                      }}
-                    />
-                    <span className="text-xs font-semibold truncate">{item.name}</span>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {!item.isCustom && isLocalSttProvider(item.baseId) && <LocalBadge />}
-                    {chainIdx >= 0 && <FallbackRoleBadge index={chainIdx} />}
-                  </div>
-                </div>
-                <div className="text-[11px] truncate pl-4 mt-0.5" style={{ color: 'var(--vk-text-tertiary)' }}>
-                  {item.isCustom ? item.config.endpoint || '自定义 REST 接口' : pMeta.shortDesc}
-                </div>
-              </button>
+              />
             );
           })}
         </div>
@@ -213,112 +159,32 @@ export function SttProvidersPanel() {
         transition={APPLE_SPRING_CRISP}
         className="lg:col-span-8 vk-card p-5 space-y-4"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 flex-wrap">
-            {current.isCustom ? (
-              <input
-                type="text"
-                aria-label="自定义 STT 名称"
-                value={current.name}
-                onChange={(e) => updateCustomSttProvider(current.key, { name: e.target.value })}
-                className="px-2.5 py-1 rounded-lg border bg-transparent text-sm font-semibold"
-                style={{ borderColor: 'var(--vk-border)' }}
-              />
-            ) : (
-              <h3 className="vk-section-title text-sm">{current.name}</h3>
-            )}
-
-            {checking ? (
-              <span
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-                style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
-              >
-                <Loader2 className="w-3 h-3 animate-spin" />
-                自动检测中…
-              </span>
-            ) : current.config.verified === true ? (
-              <span
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-                style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
-              >
-                <CheckCircle2 className="w-3 h-3" />
-                已就绪
-              </span>
-            ) : current.config.verified === false ? (
-              <span
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-                style={{ background: 'var(--vk-red-soft)', color: 'var(--vk-red)' }}
-              >
-                <AlertCircle className="w-3 h-3" />
-                连通失败
-              </span>
-            ) : null}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {!current.isCustom && meta.docsUrl && (
-              <button
-                type="button"
-                onClick={() => void bridge.openExternalUrl(meta.docsUrl!)}
-                className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium"
-                style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
-                title="前往服务商控制台获取密钥"
-              >
-                <ExternalLink className="w-3 h-3" />
-                获取密钥
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={recheckNow}
-              disabled={checking}
-              title="立即重新检测连通性"
-              className="vk-pressable p-1.5 rounded-lg border disabled:opacity-50"
-              style={{ borderColor: 'var(--vk-border)' }}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-            </button>
-            <button
-              type="button"
-              onClick={handleClearConfig}
-              title="清空当前提供商配置并移出 Fallback 链"
-              className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border"
-              style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
-            >
-              <Eraser className="w-3.5 h-3.5" />
-              清空配置
-            </button>
-            <button
-              type="button"
-              onClick={toggleInChain}
-              className="vk-pressable inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border"
-              style={{
-                borderColor: inChainIdx >= 0 ? 'var(--vk-green)' : 'var(--vk-border)',
-                background: inChainIdx >= 0 ? 'var(--vk-green-soft)' : 'var(--vk-surface-solid)',
-                color: inChainIdx >= 0 ? 'var(--vk-green)' : 'var(--vk-text-primary)',
-              }}
-            >
-              {inChainIdx >= 0 ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-              {inChainIdx >= 0 ? `应用中 (${inChainIdx === 0 ? 'main' : `fallback：${inChainIdx}`})` : '加入 Fallback'}
-            </button>
-            {current.isCustom && (
-              <button
-                type="button"
-                onClick={() => {
-                  const fallbackKey =
-                    allProviders.find((p) => p.key !== current.key)?.key ?? activeSttId;
-                  deleteCustomSttProvider(current.key);
-                  setSelectedKey(fallbackKey);
-                }}
-                aria-label="删除自定义 STT"
-                className="vk-pressable p-1.5 rounded-lg border"
-                style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-red)' }}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
+        <ProviderDetailHeader
+          name={current.name}
+          isCustom={current.isCustom}
+          customNameAriaLabel="自定义 STT 名称"
+          onCustomNameChange={(name) => updateCustomSttProvider(current.key, { name })}
+          checking={checking}
+          verified={current.config.verified}
+          checkingTone="accent"
+          docsUrl={meta.docsUrl}
+          docsLabel="获取密钥"
+          docsTitle="前往服务商控制台获取密钥"
+          onOpenDocs={meta.docsUrl ? () => void bridge.openExternalUrl(meta.docsUrl!) : undefined}
+          recheckTitle="立即重新检测连通性"
+          onRecheck={recheckNow}
+          clearTitle="清空当前提供商配置并移出 Fallback 链"
+          onClearConfig={handleClearConfig}
+          inChainIdx={inChainIdx}
+          onToggleChain={toggleInChain}
+          deleteLabel="删除自定义 STT"
+          onDeleteCustom={() => {
+            const fallbackKey =
+              allProviders.find((p) => p.key !== current.key)?.key ?? activeSttId;
+            deleteCustomSttProvider(current.key);
+            setSelectedKey(fallbackKey);
+          }}
+        />
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {meta.fields.map((field) => {

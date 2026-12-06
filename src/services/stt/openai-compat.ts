@@ -133,11 +133,18 @@ export async function transcribeWithRestMultipart(
   const extraFields: Record<string, string> = {
     model: modelName,
   };
+  const promptParts: string[] = [];
   if (!isAuto && lang) {
     extraFields.language = lang.whisperCode;
     if (providerId !== 'mistral' && lang.whisperPromptHint.trim()) {
-      extraFields.prompt = lang.whisperPromptHint;
+      promptParts.push(lang.whisperPromptHint.trim());
     }
+  }
+  if (providerId !== 'mistral' && options.glossaryHint?.trim()) {
+    promptParts.push(options.glossaryHint.trim());
+  }
+  if (promptParts.length > 0) {
+    extraFields.prompt = promptParts.join(' ');
   }
 
   const resp = await bridge.proxyHttp({

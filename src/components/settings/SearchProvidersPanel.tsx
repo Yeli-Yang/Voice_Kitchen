@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { AlertCircle, Check, CheckCircle2, Eraser, ExternalLink, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { supportsNativeWebSearch } from '../../config/ai-providers';
 import { getExternalSearchProviderMeta, LLM_NATIVE_SEARCH_ID } from '../../services/ai/web-search';
 import { getPlatformBridge } from '../../services/platform';
@@ -10,53 +10,25 @@ import {
   listAllSearchProviders,
 } from '../../services/provider-registry';
 import { useAppStore } from '../../store/app-store';
+import { useProviderSlice } from '../../store/useProviderSlice';
 import type { ExternalSearchProviderId, SearchProviderConfig } from '../../types/domain';
 import {
   APPLE_SPRING_CRISP,
   AppleSelect,
-  FallbackRoleBadge,
   LocalBadge,
 } from '../SpringPrimitives';
+import { ProviderDetailHeader, ProviderListItem } from './ProviderShell';
 import { clearProviderVerifyCache, useSearchAutoVerify } from './useAutoVerify';
 
 export function SearchProvidersPanel() {
   const bridge = getPlatformBridge();
-  const sttEnabled = useAppStore((s) => s.sttEnabled);
-  const activeSttId = useAppStore((s) => s.activeSttId);
-  const sttConfigs = useAppStore((s) => s.sttConfigs);
-  const customSttProviders = useAppStore((s) => s.customSttProviders);
-  const sttFailoverChain = useAppStore((s) => s.sttFailoverChain);
-  const aiEnabled = useAppStore((s) => s.aiEnabled);
-  const activeAiId = useAppStore((s) => s.activeAiId);
-  const aiConfigs = useAppStore((s) => s.aiConfigs);
-  const customAiProviders = useAppStore((s) => s.customAiProviders);
-  const aiFailoverChain = useAppStore((s) => s.aiFailoverChain);
-  const searchConfigs = useAppStore((s) => s.searchConfigs);
+  const slice = useProviderSlice();
+  const { searchFailoverChain } = slice;
   const updateSearchConfig = useAppStore((s) => s.updateSearchConfig);
-  const customSearchProviders = useAppStore((s) => s.customSearchProviders);
   const addCustomSearchProvider = useAppStore((s) => s.addCustomSearchProvider);
   const updateCustomSearchProvider = useAppStore((s) => s.updateCustomSearchProvider);
   const deleteCustomSearchProvider = useAppStore((s) => s.deleteCustomSearchProvider);
-  const searchFailoverChain = useAppStore((s) => s.searchFailoverChain);
   const setSearchFailoverChain = useAppStore((s) => s.setSearchFailoverChain);
-  const settings = useAppStore((s) => s.settings);
-
-  const slice = {
-    sttEnabled,
-    activeSttId,
-    sttConfigs,
-    customSttProviders,
-    sttFailoverChain,
-    aiEnabled,
-    activeAiId,
-    aiConfigs,
-    customAiProviders,
-    aiFailoverChain,
-    searchConfigs,
-    customSearchProviders,
-    searchFailoverChain,
-    settings,
-  };
 
   const allProviders = listAllSearchProviders(slice, bridge.isDesktop);
   const [selectedKey, setSelectedKey] = useState<string>(
@@ -163,51 +135,29 @@ export function SearchProvidersPanel() {
             const sMeta = getExternalSearchProviderMeta(
               isItemNative ? 'tavily' : (item.baseType as ExternalSearchProviderId),
             );
-            const isSelected = item.key === current.key;
-            const chainIdx = searchFailoverChain.indexOf(item.key);
-            const verified = item.config.verified;
-
             return (
-              <button
+              <ProviderListItem
                 key={item.key}
-                type="button"
-                onClick={() => setSelectedKey(item.key)}
-                className="vk-pressable w-full text-left px-3 py-2.5 rounded-xl border transition-colors"
-                style={{
-                  background: isSelected ? 'var(--vk-green-soft)' : 'transparent',
-                  borderColor: isSelected ? 'var(--vk-green)' : 'transparent',
-                }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{
-                        background:
-                          verified === true
-                            ? 'var(--vk-green)'
-                            : verified === false
-                              ? 'var(--vk-red)'
-                              : 'var(--vk-border)',
-                      }}
-                    />
-                    <span className="text-xs font-semibold truncate">{item.name}</span>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {!item.isCustom && !isItemNative && isLocalSearchProvider(item.baseType) && (
-                      <LocalBadge />
-                    )}
-                    {chainIdx >= 0 && <FallbackRoleBadge index={chainIdx} />}
-                  </div>
-                </div>
-                <div className="text-[11px] truncate pl-4 mt-0.5" style={{ color: 'var(--vk-text-tertiary)' }}>
-                  {isItemNative
+                name={item.name}
+                subtitle={
+                  isItemNative
                     ? '随当前大模型内置联网检索'
                     : item.isCustom
                       ? item.config.endpoint || '自定义搜索端点'
-                      : sMeta.shortDesc}
-                </div>
-              </button>
+                      : sMeta.shortDesc
+                }
+                selected={item.key === current.key}
+                verified={item.config.verified}
+                chainIdx={searchFailoverChain.indexOf(item.key)}
+                accentColor="var(--vk-green)"
+                softBg="var(--vk-green-soft)"
+                badges={
+                  !item.isCustom && !isItemNative && isLocalSearchProvider(item.baseType) ? (
+                    <LocalBadge />
+                  ) : undefined
+                }
+                onClick={() => setSelectedKey(item.key)}
+              />
             );
           })}
         </div>
@@ -221,114 +171,36 @@ export function SearchProvidersPanel() {
         transition={APPLE_SPRING_CRISP}
         className="lg:col-span-8 vk-card p-5 space-y-4"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 flex-wrap">
-            {current.isCustom ? (
-              <input
-                type="text"
-                aria-label="自定义搜索名称"
-                value={current.name}
-                onChange={(e) => updateCustomSearchProvider(current.key, { name: e.target.value })}
-                className="px-2.5 py-1 rounded-lg border bg-transparent text-sm font-semibold"
-                style={{ borderColor: 'var(--vk-border)' }}
-              />
-            ) : (
-              <h3 className="vk-section-title text-sm">{current.name}</h3>
-            )}
-
-            {checking ? (
-              <span
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-                style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
-              >
-                <Loader2 className="w-3 h-3 animate-spin" />
-                自动检测中…
-              </span>
-            ) : current.config.verified === true ? (
-              <span
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-                style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
-              >
-                <CheckCircle2 className="w-3 h-3" />
-                已就绪
-              </span>
-            ) : current.config.verified === false ? (
-              <span
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-                style={{ background: 'var(--vk-red-soft)', color: 'var(--vk-red)' }}
-              >
-                <AlertCircle className="w-3 h-3" />
-                连通失败
-              </span>
-            ) : null}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {!isNative && !current.isCustom && meta.docsUrl && (
-              <button
-                type="button"
-                onClick={() => void bridge.openExternalUrl(meta.docsUrl!)}
-                className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium"
-                style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
-                title={meta.requiresKey ? '前往服务商控制台获取密钥' : '前往项目文档'}
-              >
-                <ExternalLink className="w-3 h-3" />
-                {meta.requiresKey ? '获取密钥' : '文档'}
-              </button>
-            )}
-            {!isNative && (
-              <button
-                type="button"
-                onClick={recheckNow}
-                disabled={checking}
-                title="立即重新检测搜索连通性"
-                className="vk-pressable p-1.5 rounded-lg border disabled:opacity-50"
-                style={{ borderColor: 'var(--vk-border)' }}
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-              </button>
-            )}
-            {!isNative && (
-              <button
-                type="button"
-                onClick={handleClearConfig}
-                title="清空当前搜索配置并移出 Fallback 链"
-                className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border"
-                style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
-              >
-                <Eraser className="w-3.5 h-3.5" />
-                清空配置
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={toggleInChain}
-              className="vk-pressable inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border"
-              style={{
-                borderColor: inChainIdx >= 0 ? 'var(--vk-green)' : 'var(--vk-border)',
-                background: inChainIdx >= 0 ? 'var(--vk-green-soft)' : 'var(--vk-surface-solid)',
-                color: inChainIdx >= 0 ? 'var(--vk-green)' : 'var(--vk-text-primary)',
-              }}
-            >
-              {inChainIdx >= 0 ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-              {inChainIdx >= 0 ? `应用中 (${inChainIdx === 0 ? 'main' : `fallback：${inChainIdx}`})` : '加入 Fallback'}
-            </button>
-            {current.isCustom && (
-              <button
-                type="button"
-                onClick={() => {
-                  deleteCustomSearchProvider(current.key);
-                  setSelectedKey(LLM_NATIVE_SEARCH_ID);
-                }}
-                aria-label="删除自定义搜索"
-                className="vk-pressable p-1.5 rounded-lg border"
-                style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-red)' }}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
+        <ProviderDetailHeader
+          name={current.name}
+          isCustom={current.isCustom}
+          customNameAriaLabel="自定义搜索名称"
+          onCustomNameChange={(name) => updateCustomSearchProvider(current.key, { name })}
+          checking={checking}
+          verified={current.config.verified}
+          checkingTone="accent"
+          docsUrl={!isNative ? meta.docsUrl : undefined}
+          docsLabel={meta.requiresKey ? '获取密钥' : '文档'}
+          docsTitle={meta.requiresKey ? '前往服务商控制台获取密钥' : '前往项目文档'}
+          onOpenDocs={
+            !isNative && meta.docsUrl
+              ? () => void bridge.openExternalUrl(meta.docsUrl!)
+              : undefined
+          }
+          showRecheck={!isNative}
+          recheckTitle="立即重新检测搜索连通性"
+          onRecheck={recheckNow}
+          showClearConfig={!isNative}
+          clearTitle="清空当前搜索配置并移出 Fallback 链"
+          onClearConfig={handleClearConfig}
+          inChainIdx={inChainIdx}
+          onToggleChain={toggleInChain}
+          deleteLabel="删除自定义搜索"
+          onDeleteCustom={() => {
+            deleteCustomSearchProvider(current.key);
+            setSelectedKey(LLM_NATIVE_SEARCH_ID);
+          }}
+        />
 
         {isNative ? (
           <div className="space-y-3 text-xs" style={{ color: 'var(--vk-text-secondary)' }}>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { AlertCircle, Check, CheckCircle2, Eraser, ExternalLink, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import {
   getAiProviderMeta,
   resolveAiAudioMultimodal,
@@ -14,57 +14,29 @@ import {
   listAllAiProviders,
 } from '../../services/provider-registry';
 import { useAppStore } from '../../store/app-store';
+import { useProviderSlice } from '../../store/useProviderSlice';
 import type { AiProviderConfig, AiProviderId } from '../../types/domain';
 import {
   APPLE_SPRING_CRISP,
   AppleSelect,
   AppleSwitch,
-  FallbackRoleBadge,
   LocalBadge,
   MultimodalBadge,
   WebSearchBadge,
 } from '../SpringPrimitives';
+import { ProviderDetailHeader, ProviderListItem } from './ProviderShell';
 import { clearProviderVerifyCache, useAiAutoVerify } from './useAutoVerify';
 
 export function AiProvidersPanel() {
   const bridge = getPlatformBridge();
-  const sttEnabled = useAppStore((s) => s.sttEnabled);
-  const activeSttId = useAppStore((s) => s.activeSttId);
-  const sttConfigs = useAppStore((s) => s.sttConfigs);
-  const customSttProviders = useAppStore((s) => s.customSttProviders);
-  const sttFailoverChain = useAppStore((s) => s.sttFailoverChain);
-  const aiEnabled = useAppStore((s) => s.aiEnabled);
-  const activeAiId = useAppStore((s) => s.activeAiId);
-  const aiConfigs = useAppStore((s) => s.aiConfigs);
+  const slice = useProviderSlice();
+  const { activeAiId, aiFailoverChain } = slice;
   const updateAiConfig = useAppStore((s) => s.updateAiConfig);
-  const customAiProviders = useAppStore((s) => s.customAiProviders);
   const addCustomAiProvider = useAppStore((s) => s.addCustomAiProvider);
   const updateCustomAiProvider = useAppStore((s) => s.updateCustomAiProvider);
   const deleteCustomAiProvider = useAppStore((s) => s.deleteCustomAiProvider);
-  const aiFailoverChain = useAppStore((s) => s.aiFailoverChain);
   const setAiFailoverChain = useAppStore((s) => s.setAiFailoverChain);
-  const searchConfigs = useAppStore((s) => s.searchConfigs);
-  const customSearchProviders = useAppStore((s) => s.customSearchProviders);
-  const searchFailoverChain = useAppStore((s) => s.searchFailoverChain);
-  const settings = useAppStore((s) => s.settings);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
-
-  const slice = {
-    sttEnabled,
-    activeSttId,
-    sttConfigs,
-    customSttProviders,
-    sttFailoverChain,
-    aiEnabled,
-    activeAiId,
-    aiConfigs,
-    customAiProviders,
-    aiFailoverChain,
-    searchConfigs,
-    customSearchProviders,
-    searchFailoverChain,
-    settings,
-  };
 
   const allProviders = listAllAiProviders(slice, bridge.isDesktop);
   const [selectedKey, setSelectedKey] = useState<string>(aiFailoverChain[0] ?? activeAiId);
@@ -207,48 +179,29 @@ export function AiProvidersPanel() {
         <div className="space-y-1 max-h-[540px] overflow-y-auto pr-0.5">
           {allProviders.map((item) => {
             const pMeta = getAiProviderMeta(item.baseId);
-            const isSelected = item.key === current.key;
-            const chainIdx = aiFailoverChain.indexOf(item.key);
-            const verified = item.config.verified;
-
             return (
-              <button
+              <ProviderListItem
                 key={item.key}
-                type="button"
-                onClick={() => setSelectedKey(item.key)}
-                className="vk-pressable w-full text-left px-3 py-2.5 rounded-xl border transition-colors"
-                style={{
-                  background: isSelected ? 'var(--vk-indigo-soft)' : 'transparent',
-                  borderColor: isSelected ? 'var(--vk-indigo)' : 'transparent',
-                }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{
-                        background:
-                          verified === true
-                            ? 'var(--vk-green)'
-                            : verified === false
-                              ? 'var(--vk-red)'
-                              : 'var(--vk-border)',
-                      }}
-                    />
-                    <span className="text-xs font-semibold truncate">{item.name}</span>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+                name={item.name}
+                subtitle={
+                  item.isCustom ? item.config.model || item.config.endpoint || '自定义接口' : pMeta.shortDesc
+                }
+                selected={item.key === current.key}
+                verified={item.config.verified}
+                chainIdx={aiFailoverChain.indexOf(item.key)}
+                accentColor="var(--vk-indigo)"
+                softBg="var(--vk-indigo-soft)"
+                wrapBadges
+                badges={
+                  <>
                     {!item.isCustom && isLocalAiProvider(item.baseId) && <LocalBadge />}
                     {supportsNativeWebSearch(item.baseId, item.config.model || pMeta.defaultModel)
                       .supported && <WebSearchBadge />}
                     {item.aiMultimodal && <MultimodalBadge />}
-                    {chainIdx >= 0 && <FallbackRoleBadge index={chainIdx} />}
-                  </div>
-                </div>
-                <div className="text-[11px] truncate pl-4 mt-0.5" style={{ color: 'var(--vk-text-tertiary)' }}>
-                  {item.isCustom ? item.config.model || item.config.endpoint || '自定义接口' : pMeta.shortDesc}
-                </div>
-              </button>
+                  </>
+                }
+                onClick={() => setSelectedKey(item.key)}
+              />
             );
           })}
         </div>
@@ -262,125 +215,44 @@ export function AiProvidersPanel() {
         transition={APPLE_SPRING_CRISP}
         className="lg:col-span-8 vk-card p-5 space-y-4"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 flex-wrap">
-            {current.isCustom ? (
-              <input
-                type="text"
-                aria-label="自定义大模型名称"
-                value={current.name}
-                onChange={(e) => updateCustomAiProvider(current.key, { name: e.target.value })}
-                className="px-2.5 py-1 rounded-lg border bg-transparent text-sm font-semibold"
-                style={{ borderColor: 'var(--vk-border)' }}
-              />
-            ) : (
-              <h3 className="vk-section-title text-sm">{current.name}</h3>
-            )}
-
-            {meta.format !== 'mcp' && (
+        <ProviderDetailHeader
+          name={current.name}
+          isCustom={current.isCustom}
+          customNameAriaLabel="自定义大模型名称"
+          onCustomNameChange={(name) => updateCustomAiProvider(current.key, { name })}
+          checking={checking}
+          verified={current.config.verified}
+          checkingTone="indigo"
+          extraBadges={
+            meta.format !== 'mcp' ? (
               <span
                 className="px-2 py-0.5 rounded-full text-[11px] font-medium"
                 style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-secondary)' }}
               >
                 {multimodalDetail.supported ? '音频直传' : '纯文本'} · {multimodalSourceLabel[multimodalDetail.source]}
               </span>
-            )}
-
-            {checking ? (
-              <span
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-                style={{ background: 'var(--vk-indigo-soft)', color: 'var(--vk-indigo)' }}
-              >
-                <Loader2 className="w-3 h-3 animate-spin" />
-                自动检测中…
-              </span>
-            ) : current.config.verified === true ? (
-              <span
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-                style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
-              >
-                <CheckCircle2 className="w-3 h-3" />
-                已就绪
-              </span>
-            ) : current.config.verified === false ? (
-              <span
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
-                style={{ background: 'var(--vk-red-soft)', color: 'var(--vk-red)' }}
-              >
-                <AlertCircle className="w-3 h-3" />
-                连通失败
-              </span>
-            ) : null}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {!current.isCustom && meta.docsUrl && (
-              <button
-                type="button"
-                onClick={() => void bridge.openExternalUrl(meta.docsUrl!)}
-                className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium"
-                style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
-                title={meta.requiresKey ? '前往服务商控制台获取密钥' : '前往官网查看安装说明'}
-              >
-                <ExternalLink className="w-3 h-3" />
-                {meta.requiresKey ? '获取密钥' : '官网'}
-              </button>
-            )}
-            {meta.format !== 'mcp' && (
-              <button
-                type="button"
-                onClick={recheckNow}
-                disabled={checking}
-                title="立即重新检测连通性与音频能力"
-                className="vk-pressable p-1.5 rounded-lg border disabled:opacity-50"
-                style={{ borderColor: 'var(--vk-border)' }}
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-              </button>
-            )}
-            {meta.format !== 'mcp' && (
-              <button
-                type="button"
-                onClick={handleClearConfig}
-                title="清空当前大模型配置并移出 Fallback 链"
-                className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border"
-                style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
-              >
-                <Eraser className="w-3.5 h-3.5" />
-                清空配置
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={toggleInChain}
-              className="vk-pressable inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border"
-              style={{
-                borderColor: inChainIdx >= 0 ? 'var(--vk-green)' : 'var(--vk-border)',
-                background: inChainIdx >= 0 ? 'var(--vk-green-soft)' : 'var(--vk-surface-solid)',
-                color: inChainIdx >= 0 ? 'var(--vk-green)' : 'var(--vk-text-primary)',
-              }}
-            >
-              {inChainIdx >= 0 ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-              {inChainIdx >= 0 ? `应用中 (${inChainIdx === 0 ? 'main' : `fallback：${inChainIdx}`})` : '加入 Fallback'}
-            </button>
-            {current.isCustom && (
-              <button
-                type="button"
-                onClick={() => {
-                  const fallbackKey =
-                    allProviders.find((p) => p.key !== current.key)?.key ?? activeAiId;
-                  deleteCustomAiProvider(current.key);
-                  setSelectedKey(fallbackKey);
-                }}
-                aria-label="删除自定义大模型"
-                className="vk-pressable p-1.5 rounded-lg border"
-                style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-red)' }}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
+            ) : undefined
+          }
+          docsUrl={meta.docsUrl}
+          docsLabel={meta.requiresKey ? '获取密钥' : '官网'}
+          docsTitle={meta.requiresKey ? '前往服务商控制台获取密钥' : '前往官网查看安装说明'}
+          onOpenDocs={meta.docsUrl ? () => void bridge.openExternalUrl(meta.docsUrl!) : undefined}
+          showRecheck={meta.format !== 'mcp'}
+          recheckTitle="立即重新检测连通性与音频能力"
+          onRecheck={recheckNow}
+          showClearConfig={meta.format !== 'mcp'}
+          clearTitle="清空当前大模型配置并移出 Fallback 链"
+          onClearConfig={handleClearConfig}
+          inChainIdx={inChainIdx}
+          onToggleChain={toggleInChain}
+          deleteLabel="删除自定义大模型"
+          onDeleteCustom={() => {
+            const fallbackKey =
+              allProviders.find((p) => p.key !== current.key)?.key ?? activeAiId;
+            deleteCustomAiProvider(current.key);
+            setSelectedKey(fallbackKey);
+          }}
+        />
 
         {meta.format === 'mcp' ? (
           <div className="text-xs space-y-2.5" style={{ color: 'var(--vk-text-secondary)' }}>

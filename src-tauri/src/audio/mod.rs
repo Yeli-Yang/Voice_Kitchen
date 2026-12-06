@@ -388,7 +388,7 @@ pub fn emit_audio_status(app: &AppHandle, message: impl Into<String>) {
     let _ = app.emit("vk-audio-status", message.into());
 }
 
-pub fn emit_echo_gate_state(app: &AppHandle, enabled: bool) {
+fn emit_echo_gate_state(app: &AppHandle, enabled: bool) {
     let _ = app.emit("vk-audio-echo-gate", enabled);
 }
 

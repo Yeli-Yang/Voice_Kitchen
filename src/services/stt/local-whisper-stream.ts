@@ -17,6 +17,7 @@ export interface ActiveSttStreamSession {
 export interface LocalWhisperStreamOptions {
   model: string;
   language: SourceLanguageCode;
+  glossaryHint?: string;
   captureMic: boolean;
   captureSystem: boolean;
   echoGateEnabled: boolean;
@@ -41,6 +42,57 @@ const DEFAULT_MIN_FINAL_SAMPLES = 6_400; // 400ms
 const MAX_PENDING_FINALS = 8;
 
 const WHISPER_NOISE_RE = /^(\[BLANK_AUDIO\]|\(blank audio\)|\[音乐\]|\[音楽\]|\(music\)|\[Music\]|\.{2,}|。+)$/i;
+
+/**
+ * LocalAgreement-2 稳定前缀锁定算法：
+ * 连续两次增量推理前缀一致的部分单调锁定（拉丁语系按词边界对齐，CJK 按字符对齐），
+ * 防止本地 Whisper 流式预览时前半句反复闪烁改字。
+ */
+export function computeLocalAgreementPrefix(
+  prevRaw: string,
+  currRaw: string,
+  confirmedPrefix: string,
+): string {
+  const prev = prevRaw.trim();
+  const curr = currRaw.trim();
+  if (!prev || !curr) return confirmedPrefix;
+
+  const maxLen = Math.min(prev.length, curr.length);
+  let i = 0;
+  while (i < maxLen && prev[i] === curr[i]) {
+    i += 1;
+  }
+  let lcp = curr.slice(0, i);
+
+  // 若公共前缀末尾落在拉丁字母单词中间，回退到上一个空格/标点边界，避免锁住半个英文单词
+  if (
+    i < curr.length &&
+    /[A-Za-zÀ-ÿ]/.test(curr[i - 1] ?? '') &&
+    /[A-Za-zÀ-ÿ]/.test(curr[i] ?? '')
+  ) {
+    const boundary = Math.max(lcp.lastIndexOf(' '), lcp.lastIndexOf(','), lcp.lastIndexOf('.'));
+    lcp = boundary >= 0 ? lcp.slice(0, boundary) : '';
+  }
+
+  lcp = lcp.trimEnd();
+  if (lcp.length > confirmedPrefix.length) {
+    return lcp;
+  }
+  return confirmedPrefix;
+}
+
+export function stabilizeInterimWithPrefix(currRaw: string, confirmedPrefix: string): string {
+  const curr = currRaw.trim();
+  if (!confirmedPrefix) return curr;
+  if (!curr) return confirmedPrefix;
+  if (curr.startsWith(confirmedPrefix)) return curr;
+  if (curr.length <= confirmedPrefix.length) return confirmedPrefix;
+  const tail = curr.slice(confirmedPrefix.length).trimStart();
+  if (!tail) return confirmedPrefix;
+  const needsSpace =
+    /[A-Za-z0-9]$/.test(confirmedPrefix) && /^[A-Za-z0-9]/.test(tail);
+  return needsSpace ? `${confirmedPrefix} ${tail}` : `${confirmedPrefix}${tail}`;
+}
 
 function sanitizeWhisperText(raw: string): string {
   const cleaned = raw
@@ -77,6 +129,8 @@ interface ChannelState {
   lastTimestampMs: number;
   lastInterimAtMs: number;
   lastInterimSamples: number;
+  confirmedPrefix: string;
+  lastRawInterim: string;
 }
 
 interface PendingFinalJob {
@@ -149,6 +203,8 @@ export class LocalWhisperStreamSession implements ActiveSttStreamSession {
       lastTimestampMs: 0,
       lastInterimAtMs: 0,
       lastInterimSamples: 0,
+      confirmedPrefix: '',
+      lastRawInterim: '',
     };
   }
 
@@ -287,6 +343,8 @@ export class LocalWhisperStreamSession implements ActiveSttStreamSession {
     ch.preRoll = [];
     ch.preRollSamples = 0;
     ch.lastInterimSamples = 0;
+    ch.confirmedPrefix = '';
+    ch.lastRawInterim = '';
 
     if (samples.length < this.minFinalSamples) {
       this.options.callbacks.onInterim(ch.channel, '');
@@ -336,13 +394,15 @@ export class LocalWhisperStreamSession implements ActiveSttStreamSession {
   private async runLocalWhisper(samples: Float32Array): Promise<string> {
     const isAuto = this.options.language === 'auto';
     const lang = isAuto ? null : getLanguageOption(this.options.language);
+    const baseHint = isAuto ? '' : lang!.whisperPromptHint;
+    const mergedHint = [baseHint, this.options.glossaryHint?.trim()].filter(Boolean).join(' ');
     const wavBytes = encodeMono16kWav(samples, SAMPLE_RATE);
     const res = await this.options.bridge.runLocalStt({
       provider: 'local-whisper',
       wavBytes,
       language: isAuto ? 'auto' : lang!.whisperCode,
       model: this.options.model.trim() || 'ggml-base-q5_1',
-      promptHint: isAuto ? undefined : lang!.whisperPromptHint,
+      promptHint: mergedHint || undefined,
     });
     return sanitizeWhisperText(res.text || '');
   }
@@ -353,7 +413,10 @@ export class LocalWhisperStreamSession implements ActiveSttStreamSession {
       this.consecutiveErrors = 0;
       const ch = this.channels[job.channel];
       if (!this.stopped && !this.paused && ch.speaking && ch.utteranceStartMs === job.utteranceStartMs && text) {
-        this.options.callbacks.onInterim(job.channel, text);
+        ch.confirmedPrefix = computeLocalAgreementPrefix(ch.lastRawInterim, text, ch.confirmedPrefix);
+        ch.lastRawInterim = text;
+        const stabilized = stabilizeInterimWithPrefix(text, ch.confirmedPrefix);
+        this.options.callbacks.onInterim(job.channel, stabilized);
       }
     } catch (err) {
       this.handleInferenceError(job.channel, err);

@@ -402,9 +402,16 @@ export class OfflineVoiceprintClusterer {
     let bestCluster: OnlineCluster | null = null;
     let bestSim = -1;
     for (const c of this.clusters) {
-      const sim = cosineSimilarity(embedding, c.centroid);
-      if (sim > bestSim) {
-        bestSim = sim;
+      const rawSim = cosineSimilarity(embedding, c.centroid);
+      // 时间连续性平滑（滞回）：同发言人 2.5 秒内连续发言给予轻微连续性加权，减少语气变化或中英切换导致的误拆
+      const isRecentSame =
+        c.speakerId === this.lastAssignedId &&
+        c.lastEndMs >= 0 &&
+        startMs - c.lastEndMs >= -500 &&
+        startMs - c.lastEndMs <= 2500;
+      const effectiveSim = isRecentSame ? Math.min(1, rawSim + 0.055) : rawSim;
+      if (effectiveSim > bestSim) {
+        bestSim = effectiveSim;
         bestCluster = c;
       }
     }

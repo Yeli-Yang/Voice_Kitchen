@@ -230,6 +230,40 @@ export function FloatingPill({
 
   const fullWidth = isStandaloneWindow || isPipWindow;
 
+  // 缩小态（单句翻译形态）展示内容：优先展示最新一句的译文（未开翻译或同语种免译时展示最新原文）
+  const latestInterim =
+    interimSegments.length > 0
+      ? interimSegments.reduce((a, b) => (b.updatedAt >= a.updatedAt ? b : a))
+      : null;
+  const latestFinal = recentSegments.length > 0 ? recentSegments[recentSegments.length - 1] : null;
+  const compactSubtitle = (() => {
+    if (latestInterim) {
+      const display =
+        liveTranslateEnabled && latestInterim.translation
+          ? latestInterim.translation
+          : latestInterim.text;
+      return {
+        text: display,
+        speakerLabel: latestInterim.speakerLabel,
+        isMe: latestInterim.speakerRole === 'me',
+        isLive: true,
+      };
+    }
+    if (latestFinal) {
+      const display =
+        liveTranslateEnabled && latestFinal.translation
+          ? latestFinal.translation
+          : latestFinal.text;
+      return {
+        text: display,
+        speakerLabel: latestFinal.speakerLabel,
+        isMe: latestFinal.speakerRole === 'me',
+        isLive: false,
+      };
+    }
+    return null;
+  })();
+
   return (
     <motion.div
       layout
@@ -237,16 +271,16 @@ export function FloatingPill({
       className="vk-glass-pill overflow-hidden select-none"
       style={{
         borderRadius: expanded ? 22 : 9999,
-        width: fullWidth ? '100%' : expanded ? 'min(24.5rem, 92vw)' : '17.75rem',
+        width: fullWidth ? '100%' : 'min(28.5rem, 92vw)',
       }}
       data-tauri-drag-region={isStandaloneWindow ? 'true' : undefined}
     >
-      {/* 顶部胶囊栏 */}
+      {/* 顶部栏：放大态显示波形与控制，缩小态直接呈现半透明单句字幕/翻译条 */}
       <div
         className="flex items-center justify-between gap-2.5 px-3.5 py-2.5"
         data-tauri-drag-region={isStandaloneWindow ? 'true' : undefined}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <span
             className={`w-2.5 h-2.5 rounded-full shrink-0 ${
               recordingStatus === 'recording' ? 'animate-pulse motion-reduce:animate-none' : ''
@@ -261,7 +295,7 @@ export function FloatingPill({
             }}
           />
           <span
-            className="font-mono text-xs font-semibold tabular-nums"
+            className="font-mono text-xs font-semibold tabular-nums shrink-0"
             style={nearLimit ? { color: 'var(--vk-orange)' } : undefined}
             title={
               nearLimit
@@ -271,13 +305,49 @@ export function FloatingPill({
           >
             {formatTimestamp(recordingDurationMs)}
           </span>
-          <WaveformVisualizer
-            micLevel={micLevel}
-            sysLevel={sysLevel}
-            subscribeRuntime={!isRemoteOverlay}
-            active={recordingStatus === 'recording'}
-            compact
-          />
+
+          {expanded ? (
+            <WaveformVisualizer
+              micLevel={micLevel}
+              sysLevel={sysLevel}
+              subscribeRuntime={!isRemoteOverlay}
+              active={recordingStatus === 'recording'}
+              compact
+            />
+          ) : compactSubtitle ? (
+            <div className="min-w-0 flex-1 flex items-center gap-1.5 text-xs">
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{
+                  background: compactSubtitle.isMe ? 'var(--vk-accent)' : 'var(--vk-indigo)',
+                }}
+                title={compactSubtitle.speakerLabel}
+              />
+              <span
+                className={`truncate font-semibold leading-snug tracking-[0.01em] ${compactSubtitle.isLive ? 'opacity-85' : ''}`}
+                style={{ color: 'var(--vk-text-primary)' }}
+                title={`${compactSubtitle.speakerLabel}: ${compactSubtitle.text}`}
+              >
+                {compactSubtitle.text}
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <WaveformVisualizer
+                micLevel={micLevel}
+                sysLevel={sysLevel}
+                subscribeRuntime={!isRemoteOverlay}
+                active={recordingStatus === 'recording'}
+                compact
+              />
+              <span
+                className="text-[11px] truncate"
+                style={{ color: 'var(--vk-text-tertiary)' }}
+              >
+                {liveTranslateEnabled ? '等待单句同传译文…' : '等待实时字幕…'}
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -474,6 +544,11 @@ export function FloatingPill({
                           {interim.speakerLabel} (实时):
                         </span>
                         <span className="opacity-85">{interim.text}</span>
+                        {liveTranslateEnabled && interim.translation && (
+                          <div className="mt-0.5 text-[11px] opacity-85" style={{ color: 'var(--vk-text-secondary)' }}>
+                            → {interim.translation}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </>

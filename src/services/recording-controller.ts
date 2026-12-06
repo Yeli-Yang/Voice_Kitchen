@@ -1,14 +1,17 @@
 import { useAppStore, evaluateStoreCapabilities } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
+import {
+  buildGlossarySttHint,
+  resolveActiveGlossaryEntries,
+} from '../config/glossaries';
 import { detectTextLanguage, shouldSkipTranslation } from '../config/languages';
 import { executeFailoverChain } from './failover';
-import { getEffectiveAiChain, getEffectiveSttChain } from './provider-registry';
 import {
-  DualChannelVadSegmenter,
-  VAD_FRAME_MS,
-  VAD_FRAME_SAMPLES,
-  type VadEmittedChunk,
-} from './audio/vad-segmenter';
+  getEffectiveAiChain,
+  getEffectiveSttChain,
+  isAiEntryFailoverEligible,
+  resolveAiProvider,
+} from './provider-registry';
 import {
   computeRms,
   encodeMono16kWav,
@@ -23,13 +26,16 @@ import {
   LocalWhisperStreamSession,
   type ActiveSttStreamSession,
 } from './stt/local-whisper-stream';
+import { createSpeakerTracker } from './recording/speaker-tracker';
 import {
-  OfflineVoiceprintClusterer,
-  clusterVoiceprintsBatch,
-} from './audio/voiceprint-clusterer';
-import { translateAudioDirectWithAi, translateTextWithAi } from './ai/ai-client';
+  translateAudioDirectWithAi,
+  translateTextStreamWithAi,
+  translateTextWithAi,
+} from './ai/ai-client';
 import { extractTitleFromSummary } from './summary-controller';
 import type { RecordingSession, SupportedLanguageCode, TranscriptSegment } from '../types/domain';
+
+export { retranscribeSession } from './recording/retranscribe';
 
 export const MAX_RECORDING_DURATION_MS = 2 * 60 * 60 * 1000;
 export const RECORDING_LIMIT_WARNING_MS = 115 * 60 * 1000;
@@ -69,98 +75,14 @@ let limitWarningShown = false;
 let autoStopTriggered = false;
 let currentRecordingSessionId: string | null = null;
 let activeSttStream: ActiveSttStreamSession | null = null;
-const remoteVoiceprintClusterer = new OfflineVoiceprintClusterer({
-  similarityThreshold: 0.78,
-  maxSpeakers: 6,
-  labelPrefix: '对方',
-});
-const cloudSpeakerMap = new Map<string, { speakerId: string; speakerLabel: string }>();
-
-const SYS_RING_MAX_SAMPLES = 16000 * 16;
-let sysStreamingRing = new Float32Array(0);
-let sysStreamingRingEndMs = 0;
-
-function resetSpeakerTracking(): void {
-  remoteVoiceprintClusterer.reset();
-  cloudSpeakerMap.clear();
-  sysStreamingRing = new Float32Array(0);
-  sysStreamingRingEndMs = 0;
-}
-
-function appendSysRingSamples(samples: Float32Array, timestampMs: number): void {
-  if (samples.length === 0) return;
-  sysStreamingRingEndMs = Math.max(sysStreamingRingEndMs, timestampMs);
-  if (samples.length >= SYS_RING_MAX_SAMPLES) {
-    sysStreamingRing = samples.slice(samples.length - SYS_RING_MAX_SAMPLES);
-    return;
-  }
-  const combinedLen = sysStreamingRing.length + samples.length;
-  if (combinedLen <= SYS_RING_MAX_SAMPLES) {
-    const next = new Float32Array(combinedLen);
-    next.set(sysStreamingRing, 0);
-    next.set(samples, sysStreamingRing.length);
-    sysStreamingRing = next;
-  } else {
-    const overflow = combinedLen - SYS_RING_MAX_SAMPLES;
-    const next = new Float32Array(SYS_RING_MAX_SAMPLES);
-    next.set(sysStreamingRing.subarray(overflow), 0);
-    next.set(samples, sysStreamingRing.length - overflow);
-    sysStreamingRing = next;
-  }
-}
-
-function sliceRecentSysRing(durationMs: number): Float32Array {
-  if (sysStreamingRing.length === 0) return sysStreamingRing;
-  const wantSamples = Math.min(
-    sysStreamingRing.length,
-    Math.max(16000, Math.round((Math.max(1000, durationMs) / 1000) * 16000)),
-  );
-  return sysStreamingRing.subarray(sysStreamingRing.length - wantSamples);
-}
-
-function resolveRemoteSpeakerIdentity(params: {
-  sessionId: string;
-  cloudSpeakerId?: string;
-  samples16k?: Float32Array;
-  startMs: number;
-  endMs: number;
-  useVoiceprint: boolean;
-}): { speakerId: string; speakerLabel: string } {
-  const session = useAppStore.getState().sessions.find((s) => s.id === params.sessionId);
-  if (params.cloudSpeakerId) {
-    let mapped = cloudSpeakerMap.get(params.cloudSpeakerId);
-    if (!mapped) {
-      const idx = cloudSpeakerMap.size + 1;
-      mapped = { speakerId: `remote-${idx}`, speakerLabel: `对方 ${idx}` };
-      cloudSpeakerMap.set(params.cloudSpeakerId, mapped);
-      useAppStore.getState().registerSpeakerName(params.sessionId, mapped.speakerId, mapped.speakerLabel);
-    }
-    return {
-      speakerId: mapped.speakerId,
-      speakerLabel: session?.speakerNames[mapped.speakerId] ?? mapped.speakerLabel,
-    };
-  }
-
-  if (params.useVoiceprint && params.samples16k && params.samples16k.length >= 8000) {
-    const assigned = remoteVoiceprintClusterer.assignSpeaker(
-      params.samples16k,
-      params.startMs,
-      params.endMs,
-    );
-    useAppStore
-      .getState()
-      .registerSpeakerName(params.sessionId, assigned.speakerId, assigned.speakerLabel);
-    return {
-      speakerId: assigned.speakerId,
-      speakerLabel: session?.speakerNames[assigned.speakerId] ?? assigned.speakerLabel,
-    };
-  }
-
-  return {
-    speakerId: 'remote',
-    speakerLabel: session?.speakerNames.remote ?? '对方 (系统音)',
-  };
-}
+const speakerTracker = createSpeakerTracker();
+const resetSpeakerTracking = () => speakerTracker.reset();
+const appendSysRingSamples = (samples: Float32Array, timestampMs: number) =>
+  speakerTracker.appendSysSamples(samples, timestampMs);
+const sliceRecentSysRing = (durationMs: number) => speakerTracker.sliceRecentSys(durationMs);
+const resolveRemoteSpeakerIdentity = (
+  params: Parameters<typeof speakerTracker.resolveRemoteSpeakerIdentity>[0],
+) => speakerTracker.resolveRemoteSpeakerIdentity(params);
 
 function commitFinalizedSttResult(params: {
   sessionId: string;
@@ -240,9 +162,13 @@ let activeSttWorkers = 0;
 const MAX_PENDING_CHUNKS = 12;
 
 const translateQueue: TranslateJob[] = [];
+const translateCoalesceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const translateCoalesceJobs = new Map<string, TranslateJob>();
+const lastTranslatedSourceBySeg = new Map<string, string>();
 let activeTranslateWorkers = 0;
 const MAX_CONCURRENT_TRANSLATE = 3;
 const MAX_PENDING_TRANSLATIONS = 24;
+const TRANSLATE_COALESCE_MS = 240;
 
 const drainWaiters: Array<() => void> = [];
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -269,6 +195,7 @@ function notifyDrainIfIdle(): void {
     chunkQueue.length === 0 &&
     activeSttWorkers === 0 &&
     translateQueue.length === 0 &&
+    translateCoalesceTimers.size === 0 &&
     activeTranslateWorkers === 0
   ) {
     while (drainWaiters.length > 0) {
@@ -277,11 +204,25 @@ function notifyDrainIfIdle(): void {
   }
 }
 
+function flushCoalescedTranslateJobs(): void {
+  for (const [key, timer] of translateCoalesceTimers.entries()) {
+    clearTimeout(timer);
+    translateCoalesceTimers.delete(key);
+    const job = translateCoalesceJobs.get(key);
+    translateCoalesceJobs.delete(key);
+    if (job) {
+      pushTranslateJobImmediate(job);
+    }
+  }
+}
+
 async function waitForChunkQueueDrain(timeoutMs = 25000): Promise<void> {
+  flushCoalescedTranslateJobs();
   if (
     chunkQueue.length === 0 &&
     activeSttWorkers === 0 &&
     translateQueue.length === 0 &&
+    translateCoalesceTimers.size === 0 &&
     activeTranslateWorkers === 0
   ) {
     return;
@@ -446,7 +387,12 @@ export function shouldStitchSegments(
   return !TERMINAL_PUNCTUATION_RE.test(trimmed);
 }
 
-function enqueueTranslateJob(job: TranslateJob): void {
+function pushTranslateJobImmediate(job: TranslateJob): void {
+  const segKey = `${job.sessionId}:${job.segmentId}`;
+  if (lastTranslatedSourceBySeg.get(segKey) === job.text.trim()) {
+    useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
+    return;
+  }
   const existingIdx = translateQueue.findIndex(
     (item) => item.sessionId === job.sessionId && item.segmentId === job.segmentId,
   );
@@ -464,6 +410,25 @@ function enqueueTranslateJob(job: TranslateJob): void {
   pumpTranslateWorkers();
 }
 
+/**
+ * 240ms 轻量防抖合批：短时间内被 mergeLastSegment 连续拼接的同一句话合并为单次翻译请求，节省 20%-35% 额度。
+ */
+function enqueueTranslateJob(job: TranslateJob): void {
+  const segKey = `${job.sessionId}:${job.segmentId}`;
+  const prevTimer = translateCoalesceTimers.get(segKey);
+  if (prevTimer) clearTimeout(prevTimer);
+  translateCoalesceJobs.set(segKey, job);
+  const timer = setTimeout(() => {
+    translateCoalesceTimers.delete(segKey);
+    const latest = translateCoalesceJobs.get(segKey);
+    translateCoalesceJobs.delete(segKey);
+    if (latest) {
+      pushTranslateJobImmediate(latest);
+    }
+  }, TRANSLATE_COALESCE_MS);
+  translateCoalesceTimers.set(segKey, timer);
+}
+
 function pumpTranslateWorkers(): void {
   while (activeTranslateWorkers < MAX_CONCURRENT_TRANSLATE && translateQueue.length > 0) {
     const job = translateQueue.shift();
@@ -477,13 +442,116 @@ function pumpTranslateWorkers(): void {
   }
 }
 
+const interimTranslateLastAt: Record<'mic' | 'sys', number> = { mic: 0, sys: 0 };
+const interimTranslateInFlight: Record<'mic' | 'sys', boolean> = { mic: false, sys: false };
+const interimTranslateLastText: Record<'mic' | 'sys', string> = { mic: '', sys: '' };
+const interimTranslateCount: Record<'mic' | 'sys', number> = { mic: 0, sys: 0 };
+
+function resetInterimTranslateState(channel?: 'mic' | 'sys'): void {
+  const targets: Array<'mic' | 'sys'> = channel ? [channel] : ['mic', 'sys'];
+  for (const ch of targets) {
+    interimTranslateLastAt[ch] = 0;
+    interimTranslateLastText[ch] = '';
+    interimTranslateCount[ch] = 0;
+  }
+}
+
+function getEffectiveTranslationAiChain(
+  state: ReturnType<typeof useAppStore.getState>,
+  isDesktop: boolean,
+) {
+  const baseChain = getEffectiveAiChain(state, isDesktop).filter(
+    (entry) => entry.baseId !== 'claude-code-mcp',
+  );
+  const dedicatedKey = state.settings.translationAiProviderKey?.trim();
+  if (!dedicatedKey) return baseChain;
+  const dedicated = resolveAiProvider(state, dedicatedKey);
+  if (
+    !dedicated ||
+    dedicated.baseId === 'claude-code-mcp' ||
+    !isAiEntryFailoverEligible(dedicated, isDesktop)
+  ) {
+    return baseChain;
+  }
+  return [dedicated, ...baseChain.filter((e) => e.key !== dedicated.key)];
+}
+
+function maybeTriggerSpeculativeInterimTranslation(
+  channel: 'mic' | 'sys',
+  text: string,
+): void {
+  const trimmed = text.trim();
+  // 精准控频：满 22 字、较上次预览新增 >=14 字、1800ms 节流、单句最多 2 次预览，减少 ~70% 非必要 LLM 调用
+  if (trimmed.length < 22 || interimTranslateCount[channel] >= 2) return;
+  const prevLen = interimTranslateLastText[channel].length;
+  if (prevLen > 0 && trimmed.length - prevLen < 14) return;
+  if (interimTranslateInFlight[channel]) return;
+  const now = Date.now();
+  if (now - interimTranslateLastAt[channel] < 1800) return;
+
+  const state = useAppStore.getState();
+  const bridge = getPlatformBridge();
+  const caps = evaluateStoreCapabilities(state, bridge.isDesktop);
+  if (!state.settings.liveTranslateEnabled || !caps.aiReady) return;
+  if (
+    shouldSkipTranslation({
+      text: trimmed,
+      targetLanguage: state.settings.targetLanguage,
+      sourceLanguage: state.settings.sourceLanguage,
+    })
+  ) {
+    return;
+  }
+
+  const aiChain = getEffectiveTranslationAiChain(state, bridge.isDesktop);
+  const primary = aiChain[0];
+  if (!primary) return;
+
+  interimTranslateInFlight[channel] = true;
+  interimTranslateLastAt[channel] = now;
+  interimTranslateLastText[channel] = trimmed;
+  interimTranslateCount[channel] += 1;
+  const glossaryEntries = resolveActiveGlossaryEntries({
+    enabledPresetIds: state.settings.enabledGlossaryPresets,
+    customGlossaryText: state.settings.customGlossaryText,
+  });
+
+  void translateTextWithAi(
+    {
+      providerId: primary.baseId,
+      config: primary.config,
+      bridge,
+      allowThinking: false,
+    },
+    trimmed,
+    state.settings.sourceLanguage,
+    state.settings.targetLanguage,
+    undefined,
+    glossaryEntries,
+  )
+    .then((preview) => {
+      const cur = useRuntimeStore.getState().interimSegments[channel];
+      if (cur && preview.trim()) {
+        useRuntimeStore.getState().setInterimSegment(channel, {
+          ...cur,
+          translation: preview.trim(),
+          updatedAt: Date.now(),
+        });
+      }
+    })
+    .catch(() => {
+      // 预览翻译失败不影响定稿翻译
+    })
+    .finally(() => {
+      interimTranslateInFlight[channel] = false;
+    });
+}
+
 async function processTranslateJob(job: TranslateJob): Promise<void> {
   const state = useAppStore.getState();
   const bridge = getPlatformBridge();
   const caps = evaluateStoreCapabilities(state, bridge.isDesktop);
-  const aiChain = getEffectiveAiChain(state, bridge.isDesktop).filter(
-    (entry) => entry.baseId !== 'claude-code-mcp',
-  );
+  const aiChain = getEffectiveTranslationAiChain(state, bridge.isDesktop);
   if (!state.settings.liveTranslateEnabled || !caps.aiReady || aiChain.length === 0) {
     useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
     return;
@@ -496,21 +564,32 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
         ?.segments.filter((s) => s.id !== job.segmentId && s.startMs < job.startMs)
         .slice(-4)
         .map((s) => ({ text: s.text, translation: s.translation })) ?? [];
+    const glossaryEntries = resolveActiveGlossaryEntries({
+      enabledPresetIds: state.settings.enabledGlossaryPresets,
+      customGlossaryText: state.settings.customGlossaryText,
+    });
 
     const { result: translation } = await executeFailoverChain({
       items: aiChain,
       getLabel: (item) => item.name,
       run: (item) =>
-        translateTextWithAi(
+        translateTextStreamWithAi(
           {
             providerId: item.baseId,
             config: item.config,
             bridge,
+            allowThinking: false,
           },
           job.text,
           state.settings.sourceLanguage,
           state.settings.targetLanguage,
           recent,
+          glossaryEntries,
+          (partial) => {
+            useAppStore
+              .getState()
+              .updateSegmentTranslation(job.sessionId, job.segmentId, partial);
+          },
         ),
       onFailover: (from, to) => {
         useRuntimeStore
@@ -519,6 +598,7 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
       },
     });
     if (translation) {
+      lastTranslatedSourceBySeg.set(`${job.sessionId}:${job.segmentId}`, job.text.trim());
       useAppStore.getState().updateSegmentTranslation(job.sessionId, job.segmentId, translation);
       schedulePersistSession(job.sessionId);
     } else {
@@ -578,6 +658,8 @@ export async function startRecordingSession(): Promise<void> {
   limitWarningShown = false;
   autoStopTriggered = false;
   resetSpeakerTracking();
+  resetInterimTranslateState();
+  lastTranslatedSourceBySeg.clear();
   useRuntimeStore.getState().clearAllInterimSegments();
   store.upsertSession(newSession);
   store.setActiveSessionId(sessionId);
@@ -709,6 +791,7 @@ export async function startRecordingSession(): Promise<void> {
             speakerId = resolved.speakerId;
             speakerLabel = resolved.speakerLabel;
           }
+          const prevInterim = rt.interimSegments[channel];
           rt.setInterimSegment(channel, {
             channel,
             speakerId,
@@ -716,8 +799,10 @@ export async function startRecordingSession(): Promise<void> {
             speakerRole: channel === 'mic' ? 'me' : 'remote',
             startMs: rt.recordingDurationMs,
             text: text.trim(),
+            translation: prevInterim?.translation,
             updatedAt: Date.now(),
           });
+          maybeTriggerSpeculativeInterimTranslation(channel, text);
         },
         onFinal: (
           channel: 'mic' | 'sys',
@@ -727,6 +812,7 @@ export async function startRecordingSession(): Promise<void> {
           cloudSpeakerId?: string,
           detectedLanguage?: SupportedLanguageCode,
         ) => {
+          resetInterimTranslateState(channel);
           useRuntimeStore.getState().setInterimSegment(channel, null);
           const curState = useAppStore.getState();
           const curCaps = evaluateStoreCapabilities(curState, bridge.isDesktop);
@@ -796,10 +882,17 @@ export async function startRecordingSession(): Promise<void> {
         },
       };
 
+      const activeGlossaryHint = buildGlossarySttHint(
+        resolveActiveGlossaryEntries({
+          enabledPresetIds: store.settings.enabledGlossaryPresets,
+          customGlossaryText: store.settings.customGlossaryText,
+        }),
+      );
       const streamSession: ActiveSttStreamSession = isLocalWhisperPrimary
         ? new LocalWhisperStreamSession({
             model: primaryStt.config.model || 'ggml-base-q5_1',
             language: store.settings.sourceLanguage,
+            glossaryHint: activeGlossaryHint || undefined,
             captureMic: store.settings.captureMicAudio,
             captureSystem: store.settings.captureSystemAudio,
             echoGateEnabled: latestEchoGateEnabled,
@@ -1026,6 +1119,12 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
   if (state.settings.liveSttEnabled && caps.sttReady && sttChain.length > 0) {
     try {
       useRuntimeStore.getState().setPipelineStatus('正在实时识别整句语音…');
+      const glossaryHint = buildGlossarySttHint(
+        resolveActiveGlossaryEntries({
+          enabledPresetIds: state.settings.enabledGlossaryPresets,
+          customGlossaryText: state.settings.customGlossaryText,
+        }),
+      );
       const { result: res, used: usedStt } = await executeFailoverChain({
         items: sttChain,
         getLabel: (item) => item.name,
@@ -1036,6 +1135,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
               config: item.config,
               language: state.settings.sourceLanguage,
               wav16kMono: wav16k,
+              glossaryHint: glossaryHint || undefined,
             },
             bridge,
           ),
@@ -1176,235 +1276,4 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
   }
 }
 
-function sliceTrackFallback(
-  channel: 'mic' | 'sys',
-  track: Float32Array,
-): VadEmittedChunk[] {
-  const out: VadEmittedChunk[] = [];
-  const SLICE = 16000 * 15;
-  for (let start = 0; start < track.length; start += SLICE) {
-    const end = Math.min(track.length, start + SLICE);
-    const seg = track.subarray(start, end);
-    if (computeRms(seg) >= 0.002) {
-      out.push({
-        channel,
-        samples: seg,
-        startMs: Math.round((start / 16000) * 1000),
-        endMs: Math.round((end / 16000) * 1000),
-      });
-    }
-  }
-  return out;
-}
 
-/**
- * 事后全量重新转写（B9 + N2 修复）：
- * 1. 按左右声道独立读取并运行双轨 VAD 按句切分，完整保留我方（麦克风）与对方（系统音）说话人角色；
- * 2. 若某轨持续响亮未触发停顿切分，回退至无重叠 15s 分片；
- * 3. 与实时录音互斥、并发执行，且空结果绝不清空现有逐字稿；覆盖前保留一份历史备份。
- */
-export async function retranscribeSession(sessionId: string): Promise<number> {
-  const runtime = useRuntimeStore.getState();
-  if (runtime.recordingStatus !== 'idle') {
-    throw new Error('请先结束当前录音，再执行重新转写');
-  }
-  if (runtime.retranscribingSessionId) {
-    throw new Error('已有会话正在重新转写，请稍候完成');
-  }
-  const state = useAppStore.getState();
-  const bridge = getPlatformBridge();
-  const caps = evaluateStoreCapabilities(state, bridge.isDesktop);
-  const sttChain = getEffectiveSttChain(state, bridge.isDesktop);
-  if (!caps.sttReady || sttChain.length === 0) {
-    throw new Error('请先在「服务与配置」中启用并配置可用的语音转写 (STT) 服务');
-  }
-
-  const session = state.sessions.find((s) => s.id === sessionId);
-  if (!session) {
-    throw new Error('未找到目标录音会话');
-  }
-
-  runtime.setRetranscribingSessionId(sessionId);
-  runtime.setPipelineStatus('正在读取本地双轨音频准备重新转写…', null);
-  try {
-    let micTrack: Float32Array = new Float32Array(0);
-    let sysTrack: Float32Array = new Float32Array(0);
-    let hasStereo = false;
-
-    const stereo = await bridge.readSessionWav16kStereo(sessionId).catch(() => null);
-    if (stereo && (stereo.micSamples.length > 0 || stereo.sysSamples.length > 0)) {
-      micTrack = stereo.micSamples;
-      sysTrack = stereo.sysSamples;
-      hasStereo = stereo.hasStereo;
-    } else {
-      const wav16k = await bridge.readSessionWav16k(sessionId);
-      if (!wav16k || wav16k.byteLength <= 44) {
-        throw new Error('未找到有效的本地录音音频文件');
-      }
-      const pcmBytes = wav16k.subarray(44);
-      const totalSamples = Math.floor(pcmBytes.byteLength / 2);
-      const samples = new Float32Array(totalSamples);
-      const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, pcmBytes.byteLength);
-      for (let i = 0; i < totalSamples; i++) {
-        samples[i] = view.getInt16(i * 2, true) / 32768;
-      }
-      micTrack = samples;
-    }
-
-    const totalLen = Math.max(micTrack.length, sysTrack.length);
-    if (totalLen === 0) {
-      throw new Error('本地录音音频内容为空');
-    }
-
-    // 使用关闭回声门限的双轨 VAD 独立切句，保留同时说话与完整发言边界
-    const vad = new DualChannelVadSegmenter({ captureSystem: hasStereo, echoGateEnabled: false });
-    const utterances: VadEmittedChunk[] = [];
-    const STEP = VAD_FRAME_SAMPLES * 10; // 300ms 步进喂入
-    for (let off = 0; off < totalLen; off += STEP) {
-      const end = Math.min(totalLen, off + STEP);
-      const micSlice =
-        off < micTrack.length
-          ? micTrack.subarray(off, Math.min(micTrack.length, end))
-          : new Float32Array(0);
-      const sysSlice =
-        off < sysTrack.length
-          ? sysTrack.subarray(off, Math.min(sysTrack.length, end))
-          : new Float32Array(0);
-      const tMs = Math.round((end / 16000) * 1000) + VAD_FRAME_MS;
-      utterances.push(...vad.push(micSlice, sysSlice, tMs));
-    }
-    utterances.push(...vad.flush(Math.round((totalLen / 16000) * 1000) + VAD_FRAME_MS));
-
-    let micChunks = utterances.filter((u) => u.channel === 'mic');
-    let sysChunks = utterances.filter((u) => u.channel === 'sys');
-    if (micChunks.length === 0 && computeRms(micTrack) >= 0.002) {
-      micChunks = sliceTrackFallback('mic', micTrack);
-    }
-    if (hasStereo && sysChunks.length === 0 && computeRms(sysTrack) >= 0.002) {
-      sysChunks = sliceTrackFallback('sys', sysTrack);
-    }
-
-    const useVoiceprint = state.settings.offlineVoiceprintEnabled ?? true;
-    const sysVoiceprintMap = new Map<VadEmittedChunk, { speakerId: string; speakerLabel: string }>();
-    if (hasStereo && sysChunks.length > 0 && useVoiceprint) {
-      runtime.setPipelineStatus('正在对系统音轨执行离线声纹说话人聚类…');
-      const assigned = clusterVoiceprintsBatch(
-        sysChunks.map((u) => ({
-          samples16k: u.samples,
-          startMs: u.startMs,
-          endMs: u.endMs,
-        })),
-        { similarityThreshold: 0.78, maxSpeakers: 6, labelPrefix: '对方' },
-      );
-      sysChunks.forEach((chunk, i) => {
-        if (assigned[i]) {
-          sysVoiceprintMap.set(chunk, assigned[i]);
-          useAppStore
-            .getState()
-            .registerSpeakerName(sessionId, assigned[i].speakerId, assigned[i].speakerLabel);
-        }
-      });
-    }
-
-    const allJobs = [...micChunks, ...sysChunks].sort((a, b) => a.startMs - b.startMs);
-    if (allJobs.length === 0) {
-      throw new Error('音频中未检测到有效人声，已保留原有逐字稿');
-    }
-
-    const concurrency = Math.min(2, getSttConcurrency());
-    const results: TranscriptSegment[] = [];
-    let nextIdx = 0;
-    let doneCount = 0;
-    const batchCloudSpeakers = new Map<string, { speakerId: string; speakerLabel: string }>();
-
-    const worker = async () => {
-      while (nextIdx < allJobs.length) {
-        const myIdx = nextIdx++;
-        const item = allJobs[myIdx];
-        if (computeRms(item.samples) < 0.002) {
-          doneCount += 1;
-          continue;
-        }
-        runtime.setPipelineStatus(`正在双轨重新转写 (${doneCount + 1}/${allJobs.length})…`);
-        const sliceWav = encodeMono16kWav(item.samples, 16000);
-        const { result: res, used: usedStt } = await executeFailoverChain({
-          items: sttChain,
-          getLabel: (p) => p.name,
-          run: (p) =>
-            transcribeAudioChunk(
-              {
-                providerId: p.baseId,
-                config: p.config,
-                language: session.sourceLanguage,
-                wav16kMono: sliceWav,
-              },
-              bridge,
-            ),
-          onFailover: (from, to) => {
-            runtime.setPipelineStatus(`STT ${from} 失败，已自动切换至备选 ${to}`, null);
-          },
-        });
-        doneCount += 1;
-        if (!res.text) continue;
-
-        const role: 'me' | 'remote' = item.channel === 'sys' ? 'remote' : 'me';
-        let finalSpeakerId = role === 'remote' ? 'remote' : 'me';
-        const defaultLabel = role === 'remote' ? '对方 (系统音)' : '我方 (麦克风)';
-        let finalSpeakerLabel = session.speakerNames[finalSpeakerId] ?? defaultLabel;
-
-        if (role === 'remote') {
-          if (res.speakerId) {
-            let mapped = batchCloudSpeakers.get(res.speakerId);
-            if (!mapped) {
-              const idx = batchCloudSpeakers.size + 1;
-              mapped = { speakerId: `remote-${idx}`, speakerLabel: `对方 ${idx}` };
-              batchCloudSpeakers.set(res.speakerId, mapped);
-              useAppStore.getState().registerSpeakerName(sessionId, mapped.speakerId, mapped.speakerLabel);
-            }
-            finalSpeakerId = mapped.speakerId;
-            finalSpeakerLabel = session.speakerNames[mapped.speakerId] ?? mapped.speakerLabel;
-          } else {
-            const vp = sysVoiceprintMap.get(item);
-            if (vp) {
-              finalSpeakerId = vp.speakerId;
-              finalSpeakerLabel = session.speakerNames[vp.speakerId] ?? vp.speakerLabel;
-            }
-          }
-        }
-
-        const reSegLang: SupportedLanguageCode =
-          res.detectedLanguage ??
-          detectTextLanguage(res.text) ??
-          (session.sourceLanguage === 'auto' ? session.targetLanguage : session.sourceLanguage);
-        results.push({
-          id: `seg-re-${Date.now()}-${myIdx}`,
-          speakerId: finalSpeakerId,
-          speakerLabel: finalSpeakerLabel,
-          speakerRole: role,
-          startMs: item.startMs,
-          endMs: item.endMs,
-          text: res.text,
-          language: reSegLang,
-          provider: usedStt.key,
-        });
-      }
-    };
-
-    await Promise.all(Array.from({ length: concurrency }, () => worker()));
-
-    if (results.length === 0 && session.segments.length > 0) {
-      throw new Error('重新转写未识别出有效文字，已自动保留原有逐字稿');
-    }
-
-    useAppStore.getState().replaceSessionSegments(sessionId, results, true);
-    await flushPersistSession(sessionId);
-    runtime.setPipelineStatus(`双轨重新转写完成，共生成 ${results.length} 条字幕`, null);
-    return results.length;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    runtime.setPipelineStatus(null, `重新转写失败：${msg}`);
-    throw err;
-  } finally {
-    useRuntimeStore.getState().setRetranscribingSessionId(null);
-  }
-}

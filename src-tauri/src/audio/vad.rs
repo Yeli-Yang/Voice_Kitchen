@@ -1,17 +1,81 @@
 use std::collections::VecDeque;
 
-pub const VAD_SAMPLE_RATE: u32 = 16000;
+const VAD_SAMPLE_RATE: u32 = 16000;
 pub const VAD_FRAME_SAMPLES: usize = 480; // 30ms @ 16kHz
 const VAD_FRAME_MS: u64 = 30;
 
-const PRE_ROLL_FRAMES: usize = 8; // 240ms
+const PRE_ROLL_FRAMES: usize = 10; // 300ms
 const ONSET_FRAMES: usize = 3; // 90ms
 const END_SILENCE_FRAMES: usize = 20; // 600ms
 const SOFT_MAX_FRAMES: usize = 334; // ~10.02s
 const SOFT_PAUSE_FRAMES: usize = 7; // 210ms
 const HARD_MAX_FRAMES: usize = 500; // 15s
 const MIN_UTTERANCE_FRAMES: usize = 15; // 450ms
+const MIN_SYS_UTTERANCE_FRAMES: usize = 9; // 270ms 系统音短回应保留
 const MIN_FLUSH_FRAMES: usize = 8; // 240ms
+
+/// 16kHz 一阶 80Hz 高通滤波器：滤除空调/电流/视频低频嗡鸣，提升语音清晰度
+struct HighPass80Hz {
+    prev_x: f32,
+    prev_y: f32,
+}
+
+impl HighPass80Hz {
+    fn new() -> Self {
+        Self {
+            prev_x: 0.0,
+            prev_y: 0.0,
+        }
+    }
+
+    fn process_in_place(&mut self, samples: &mut [f32]) {
+        // alpha = RC / (RC + dt) ≈ 0.969 @ 80Hz, 16kHz
+        const ALPHA: f32 = 0.969;
+        for s in samples.iter_mut() {
+            let x = *s;
+            let y = ALPHA * (self.prev_y + x - self.prev_x);
+            self.prev_x = x;
+            self.prev_y = y;
+            *s = y;
+        }
+    }
+}
+
+/// 系统内录自适应电平补偿（AGC）+ tanh 软限幅：仅在有效人声段平滑提增益，不放大静音底噪
+struct SysAutoGain {
+    gain: f32,
+}
+
+impl SysAutoGain {
+    fn new() -> Self {
+        Self { gain: 1.4 }
+    }
+
+    fn process_in_place(&mut self, samples: &mut [f32]) {
+        if samples.is_empty() {
+            return;
+        }
+        let (raw_rms, _) = analyze_frame(samples);
+        if raw_rms > 0.004 {
+            let target_rms = 0.11_f32;
+            let desired = (target_rms / raw_rms).clamp(1.0, 4.0);
+            let alpha = if desired < self.gain { 0.35 } else { 0.08 };
+            self.gain = self.gain * (1.0 - alpha) + desired * alpha;
+        }
+        let g = self.gain;
+        if (g - 1.0).abs() > 0.02 {
+            for s in samples.iter_mut() {
+                let boosted = *s * g;
+                // 超过 0.85 时柔和限幅，防止削波失真
+                *s = if boosted.abs() > 0.85 {
+                    boosted.tanh()
+                } else {
+                    boosted
+                };
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum VadChannel {
@@ -70,6 +134,8 @@ fn analyze_frame(frame: &[f32]) -> (f32, f32) {
 
 struct ChannelVadState {
     channel: VadChannel,
+    hpf: HighPass80Hz,
+    sys_agc: Option<SysAutoGain>,
     noise_floor: f32,
     speaking: bool,
     onset_count: usize,
@@ -85,6 +151,12 @@ impl ChannelVadState {
     fn new(channel: VadChannel) -> Self {
         Self {
             channel,
+            hpf: HighPass80Hz::new(),
+            sys_agc: if channel == VadChannel::Sys {
+                Some(SysAutoGain::new())
+            } else {
+                None
+            },
             noise_floor: 0.004,
             speaking: false,
             onset_count: 0,
@@ -103,7 +175,11 @@ impl ChannelVadState {
         }
         let mut frames = Vec::new();
         while self.staging.len() >= VAD_FRAME_SAMPLES {
-            let frame: Vec<f32> = self.staging.drain(..VAD_FRAME_SAMPLES).collect();
+            let mut frame: Vec<f32> = self.staging.drain(..VAD_FRAME_SAMPLES).collect();
+            self.hpf.process_in_place(&mut frame);
+            if let Some(agc) = self.sys_agc.as_mut() {
+                agc.process_in_place(&mut frame);
+            }
             frames.push(frame);
         }
         frames
@@ -120,8 +196,16 @@ impl ChannelVadState {
         let (rms, zcr) = analyze_frame(&frame);
         let voice_band_ok = zcr <= 0.45 || rms >= 0.04;
 
-        let onset_threshold = (self.noise_floor * 2.8).max(0.010);
-        let hold_threshold = (self.noise_floor * 1.8).max(0.006);
+        let onset_threshold = if self.channel == VadChannel::Sys {
+            (self.noise_floor * 2.4).max(0.0055)
+        } else {
+            (self.noise_floor * 2.8).max(0.010)
+        };
+        let hold_threshold = if self.channel == VadChannel::Sys {
+            (self.noise_floor * 1.6).max(0.0035)
+        } else {
+            (self.noise_floor * 1.8).max(0.006)
+        };
 
         let mut echo_suppressed_onset = false;
         let mut echo_suppressed_hold = false;
@@ -171,7 +255,12 @@ impl ChannelVadState {
         let hit_hard_cap = total_frames >= HARD_MAX_FRAMES;
 
         if hit_end_silence || hit_soft_split {
-            return self.finalize_utterance(base_ms, MIN_UTTERANCE_FRAMES, false);
+            let min_frames = if self.channel == VadChannel::Sys {
+                MIN_SYS_UTTERANCE_FRAMES
+            } else {
+                MIN_UTTERANCE_FRAMES
+            };
+            return self.finalize_utterance(base_ms, min_frames, false);
         }
         if hit_hard_cap {
             return self.split_at_energy_trough();

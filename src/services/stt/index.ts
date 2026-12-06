@@ -25,13 +25,15 @@ export async function transcribeAudioChunk(
   ) {
     const isAuto = language === 'auto';
     const lang = isAuto ? null : getLanguageOption(language);
+    const baseHint = isAuto ? '' : lang!.whisperPromptHint;
+    const mergedHint = [baseHint, options.glossaryHint?.trim()].filter(Boolean).join(' ');
     return await bridge.runLocalStt({
       provider: providerId,
       wavBytes: wav16kMono,
       language: isAuto ? 'auto' : lang!.whisperCode,
       model: config.model.trim() || (providerId === 'local-whisper' ? 'ggml-base-q5_1' : 'base'),
       command: config.command,
-      promptHint: isAuto ? undefined : lang!.whisperPromptHint,
+      promptHint: mergedHint || undefined,
     });
   }
 

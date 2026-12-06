@@ -245,7 +245,7 @@ pub fn parse_sha256sums_for_asset(sums_text: &str, asset_name: &str) -> Option<S
     None
 }
 
-pub fn sanitize_installer_filename(raw: &str) -> Result<String, String> {
+fn sanitize_installer_filename(raw: &str) -> Result<String, String> {
     let name = raw.trim();
     if name.is_empty()
         || name.contains('/')

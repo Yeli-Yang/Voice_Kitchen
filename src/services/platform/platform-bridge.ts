@@ -54,7 +54,6 @@ export interface PlatformBridge {
     summaryTargetLanguage?: string;
     updatedAt?: number;
   } | null>;
-  exportWavFile: (filename: string, wavBytes: Uint8Array) => Promise<boolean>;
   exportSessionWav: (sessionId: string, filename: string, wavPath?: string) => Promise<boolean>;
   getPlaybackAudioUrl: (sessionId: string, wavPath?: string) => Promise<string | null>;
   readSessionWav16k: (sessionId: string) => Promise<Uint8Array | null>;
@@ -98,7 +97,6 @@ export interface PlatformBridge {
       extraFields: Record<string, string>;
     };
   }) => Promise<PlatformHttpResponse>;
-  getDataDirectory: () => Promise<string>;
 }
 
 export function isTauriEnvironment(): boolean {
@@ -238,12 +236,6 @@ export async function clearWavChunksFromBrowserDb(sessionId: string): Promise<vo
   });
 }
 
-export async function loadAndClearWavChunksFromBrowserDb(sessionId: string): Promise<Blob[]> {
-  const blobs = await loadWavChunksFromBrowserDb(sessionId);
-  await clearWavChunksFromBrowserDb(sessionId);
-  return blobs;
-}
-
 export async function listOrphanWavChunkSessionIds(): Promise<string[]> {
   if (typeof indexedDB === 'undefined') return [];
   const db = await openDb();
@@ -337,12 +329,6 @@ export async function loadSessionWavBlobFromBrowserDb(sessionId: string): Promis
   if (totalPcmBytes <= 0) return null;
   const header = buildStereoWavHeader(totalPcmBytes, 48000);
   return new Blob([header.buffer as ArrayBuffer, ...chunks], { type: 'audio/wav' });
-}
-
-export async function loadWavFromBrowserDb(sessionId: string): Promise<Uint8Array | null> {
-  const blob = await loadSessionWavBlobFromBrowserDb(sessionId);
-  if (!blob) return null;
-  return new Uint8Array(await blob.arrayBuffer());
 }
 
 export async function deleteWavFromBrowserDb(sessionId: string): Promise<void> {

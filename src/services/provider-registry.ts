@@ -523,7 +523,6 @@ export function resolvePrimarySttDisplay(
   isDesktop: boolean,
 ): {
   name: string;
-  isFree: boolean;
   isLocal: boolean;
   backupCount: number;
   baseId: SttProviderId;
@@ -531,12 +530,10 @@ export function resolvePrimarySttDisplay(
   const chain = getEffectiveSttChain(state, isDesktop);
   if (chain.length > 0) {
     const head = chain[0];
-    const meta = getSttProviderMeta(head.baseId);
     const isLocal = !head.isCustom && isLocalSttProvider(head.baseId);
     return {
       name: head.name,
       isLocal,
-      isFree: !head.isCustom && !isLocal && meta.isFree,
       backupCount: Math.max(0, chain.length - 1),
       baseId: head.baseId,
     };
@@ -548,7 +545,6 @@ export function resolvePrimarySttDisplay(
   return {
     name: fallback?.name ?? meta.name,
     isLocal,
-    isFree: !fallback?.isCustom && !isLocal && meta.isFree,
     backupCount: 0,
     baseId,
   };
@@ -559,7 +555,6 @@ export function resolvePrimaryAiDisplay(
   isDesktop: boolean,
 ): {
   name: string;
-  isFree: boolean;
   isLocal: boolean;
   aiMultimodal: boolean;
   backupCount: number;
@@ -568,12 +563,10 @@ export function resolvePrimaryAiDisplay(
   const chain = getEffectiveAiChain(state, isDesktop);
   if (chain.length > 0) {
     const head = chain[0];
-    const meta = getAiProviderMeta(head.baseId);
     const isLocal = !head.isCustom && isLocalAiProvider(head.baseId);
     return {
       name: head.name,
       isLocal,
-      isFree: !head.isCustom && !isLocal && meta.isFree,
       aiMultimodal: head.aiMultimodal,
       backupCount: Math.max(0, chain.length - 1),
       baseId: head.baseId,
@@ -586,7 +579,6 @@ export function resolvePrimaryAiDisplay(
   return {
     name: fallback?.name ?? meta.name,
     isLocal,
-    isFree: !fallback?.isCustom && !isLocal && meta.isFree,
     aiMultimodal: fallback?.aiMultimodal ?? false,
     backupCount: 0,
     baseId,

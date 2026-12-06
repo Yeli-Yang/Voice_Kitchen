@@ -29,20 +29,6 @@ export function rubberband(overshoot: number, dimension: number, constant = 0.55
   return (overshoot * dimension * constant) / (dimension + constant * Math.abs(overshoot));
 }
 
-export function FreeBadge() {
-  return (
-    <span
-      className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-semibold tracking-wide"
-      style={{
-        background: 'var(--vk-green-soft)',
-        color: 'var(--vk-green)',
-      }}
-    >
-      部分免费
-    </span>
-  );
-}
-
 export function LocalBadge() {
   return (
     <span

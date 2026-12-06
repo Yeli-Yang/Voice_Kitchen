@@ -38,7 +38,7 @@ import { sanitizeFilename } from '../src/services/export/text-export';
 import { isValidSessionId, renderSafeMarkdown } from '../src/services/security/sanitize';
 import { applyIflytekWpgs } from '../src/services/stt/chinese-cloud';
 import { startRecordingSession, stopRecordingSession } from '../src/services/recording-controller';
-import { evaluateCapabilities, useAppStore } from '../src/store/app-store';
+import { evaluateStoreCapabilities, useAppStore } from '../src/store/app-store';
 import { useRuntimeStore } from '../src/store/runtime-store';
 
 describe('Voice Kitchen Security & Runtime Resilience', () => {
@@ -260,30 +260,48 @@ describe('Voice Kitchen Security & Runtime Resilience', () => {
       customFormat: 'openai' as const,
     };
 
+    const baseState = useAppStore.getState();
+    const makeSlice = (overrides: Partial<typeof baseState>) => ({
+      ...baseState,
+      customSttProviders: [],
+      customAiProviders: [],
+      customSearchProviders: [],
+      sttFailoverChain: [],
+      aiFailoverChain: [],
+      searchFailoverChain: [],
+      ...overrides,
+    });
+
     // iflytek missing apiKey -> not ready
     expect(
-      evaluateCapabilities({
-        sttEnabled: true,
-        activeSttId: 'iflytek',
-        sttConfig: baseCfg,
-        aiEnabled: false,
-        activeAiId: 'gemini',
-        aiConfig: baseAiCfg,
-        isDesktop: false,
-      }).sttReady,
+      evaluateStoreCapabilities(
+        makeSlice({
+          sttEnabled: true,
+          activeSttId: 'iflytek',
+          sttFailoverChain: ['iflytek'],
+          sttConfigs: { ...baseState.sttConfigs, iflytek: baseCfg },
+          aiEnabled: false,
+          activeAiId: 'gemini',
+          aiConfigs: { ...baseState.aiConfigs, gemini: baseAiCfg },
+        }),
+        false,
+      ).sttReady,
     ).toBe(false);
 
     // custom-api placeholder/empty -> not ready
     expect(
-      evaluateCapabilities({
-        sttEnabled: true,
-        activeSttId: 'custom-api',
-        sttConfig: { ...baseCfg, endpoint: '' },
-        aiEnabled: false,
-        activeAiId: 'gemini',
-        aiConfig: baseAiCfg,
-        isDesktop: false,
-      }).sttReady,
+      evaluateStoreCapabilities(
+        makeSlice({
+          sttEnabled: true,
+          activeSttId: 'custom-api',
+          sttFailoverChain: ['custom-api'],
+          sttConfigs: { ...baseState.sttConfigs, 'custom-api': { ...baseCfg, endpoint: '' } },
+          aiEnabled: false,
+          activeAiId: 'gemini',
+          aiConfigs: { ...baseState.aiConfigs, gemini: baseAiCfg },
+        }),
+        false,
+      ).sttReady,
     ).toBe(false);
 
     // Simulate activeSessionId changed away during recording; stopRecordingSession must still update recordingSessionId

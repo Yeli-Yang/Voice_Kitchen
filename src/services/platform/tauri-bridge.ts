@@ -210,17 +210,6 @@ export function createTauriBridge(): PlatformBridge {
       });
     },
 
-    async exportWavFile(filename, wavBytes) {
-      const safeName = sanitizeFilename(filename.replace(/\.wav$/i, '')) + '.wav';
-      const target = await save({
-        defaultPath: safeName,
-        filters: [{ name: '无损 WAV 音频', extensions: ['wav'] }],
-      });
-      if (!target) return false;
-      await writeFile(target, wavBytes);
-      return true;
-    },
-
     async exportSessionWav(sessionId, filename) {
       return await invoke<boolean>('export_session_wav', {
         sessionId,
@@ -335,10 +324,6 @@ export function createTauriBridge(): PlatformBridge {
       return await invoke<PlatformHttpResponse>('proxy_http_request', {
         request: params,
       });
-    },
-
-    async getDataDirectory() {
-      return await invoke<string>('get_data_directory');
     },
 
     async getMcpInstallPaths() {

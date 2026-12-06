@@ -11,7 +11,7 @@ import { parseSseChatContent } from '../src/services/ai/ai-client';
 import { encodeMono16kWav, encodeStereoWav, inferSpeakerRole } from '../src/services/audio/wav-encoder';
 import { buildDocxTranscript, buildMarkdownTranscript } from '../src/services/export/text-export';
 import { buildAzureSttUrl } from '../src/services/stt/azure';
-import { evaluateCapabilities, useAppStore } from '../src/store/app-store';
+import { evaluateStoreCapabilities, useAppStore } from '../src/store/app-store';
 import type { RecordingSession } from '../src/types/domain';
 
 describe('Voice Kitchen Domain & Registry Guarantees', () => {
@@ -39,16 +39,14 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     ]);
   });
 
-  it('provides complete natural phrase descriptions and explicit isFree flags on every STT and AI provider', () => {
+  it('provides complete natural phrase descriptions on every STT and AI provider', () => {
     for (const p of STT_PROVIDERS) {
       expect([...p.shortDesc].length).toBeGreaterThanOrEqual(6);
       expect([...p.shortDesc].length).toBeLessThanOrEqual(24);
-      expect(typeof p.isFree).toBe('boolean');
     }
     for (const p of AI_PROVIDERS) {
       expect([...p.shortDesc].length).toBeGreaterThanOrEqual(6);
       expect([...p.shortDesc].length).toBeLessThanOrEqual(24);
-      expect(typeof p.isFree).toBe('boolean');
     }
   });
 
@@ -72,6 +70,7 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
   });
 
   it('gracefully degrades across the 3 independent subsystems', () => {
+    const baseState = useAppStore.getState();
     const emptyCfg = {
       enabled: false,
       apiKey: '',
@@ -90,42 +89,63 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
       customFormat: 'openai' as const,
     };
 
-    // 1. 仅录音
-    const recOnly = evaluateCapabilities({
-      sttEnabled: false,
-      activeSttId: 'azure-china',
-      sttConfig: emptyCfg,
-      aiEnabled: false,
-      activeAiId: 'claude',
-      aiConfig: emptyAiCfg,
-      isDesktop: true,
+    const makeSlice = (overrides: Partial<typeof baseState>) => ({
+      ...baseState,
+      customSttProviders: [],
+      customAiProviders: [],
+      customSearchProviders: [],
+      sttFailoverChain: [],
+      aiFailoverChain: [],
+      searchFailoverChain: [],
+      ...overrides,
     });
+
+    // 1. 仅录音
+    const recOnly = evaluateStoreCapabilities(
+      makeSlice({
+        sttEnabled: false,
+        activeSttId: 'azure-china',
+        sttConfigs: { ...baseState.sttConfigs, 'azure-china': emptyCfg },
+        aiEnabled: false,
+        activeAiId: 'claude',
+        aiConfigs: { ...baseState.aiConfigs, claude: emptyAiCfg },
+      }),
+      true,
+    );
     expect(recOnly.recordingReady).toBe(true);
     expect(recOnly.sttReady).toBe(false);
     expect(recOnly.aiReady).toBe(false);
 
     // 2. 仅 AI（未填模型名 -> 未就绪；填入具体模型 -> 多模态就绪）
-    const aiNoModel = evaluateCapabilities({
-      sttEnabled: false,
-      activeSttId: 'azure-china',
-      sttConfig: emptyCfg,
-      aiEnabled: true,
-      activeAiId: 'gemini',
-      aiConfig: { ...emptyAiCfg, apiKey: 'test-key' },
-      isDesktop: false,
-    });
+    const aiNoModel = evaluateStoreCapabilities(
+      makeSlice({
+        sttEnabled: false,
+        activeSttId: 'azure-china',
+        sttConfigs: { ...baseState.sttConfigs, 'azure-china': emptyCfg },
+        aiEnabled: true,
+        activeAiId: 'gemini',
+        aiConfigs: { ...baseState.aiConfigs, gemini: { ...emptyAiCfg, apiKey: 'test-key' } },
+      }),
+      false,
+    );
     expect(aiNoModel.aiReady).toBe(false);
     expect(aiNoModel.aiMultimodal).toBe(false);
 
-    const aiMultimodalOnly = evaluateCapabilities({
-      sttEnabled: false,
-      activeSttId: 'azure-china',
-      sttConfig: emptyCfg,
-      aiEnabled: true,
-      activeAiId: 'gemini',
-      aiConfig: { ...emptyAiCfg, apiKey: 'test-key', model: 'gemini-2.5-flash' },
-      isDesktop: false,
-    });
+    const aiMultimodalOnly = evaluateStoreCapabilities(
+      makeSlice({
+        sttEnabled: false,
+        activeSttId: 'azure-china',
+        sttConfigs: { ...baseState.sttConfigs, 'azure-china': emptyCfg },
+        aiEnabled: true,
+        activeAiId: 'gemini',
+        aiFailoverChain: ['gemini'],
+        aiConfigs: {
+          ...baseState.aiConfigs,
+          gemini: { ...emptyAiCfg, apiKey: 'test-key', model: 'gemini-2.5-flash' },
+        },
+      }),
+      false,
+    );
     expect(aiMultimodalOnly.sttReady).toBe(false);
     expect(aiMultimodalOnly.aiReady).toBe(true);
     expect(aiMultimodalOnly.aiMultimodal).toBe(true);
@@ -141,26 +161,35 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(initialState.sttConfigs['local-whisper'].model).toBe('ggml-base-q5_1');
 
     // 3. 仅 STT 无 AI（要求云端模型名非空才就绪）
-    const sttMissingModel = evaluateCapabilities({
-      sttEnabled: true,
-      activeSttId: 'groq',
-      sttConfig: { ...emptyCfg, apiKey: 'gsk_123', model: '' },
-      aiEnabled: false,
-      activeAiId: 'openai',
-      aiConfig: emptyAiCfg,
-      isDesktop: false,
-    });
+    const sttMissingModel = evaluateStoreCapabilities(
+      makeSlice({
+        sttEnabled: true,
+        activeSttId: 'groq',
+        sttFailoverChain: ['groq'],
+        sttConfigs: { ...baseState.sttConfigs, groq: { ...emptyCfg, apiKey: 'gsk_123', model: '' } },
+        aiEnabled: false,
+        activeAiId: 'openai',
+        aiConfigs: { ...baseState.aiConfigs, openai: emptyAiCfg },
+      }),
+      false,
+    );
     expect(sttMissingModel.sttReady).toBe(false);
 
-    const sttOnly = evaluateCapabilities({
-      sttEnabled: true,
-      activeSttId: 'groq',
-      sttConfig: { ...emptyCfg, apiKey: 'gsk_123', model: 'whisper-large-v3-turbo' },
-      aiEnabled: false,
-      activeAiId: 'openai',
-      aiConfig: emptyAiCfg,
-      isDesktop: false,
-    });
+    const sttOnly = evaluateStoreCapabilities(
+      makeSlice({
+        sttEnabled: true,
+        activeSttId: 'groq',
+        sttFailoverChain: ['groq'],
+        sttConfigs: {
+          ...baseState.sttConfigs,
+          groq: { ...emptyCfg, apiKey: 'gsk_123', model: 'whisper-large-v3-turbo' },
+        },
+        aiEnabled: false,
+        activeAiId: 'openai',
+        aiConfigs: { ...baseState.aiConfigs, openai: emptyAiCfg },
+      }),
+      false,
+    );
     expect(sttOnly.sttReady).toBe(true);
     expect(sttOnly.aiReady).toBe(false);
   });
@@ -257,9 +286,9 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(eli5.userPromptTemplate).toContain('{{content}}');
   });
 
-  it('marks azure-china as free (F0 5h/mo), builds dynamic region URLs, and detects quiet mic audio', () => {
+  it('provides azure-china metadata, builds dynamic region URLs, and detects quiet mic audio', () => {
     const azureCn = STT_PROVIDERS.find((p) => p.id === 'azure-china')!;
-    expect(azureCn.isFree).toBe(true);
+    expect(azureCn.shortDesc).toContain('免费');
     expect(buildAzureSttUrl('azure-china', 'chinanorth3', '', 'zh-CN')).toBe(
       'https://chinanorth3.stt.speech.azure.cn/speech/recognition/conversation/cognitiveservices/v1?language=zh-CN&format=detailed',
     );

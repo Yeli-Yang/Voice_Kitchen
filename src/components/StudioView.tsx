@@ -1,53 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import {
-  Mic,
-  Captions,
-  Languages,
-  Square,
-  Pause,
-  Play,
-  Sparkles,
-  Download,
-  FileAudio,
-  FileText,
-  Edit3,
-  PictureInPicture2,
-  RefreshCw,
-  ArrowDown,
-  RotateCcw,
-  Search,
-} from 'lucide-react';
-import { SOURCE_LANGUAGE_OPTIONS, SUPPORTED_LANGUAGES } from '../config/languages';
+import { ArrowDown, Edit3, Mic, Search } from 'lucide-react';
 import {
   resolvePrimaryAiDisplay,
   resolvePrimarySttDisplay,
 } from '../services/provider-registry';
 import { evaluateStoreCapabilities, useAppStore } from '../store/app-store';
+import { useProviderSlice } from '../store/useProviderSlice';
 import { useRuntimeStore } from '../store/runtime-store';
 import { getPlatformBridge } from '../services/platform';
-import { formatTimestamp, sanitizeFilename } from '../utils/time';
+import { formatTimestamp } from '../utils/time';
 import {
-  buildDocxTranscript,
-  buildMarkdownTranscript,
-} from '../services/export/text-export';
-import { exportSummaryToPdf } from '../services/export/pdf-export';
+  exportSessionDocxFile,
+  exportSessionMarkdownFile,
+  exportSessionSummaryPdf,
+  exportSessionWavFile,
+  persistSessionById,
+} from '../services/export/session-export';
 import {
   MAX_RECORDING_DURATION_MS,
   RECORDING_LIMIT_WARNING_MS,
-  pauseRecordingSession,
-  resumeRecordingSession,
   retranscribeSession,
   startRecordingSession,
   stopRecordingSession,
 } from '../services/recording-controller';
 import { WaveformVisualizer } from './WaveformVisualizer';
-import {
-  APPLE_SPRING_CRISP,
-  AppleSelect,
-  LocalBadge,
-  MultimodalBadge,
-} from './SpringPrimitives';
+import { APPLE_SPRING_CRISP, AppleSelect } from './SpringPrimitives';
+import { StudioTopBar } from './studio/StudioTopBar';
+import { StudioControlDock } from './studio/StudioControlDock';
 
 const REMOTE_SPEAKER_PALETTE = [
   'var(--vk-indigo)',
@@ -141,19 +121,7 @@ function StudioLiveMeter({ fallbackDurationMs }: { fallbackDurationMs: number })
 }
 
 export function StudioView({ onOpenPip }: StudioViewProps) {
-  const sttEnabled = useAppStore((s) => s.sttEnabled);
-  const activeSttId = useAppStore((s) => s.activeSttId);
-  const sttConfigs = useAppStore((s) => s.sttConfigs);
-  const customSttProviders = useAppStore((s) => s.customSttProviders);
-  const sttFailoverChain = useAppStore((s) => s.sttFailoverChain);
-  const aiEnabled = useAppStore((s) => s.aiEnabled);
-  const activeAiId = useAppStore((s) => s.activeAiId);
-  const aiConfigs = useAppStore((s) => s.aiConfigs);
-  const customAiProviders = useAppStore((s) => s.customAiProviders);
-  const aiFailoverChain = useAppStore((s) => s.aiFailoverChain);
-  const searchConfigs = useAppStore((s) => s.searchConfigs);
-  const customSearchProviders = useAppStore((s) => s.customSearchProviders);
-  const searchFailoverChain = useAppStore((s) => s.searchFailoverChain);
+  const providerSlice = useProviderSlice();
   const settings = useAppStore((s) => s.settings);
   const sessions = useAppStore((s) => s.sessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
@@ -161,6 +129,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const setSettingsSubTab = useAppStore((s) => s.setSettingsSubTab);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const renameSpeaker = useAppStore((s) => s.renameSpeaker);
+  const mergeSpeakers = useAppStore((s) => s.mergeSpeakers);
   const updateSegmentText = useAppStore((s) => s.updateSegmentText);
   const restorePreviousSegments = useAppStore((s) => s.restorePreviousSegments);
 
@@ -190,22 +159,6 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   editingRef.current = Boolean(editingTextSegmentId || editingSegmentId);
 
-  const providerSlice = {
-    sttEnabled,
-    activeSttId,
-    sttConfigs,
-    customSttProviders,
-    sttFailoverChain,
-    aiEnabled,
-    activeAiId,
-    aiConfigs,
-    customAiProviders,
-    aiFailoverChain,
-    searchConfigs,
-    customSearchProviders,
-    searchFailoverChain,
-    settings,
-  };
   const caps = evaluateStoreCapabilities(providerSlice, bridge.isDesktop);
   const sttDisplay = resolvePrimarySttDisplay(providerSlice, bridge.isDesktop);
   const aiDisplay = resolvePrimaryAiDisplay(providerSlice, bridge.isDesktop);
@@ -307,7 +260,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const handleExportWav = async () => {
     if (!activeSession) return;
     try {
-      const ok = await bridge.exportSessionWav(activeSession.id, `${sanitizeFilename(activeSession.title)}.wav`, activeSession.wavPath);
+      const ok = await exportSessionWavFile(activeSession, bridge);
       setStatusNotice(ok ? '已导出无损 WAV 音频文件' : '已取消导出 WAV');
     } catch (err) {
       setStatusNotice(`导出 WAV 失败：${err instanceof Error ? err.message : String(err)}`);
@@ -316,19 +269,12 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
   const handleExportText = async (format: 'md' | 'docx') => {
     if (!activeSession) return;
-    const baseName = sanitizeFilename(activeSession.title);
     try {
       if (format === 'md') {
-        const md = buildMarkdownTranscript(activeSession);
-        const ok = await bridge.exportTextFile(`${baseName}.md`, md, [
-          { name: 'Markdown 文档', extensions: ['md'] },
-        ]);
+        const ok = await exportSessionMarkdownFile(activeSession, bridge);
         setStatusNotice(ok ? '已导出 Markdown (.md) 转写文件' : '已取消导出 Markdown');
       } else {
-        const bytes = await buildDocxTranscript(activeSession);
-        const ok = await bridge.exportBinaryFile(`${baseName}.docx`, bytes, [
-          { name: 'Word 文档', extensions: ['docx'] },
-        ]);
+        const ok = await exportSessionDocxFile(activeSession, bridge);
         setStatusNotice(ok ? '已导出 Word (.docx) 转写文件' : '已取消导出 Word');
       }
     } catch (err) {
@@ -360,10 +306,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const handleRestorePrevious = async () => {
     if (!activeSession || !activeSession.previousSegmentsBackup?.length) return;
     if (restorePreviousSegments(activeSession.id)) {
-      const latest = useAppStore.getState().sessions.find((s) => s.id === activeSession.id);
-      if (latest) {
-        await bridge.saveSessionData(activeSession.id, JSON.stringify(latest, null, 2));
-      }
+      await persistSessionById(activeSession.id, bridge);
       setStatusNotice('已撤销重新转写并恢复上一版本逐字稿');
     }
   };
@@ -383,98 +326,22 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
   return (
     <div className="flex flex-col h-full gap-3.5">
-      {/* 顶部：三子系统状态胶囊 + 4 语言快速选择 */}
-      <div
-        data-tour="studio-top-bar"
-        className="vk-glass-chrome rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <span
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium"
-            style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-current" />
-            录音就绪
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setSettingsSubTab('stt');
-              setActiveTab('settings');
-            }}
-            className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium"
-            style={{
-              background: caps.sttReady ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
-              color: caps.sttReady ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
-            }}
-          >
-            STT: {sttDisplay.name}
-            {sttDisplay.backupCount > 0 && (
-              <span className="opacity-75">+{sttDisplay.backupCount}</span>
-            )}
-            {sttDisplay.isLocal && <LocalBadge />}
-            {!caps.sttReady && <span className="opacity-75">(未配置)</span>}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSettingsSubTab('ai');
-              setActiveTab('settings');
-            }}
-            className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium"
-            style={{
-              background: caps.aiReady ? 'var(--vk-indigo-soft)' : 'var(--vk-surface-subtle)',
-              color: caps.aiReady ? 'var(--vk-indigo)' : 'var(--vk-text-secondary)',
-            }}
-          >
-            AI: {aiDisplay.name}
-            {aiDisplay.backupCount > 0 && (
-              <span className="opacity-75">+{aiDisplay.backupCount}</span>
-            )}
-            {aiDisplay.isLocal && <LocalBadge />}
-            {caps.aiMultimodal && <MultimodalBadge />}
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div
-            className="inline-flex items-center gap-1.5 text-xs"
-            title="默认自动识别中/英/意/日及多语混说；与目标翻译语言一致的句子会自动免译"
-          >
-            <span className="font-medium shrink-0" style={{ color: 'var(--vk-text-secondary)' }}>
-              源：
-            </span>
-            <AppleSelect
-              ariaLabel="源语言"
-              value={settings.sourceLanguage}
-              options={SOURCE_LANGUAGE_OPTIONS.map((l) => ({ value: l.code, label: l.name }))}
-              onChange={(val) =>
-                updateSettings({ sourceLanguage: val as typeof settings.sourceLanguage })
-              }
-            />
-          </div>
-          <span className="text-xs opacity-50">→</span>
-          <div className="inline-flex items-center gap-1.5 text-xs">
-            <span className="font-medium shrink-0" style={{ color: 'var(--vk-text-secondary)' }}>
-              译：
-            </span>
-            <AppleSelect
-              ariaLabel="目标语言"
-              value={settings.targetLanguage}
-              options={SUPPORTED_LANGUAGES.map((l) => ({ value: l.code, label: l.name }))}
-              onChange={(val) =>
-                updateSettings({ targetLanguage: val as typeof settings.targetLanguage })
-              }
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* 能力模式透明提示条 */}
-      <div className="flex items-center justify-between px-1 text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
-        <span>当前协作模式：{caps.modeLabel}</span>
-        {bridge.isDesktop && <span>快捷键：{settings.globalShortcut}</span>}
-      </div>
+      {/* 顶部：三子系统状态胶囊 + 4 语言快速选择 + 协作模式提示 */}
+      <StudioTopBar
+        caps={caps}
+        sttDisplay={sttDisplay}
+        aiDisplay={aiDisplay}
+        sourceLanguage={settings.sourceLanguage}
+        targetLanguage={settings.targetLanguage}
+        isDesktop={bridge.isDesktop}
+        globalShortcut={settings.globalShortcut}
+        onOpenSettings={(subTab) => {
+          setSettingsSubTab(subTab);
+          setActiveTab('settings');
+        }}
+        onChangeSourceLanguage={(sourceLanguage) => updateSettings({ sourceLanguage })}
+        onChangeTargetLanguage={(targetLanguage) => updateSettings({ targetLanguage })}
+      />
 
       {pipelineError && (
         <div
@@ -666,23 +533,20 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                   seg.speakerLabel.toLowerCase().includes(q)
                 );
               })
-              .map((seg, idx, arr) => {
-              const isRecent = idx >= arr.length - 6;
-              return (
+              .map((seg) => (
                 <div
                   key={seg.id}
                   className="rounded-xl px-3.5 py-2.5 border-l-4 transition-colors"
                   style={{
                     background: 'var(--vk-surface-subtle)',
                     borderLeftColor: getSegmentSpeakerColor(seg.speakerRole, seg.speakerId),
-                    animation: isRecent ? 'none' : undefined,
                   }}
                 >
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <div className="flex items-center gap-2">
                       {editingSegmentId === seg.id ? (
                         <form
-                          className="flex items-center gap-1"
+                          className="flex flex-wrap items-center gap-1.5"
                           onSubmit={(e) => {
                             e.preventDefault();
                             if (speakerDraft.trim()) {
@@ -698,12 +562,44 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                             onKeyDown={(e) => {
                               if (e.key === 'Escape') setEditingSegmentId(null);
                             }}
-                            className="px-2 py-0.5 text-xs rounded-lg border"
-                            style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)' }}
+                            className="px-2.5 py-1.5 text-xs rounded-xl border"
+                            style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
                           />
-                          <button type="submit" className="text-xs font-medium" style={{ color: 'var(--vk-accent)' }}>
+                          <button
+                            type="submit"
+                            className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-semibold text-white"
+                            style={{ background: 'var(--vk-accent)' }}
+                          >
                             保存
                           </button>
+                          {(() => {
+                            const otherSpeakers = Array.from(
+                              new Map(
+                                activeSession.segments
+                                  .filter((s) => s.speakerId !== seg.speakerId && s.speakerId !== 'system')
+                                  .map((s) => [s.speakerId, s.speakerLabel]),
+                              ).entries(),
+                            );
+                            if (otherSpeakers.length === 0) return null;
+                            return (
+                              <AppleSelect
+                                ariaLabel="合并该发言人到"
+                                placeholder="合并到…"
+                                value=""
+                                options={otherSpeakers.map(([id, label]) => ({
+                                  value: id,
+                                  label: `合并到 ${label}`,
+                                }))}
+                                onChange={(targetId) => {
+                                  if (!targetId) return;
+                                  mergeSpeakers(activeSession.id, seg.speakerId, targetId);
+                                  void persistSessionById(activeSession.id, bridge).catch(() => {});
+                                  setEditingSegmentId(null);
+                                  setStatusNotice('已合并重复发言人并同步全部历史字幕');
+                                }}
+                              />
+                            );
+                          })()}
                         </form>
                       ) : (
                         <button
@@ -754,15 +650,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                           nextText,
                           seg.translation !== undefined || nextTrans ? nextTrans : undefined,
                         );
-                        const updated = useAppStore
-                          .getState()
-                          .sessions.find((s) => s.id === activeSession.id);
-                        if (updated) {
-                          void bridge.saveSessionData(
-                            activeSession.id,
-                            JSON.stringify(updated, null, 2),
-                          );
-                        }
+                        void persistSessionById(activeSession.id, bridge);
                         setEditingTextSegmentId(null);
                         setStatusNotice('已保存字幕修改');
                       }}
@@ -820,8 +708,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                     </>
                   )}
                 </div>
-              );
-            })
+              ))
           )}
           {activeInterims.map((interim) => {
             const accent = getSegmentSpeakerColor(interim.speakerRole, interim.speakerId);
@@ -850,6 +737,11 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                   </span>
                 </div>
                 <p className="text-sm leading-relaxed opacity-90">{interim.text}</p>
+                {settings.liveTranslateEnabled && interim.translation && (
+                  <p className="text-xs mt-1 leading-relaxed opacity-80" style={{ color: 'var(--vk-text-secondary)' }}>
+                    → {interim.translation}
+                  </p>
+                )}
               </div>
             );
           })}
@@ -868,200 +760,32 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
       </div>
 
       {/* 底部悬浮控制岛 */}
-      <div
-        data-tour="studio-bottom-bar"
-        className="vk-glass-chrome rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            aria-pressed={settings.liveSttEnabled}
-            onClick={() => updateSettings({ liveSttEnabled: !settings.liveSttEnabled })}
-            className="vk-pressable inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border"
-            style={{
-              background: settings.liveSttEnabled ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
-              color: settings.liveSttEnabled ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
-              borderColor: settings.liveSttEnabled ? 'var(--vk-accent)' : 'var(--vk-border)',
-            }}
-          >
-            <Captions className="w-4 h-4" />
-            实时字幕
-          </button>
-          <button
-            type="button"
-            aria-pressed={settings.liveTranslateEnabled}
-            onClick={() => updateSettings({ liveTranslateEnabled: !settings.liveTranslateEnabled })}
-            className="vk-pressable inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border"
-            style={{
-              background: settings.liveTranslateEnabled ? 'var(--vk-indigo-soft)' : 'var(--vk-surface-subtle)',
-              color: settings.liveTranslateEnabled ? 'var(--vk-indigo)' : 'var(--vk-text-secondary)',
-              borderColor: settings.liveTranslateEnabled ? 'var(--vk-indigo)' : 'var(--vk-border)',
-            }}
-          >
-            <Languages className="w-4 h-4" />
-            实时翻译
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleOpenPiP()}
-            className="vk-pressable inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border"
-            style={{
-              background: 'var(--vk-surface-subtle)',
-              borderColor: 'var(--vk-border)',
-              color: 'var(--vk-text-secondary)',
-            }}
-            title="开启桌面/浏览器置顶悬浮窗"
-          >
-            <PictureInPicture2 className="w-4 h-4" />
-            置顶窗
-          </button>
-        </div>
-
-        {/* 主录音物理按压按钮 */}
-        <div className="flex items-center gap-2.5">
-          {recordingStatus !== 'idle' && recordingStatus !== 'starting' && (
-            <button
-              type="button"
-              onClick={() =>
-                void (recordingStatus === 'recording'
-                  ? pauseRecordingSession()
-                  : resumeRecordingSession())
-              }
-              className="vk-pressable px-3.5 py-2.5 rounded-full text-xs font-semibold border flex items-center gap-1.5"
-              style={{
-                borderColor: recordingStatus === 'paused' ? 'var(--vk-accent)' : 'var(--vk-orange)',
-                background: recordingStatus === 'paused' ? 'var(--vk-accent-soft)' : 'var(--vk-orange-soft)',
-                color: recordingStatus === 'paused' ? 'var(--vk-accent)' : 'var(--vk-orange)',
-              }}
-              title="暂停或继续当前录音（保留同一条录音与转写会话）"
-            >
-              {recordingStatus === 'paused' ? (
-                <>
-                  <Play className="w-4 h-4" /> 继续录音
-                </>
-              ) : (
-                <>
-                  <Pause className="w-4 h-4" /> 暂停录音
-                </>
-              )}
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={recordingStatus === 'idle' && Boolean(retranscribingSessionId)}
-            onClick={() => void handleToggleRecord()}
-            className="vk-pressable px-6 py-2.5 rounded-full text-sm font-semibold flex items-center gap-2 shadow-md disabled:opacity-45"
-            style={{
-              background:
-                recordingStatus === 'idle'
-                  ? 'var(--vk-red)'
-                  : recordingStatus === 'starting'
-                    ? 'var(--vk-orange)'
-                    : 'var(--vk-text-primary)',
-              color:
-                recordingStatus === 'idle' || recordingStatus === 'starting'
-                  ? '#ffffff'
-                  : 'var(--vk-bg)',
-            }}
-          >
-            {recordingStatus === 'idle' ? (
-              <>
-                <Mic className="w-4 h-4" /> 开始录音
-              </>
-            ) : recordingStatus === 'starting' ? (
-              <>
-                <Square className="w-4 h-4 fill-current" /> 启动中 · 取消
-              </>
-            ) : (
-              <>
-                <Square className="w-4 h-4 fill-current" /> 结束录音
-              </>
-            )}
-          </button>
-        </div>
-
-        {/* 补救重转与快捷导出组 */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            disabled={
-              !activeSession ||
-              recordingStatus !== 'idle' ||
-              retranscribing ||
-              Boolean(retranscribingSessionId) ||
-              !caps.sttReady
-            }
-            onClick={() => void handleRetranscribe()}
-            className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
-            style={{ borderColor: 'var(--vk-border)' }}
-            title="使用当前 STT 服务对已有录音按双轨分声道重新转写（自动保留撤销备份）"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${retranscribing ? 'animate-spin' : ''}`} />
-            {retranscribing ? '重转中' : '重新转写'}
-          </button>
-          {Boolean(activeSession?.previousSegmentsBackup?.length) && recordingStatus === 'idle' && (
-            <button
-              type="button"
-              onClick={() => void handleRestorePrevious()}
-              className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
-              style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-orange)' }}
-              title="撤销上次重新转写，恢复原有逐字稿"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              撤销重转
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={!activeSession || recordingStatus !== 'idle'}
-            onClick={() => void handleExportWav()}
-            className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
-            style={{ borderColor: 'var(--vk-border)' }}
-            title={recordingStatus !== 'idle' ? '录音结束后可导出' : '导出无损 WAV 音频'}
-          >
-            <FileAudio className="w-3.5 h-3.5" />
-            WAV
-          </button>
-          <button
-            type="button"
-            disabled={!activeSession || recordingStatus !== 'idle'}
-            onClick={() => void handleExportText('md')}
-            className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
-            style={{ borderColor: 'var(--vk-border)' }}
-            title={recordingStatus !== 'idle' ? '录音结束后可导出' : '导出 Markdown 转写稿'}
-          >
-            <FileText className="w-3.5 h-3.5" />
-            MD
-          </button>
-          <button
-            type="button"
-            disabled={!activeSession || recordingStatus !== 'idle'}
-            onClick={() => void handleExportText('docx')}
-            className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
-            style={{ borderColor: 'var(--vk-border)' }}
-            title={recordingStatus !== 'idle' ? '录音结束后可导出' : '导出 Word (.docx) 转写稿'}
-          >
-            <Download className="w-3.5 h-3.5" />
-            DOCX
-          </button>
-          <button
-            type="button"
-            disabled={!activeSession || recordingStatus !== 'idle'}
-            onClick={() => {
-              if (activeSession?.summaryMarkdown) {
-                exportSummaryToPdf(activeSession);
-              } else {
-                setActiveTab('summary');
-              }
-            }}
-            className="vk-pressable px-3 py-2 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1 disabled:opacity-40"
-            style={{ background: 'var(--vk-accent)' }}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            {activeSession?.summaryMarkdown ? '导出 PDF' : '去总结'}
-          </button>
-        </div>
-      </div>
+      <StudioControlDock
+        liveSttEnabled={settings.liveSttEnabled}
+        liveTranslateEnabled={settings.liveTranslateEnabled}
+        recordingStatus={recordingStatus}
+        retranscribing={retranscribing}
+        retranscribingSessionId={retranscribingSessionId}
+        sttReady={caps.sttReady}
+        activeSession={activeSession}
+        onToggleLiveStt={() => updateSettings({ liveSttEnabled: !settings.liveSttEnabled })}
+        onToggleLiveTranslate={() =>
+          updateSettings({ liveTranslateEnabled: !settings.liveTranslateEnabled })
+        }
+        onOpenPiP={() => void handleOpenPiP()}
+        onToggleRecord={() => void handleToggleRecord()}
+        onRetranscribe={() => void handleRetranscribe()}
+        onRestorePrevious={() => void handleRestorePrevious()}
+        onExportWav={() => void handleExportWav()}
+        onExportText={(format) => void handleExportText(format)}
+        onSummaryOrPdf={() => {
+          if (activeSession?.summaryMarkdown) {
+            exportSessionSummaryPdf(activeSession);
+          } else {
+            setActiveTab('summary');
+          }
+        }}
+      />
     </div>
   );
 }

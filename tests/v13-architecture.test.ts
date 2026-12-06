@@ -1,8 +1,28 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { DualChannelVadSegmenter, VAD_FRAME_SAMPLES } from '../src/services/audio/vad-segmenter';
+import {
+  BUILTIN_GLOSSARY_PRESETS,
+  buildGlossaryPromptBlock,
+  buildGlossarySttHint,
+  filterRelevantGlossaryEntries,
+  resolveActiveGlossaryEntries,
+} from '../src/config/glossaries';
+import {
+  applyDisableThinkingToOpenAiBody,
+  buildGeminiGenerationConfig,
+  formatSummaryTranscript,
+  stripThinkingTags,
+  summarizeSessionWithAi,
+} from '../src/services/ai/ai-client';
+import { BUILTIN_TEMPLATES } from '../src/config/templates';
 import { detectTextLanguage, shouldSkipTranslation } from '../src/config/languages';
 import { isLikelyCompleteEndpointUrl } from '../src/components/settings/useAutoVerify';
 import { executeFailoverChain } from '../src/services/failover';
-import { LocalWhisperStreamSession } from '../src/services/stt/local-whisper-stream';
+import {
+  LocalWhisperStreamSession,
+  computeLocalAgreementPrefix,
+  stabilizeInterimWithPrefix,
+} from '../src/services/stt/local-whisper-stream';
 import type { PlatformBridge } from '../src/services/platform/platform-bridge';
 import { LLM_NATIVE_SEARCH_ID } from '../src/services/ai/web-search';
 import {
@@ -476,5 +496,206 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
         sourceLanguage: 'auto',
       }),
     ).toBe(true);
+
+    // Disable thinking mode for default-thinking models & strip <think> blocks
+    expect(buildGeminiGenerationConfig('gemini-2.5-flash')).toEqual({
+      thinkingConfig: { thinkingBudget: 0 },
+    });
+    expect(buildGeminiGenerationConfig('gemini-2.5-pro')).toEqual({
+      thinkingConfig: { thinkingBudget: 128 },
+    });
+    expect(buildGeminiGenerationConfig('gemini-2.0-flash')).toBeUndefined();
+
+    const qwenBody: Record<string, unknown> = {};
+    applyDisableThinkingToOpenAiBody('qwen-omni', 'qwen3-max', qwenBody);
+    expect(qwenBody.enable_thinking).toBe(false);
+
+    const ollamaBody: Record<string, unknown> = {};
+    applyDisableThinkingToOpenAiBody('ollama', 'qwen3:8b', ollamaBody);
+    expect(ollamaBody.think).toBe(false);
+
+    expect(stripThinkingTags('<think>internal reasoning</think>\n最终译文')).toBe('最终译文');
+
+    // Quiet remote meeting speech (RMS ~0.0078, ~330ms) on sys channel must be captured by tuned VAD
+    const vad = new DualChannelVadSegmenter({ captureSystem: true, echoGateEnabled: true });
+    const silent = new Float32Array(VAD_FRAME_SAMPLES);
+    const quietSpeech = new Float32Array(VAD_FRAME_SAMPLES);
+    for (let i = 0; i < quietSpeech.length; i++) {
+      quietSpeech[i] = Math.sin((2 * Math.PI * 280 * i) / 16000) * 0.011;
+    }
+    const emitted = [];
+    let tMs = 0;
+    // Let noiseFloor settle on 10 frames of digital silence (0.002)
+    for (let i = 0; i < 15; i++) {
+      tMs += 30;
+      emitted.push(...vad.push(silent, silent, tMs));
+    }
+    // 11 frames (330ms) of quiet remote reply
+    for (let i = 0; i < 11; i++) {
+      tMs += 30;
+      emitted.push(...vad.push(silent, quietSpeech, tMs));
+    }
+    // 22 frames (660ms) of silence to finalize
+    for (let i = 0; i < 22; i++) {
+      tMs += 30;
+      emitted.push(...vad.push(silent, silent, tMs));
+    }
+    expect(emitted.some((c) => c.channel === 'sys')).toBe(true);
+
+    // Glossary presets (Azure ZH-EN + Italian Philosophy IT-ZH) + custom override priority
+    expect(BUILTIN_GLOSSARY_PRESETS.map((p) => p.id)).toEqual(['azure-zh-en', 'philosophy-it-zh']);
+    const mergedGlossary = resolveActiveGlossaryEntries({
+      enabledPresetIds: ['azure-zh-en', 'philosophy-it-zh'],
+      customGlossaryText: 'esserci=此在（自定义）\nVoice Kitchen=Voice Kitchen',
+    });
+    expect(mergedGlossary.length).toBeGreaterThan(100);
+    expect(mergedGlossary.find((e) => e.source === 'esserci')?.target).toBe('此在（自定义）');
+    expect(buildGlossaryPromptBlock(mergedGlossary, 10)).toContain('专业术语表');
+    expect(buildGlossarySttHint(mergedGlossary, 5)).toContain('esserci');
+
+    // LocalAgreement-2 stabilizes CJK & word-boundary Latin prefixes without flickering
+    const cjkLocked = computeLocalAgreementPrefix('今天我们讨论新版本', '今天我们讨论新版本的发布计划', '');
+    expect(cjkLocked).toBe('今天我们讨论新版本');
+    expect(stabilizeInterimWithPrefix('今天我们谈论新版本的发布计划和排期', cjkLocked)).toBe(
+      '今天我们讨论新版本的发布计划和排期',
+    );
+    const enLocked = computeLocalAgreementPrefix('Let us review the API lat', 'Let us review the API latency', '');
+    expect(enLocked).toBe('Let us review the API');
+  });
+
+  it('filters irrelevant glossary entries, deduplicates identical summary translations, and reuses precomputed search queries', async () => {
+    const allGlossary = resolveActiveGlossaryEntries({
+      enabledPresetIds: ['azure-zh-en', 'philosophy-it-zh'],
+      customGlossaryText: '',
+    });
+
+    // 1. Casual chit-chat matches 0 glossary items -> 0 wasted prompt tokens
+    const emptyHit = filterRelevantGlossaryEntries(
+      allGlossary,
+      'Today we grabbed coffee and talked about weekend plans.',
+    );
+    expect(emptyHit).toHaveLength(0);
+    expect(buildGlossaryPromptBlock(emptyHit)).toBe('');
+
+    // 2. Matches parenthetical acronyms with word boundaries (AKS hits, "talks" does not) and Italian terms
+    const noFalseAcronym = filterRelevantGlossaryEntries(
+      allGlossary,
+      'She talks clearly during the weekly standup.',
+    );
+    expect(noFalseAcronym.some((e) => e.source.includes('AKS'))).toBe(false);
+
+    const targetedHit = filterRelevantGlossaryEntries(
+      allGlossary,
+      'We deployed the workload on AKS and discussed esserci in class.',
+    );
+    expect(targetedHit.some((e) => e.source.includes('AKS'))).toBe(true);
+    expect(targetedHit.some((e) => e.source.toLowerCase() === 'esserci')).toBe(true);
+    expect(targetedHit.length).toBeLessThan(10);
+
+    // 3. Summary transcript omits redundant "(译: ...)" when translation equals source text & caps 120k chars
+    const formatted = formatSummaryTranscript([
+      {
+        id: 's1',
+        speakerId: 'me',
+        speakerLabel: '我方',
+        speakerRole: 'me',
+        startMs: 0,
+        endMs: 1000,
+        text: 'Hello world',
+        translation: 'hello world',
+        language: 'en-US',
+      },
+      {
+        id: 's2',
+        speakerId: 'remote',
+        speakerLabel: '对方',
+        speakerRole: 'remote',
+        startMs: 1000,
+        endMs: 2000,
+        text: 'Good morning',
+        translation: '早上好',
+        language: 'en-US',
+      },
+    ]);
+    expect(formatted).not.toContain('(译: hello world)');
+    expect(formatted).toContain('(译: 早上好)');
+
+    const hugeSeg = {
+      id: 'huge',
+      speakerId: 'me',
+      speakerLabel: '我方',
+      speakerRole: 'me' as const,
+      startMs: 0,
+      endMs: 1000,
+      text: 'A'.repeat(150_000),
+      language: 'en-US' as const,
+    };
+    const truncated = formatSummaryTranscript([hugeSeg]);
+    expect(truncated.length).toBeLessThan(121_000);
+    expect(truncated).toContain('上下文预算已自动省略');
+
+    // 4. summarizeSessionWithAi reuses precomputedSearchQueries without an extra LLM query-extraction call
+    const proxyHttp = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      bodyText: JSON.stringify({
+        choices: [{ message: { content: '[[TITLE: 测试总结]]\n\n## 概要\n完成验证' } }],
+      }),
+    }));
+    const fakeBridge = {
+      isDesktop: false,
+      platformName: 'web',
+      proxyHttp,
+    } as unknown as PlatformBridge;
+    const searchRunner = vi.fn(async (q: string) => [
+      { title: `Result for ${q}`, url: 'https://learn.microsoft.com/azure/aks', snippet: 'AKS docs' },
+    ]);
+
+    const res = await summarizeSessionWithAi({
+      opts: {
+        providerId: 'deepseek',
+        config: {
+          enabled: true,
+          apiKey: 'sk-test',
+          endpoint: 'https://api.deepseek.com/v1/chat/completions',
+          model: 'deepseek-chat',
+          customFormat: 'openai',
+        },
+        bridge: fakeBridge,
+      },
+      template: BUILTIN_TEMPLATES[0],
+      sourceLang: 'en-US',
+      targetLang: 'zh-CN',
+      segments: [
+        {
+          id: 'seg-1',
+          speakerId: 'me',
+          speakerLabel: '我方',
+          speakerRole: 'me',
+          startMs: 0,
+          endMs: 2000,
+          text: 'We configured Azure Kubernetes Service.',
+          language: 'en-US',
+        },
+      ],
+      preferMultimodalAudio: false,
+      webSearch: {
+        enabled: true,
+        settings: {
+          mode: 'external-only',
+          externalProvider: 'tavily',
+          apiKey: 'tvly-test',
+          endpoint: '',
+          maxResults: 3,
+        },
+        externalSearchReadyOverride: true,
+        externalSearchRunner: searchRunner,
+        precomputedSearchQueries: ['Azure Kubernetes Service'],
+      },
+    });
+    expect(res.title).toBe('测试总结');
+    expect(searchRunner).toHaveBeenCalledTimes(1);
+    // Only 1 LLM call (the summary itself), 0 query-extraction calls!
+    expect(proxyHttp).toHaveBeenCalledTimes(1);
   });
 });

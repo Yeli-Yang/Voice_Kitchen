@@ -48,7 +48,7 @@ fn set_minimize_to_tray(state: tauri::State<AppRuntimeState>, enabled: bool) {
 fn set_overlay_visible(app: tauri::AppHandle, visible: bool, expanded: bool) -> Result<(), String> {
     if let Some(overlay) = app.get_webview_window("overlay") {
         if visible {
-            let (w, h) = if expanded { (420.0, 290.0) } else { (290.0, 64.0) };
+            let (w, h) = if expanded { (460.0, 320.0) } else { (460.0, 58.0) };
             let _ = overlay.set_size(Size::Logical(LogicalSize { width: w, height: h }));
             let _ = overlay.show();
         } else {
@@ -266,6 +266,11 @@ pub fn run() {
             updater::check_github_release_update,
             updater::download_and_install_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Voice Kitchen");
+        .build(tauri::generate_context!())
+        .expect("error while building Voice Kitchen")
+        .run(|_app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                stt_local::shutdown_whisper_server();
+            }
+        });
 }

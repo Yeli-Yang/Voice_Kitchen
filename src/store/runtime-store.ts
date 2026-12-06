@@ -11,6 +11,7 @@ export interface InterimSegment {
   speakerRole: 'me' | 'remote';
   startMs: number;
   text: string;
+  translation?: string;
   updatedAt: number;
 }
 

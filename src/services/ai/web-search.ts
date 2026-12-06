@@ -12,7 +12,6 @@ export interface ExternalSearchProviderMeta {
   id: ExternalSearchProviderId;
   name: string;
   shortDesc: string;
-  isFree: boolean;
   isLocal: boolean;
   requiresKey: boolean;
   defaultEndpoint: string;
@@ -26,7 +25,6 @@ export const EXTERNAL_SEARCH_PROVIDERS: ExternalSearchProviderMeta[] = [
     id: 'tavily',
     name: 'Tavily Search',
     shortDesc: '专为 AI 优化的联网检索，含免费额度',
-    isFree: true,
     isLocal: false,
     requiresKey: true,
     defaultEndpoint: 'https://api.tavily.com/search',
@@ -38,7 +36,6 @@ export const EXTERNAL_SEARCH_PROVIDERS: ExternalSearchProviderMeta[] = [
     id: 'bocha',
     name: '博查 Bocha AI',
     shortDesc: '中文网页与国内文档检索效果出色',
-    isFree: false,
     isLocal: false,
     requiresKey: true,
     defaultEndpoint: 'https://api.bochaai.com/v1/web-search',
@@ -50,7 +47,6 @@ export const EXTERNAL_SEARCH_PROVIDERS: ExternalSearchProviderMeta[] = [
     id: 'brave',
     name: 'Brave Search API',
     shortDesc: '独立网页索引，每月提供免费调用层',
-    isFree: true,
     isLocal: false,
     requiresKey: true,
     defaultEndpoint: 'https://api.search.brave.com/res/v1/web/search',
@@ -62,7 +58,6 @@ export const EXTERNAL_SEARCH_PROVIDERS: ExternalSearchProviderMeta[] = [
     id: 'searxng',
     name: 'SearXNG 自建实例',
     shortDesc: '开源自托管元搜索引擎（需开启 JSON 格式）',
-    isFree: false,
     isLocal: true,
     requiresKey: false,
     defaultEndpoint: '',

@@ -13,35 +13,25 @@ import {
   LayoutTemplate,
 } from 'lucide-react';
 import { getLanguageOption, getSourceLanguageLabel } from '../config/languages';
-import { exportSummaryToPdf } from '../services/export/pdf-export';
 import {
-  buildDocxTranscript,
-  buildMarkdownTranscript,
-} from '../services/export/text-export';
-import { formatTimestamp, sanitizeFilename } from '../utils/time';
+  exportSessionDocxFile,
+  exportSessionMarkdownFile,
+  exportSessionSummaryPdf,
+  exportSessionWavFile,
+  persistSessionById,
+} from '../services/export/session-export';
+import { formatTimestamp } from '../utils/time';
 import { getPlatformBridge } from '../services/platform';
 import { retranscribeSession } from '../services/recording-controller';
 import { evaluateStoreCapabilities, useAppStore } from '../store/app-store';
+import { useProviderSlice } from '../store/useProviderSlice';
 import { useRuntimeStore } from '../store/runtime-store';
 import type { RecordingSession } from '../types/domain';
 
 export function HistoryView() {
+  const providerSlice = useProviderSlice();
   const sessions = useAppStore((s) => s.sessions);
   const templates = useAppStore((s) => s.templates);
-  const sttEnabled = useAppStore((s) => s.sttEnabled);
-  const activeSttId = useAppStore((s) => s.activeSttId);
-  const sttConfigs = useAppStore((s) => s.sttConfigs);
-  const customSttProviders = useAppStore((s) => s.customSttProviders);
-  const sttFailoverChain = useAppStore((s) => s.sttFailoverChain);
-  const aiEnabled = useAppStore((s) => s.aiEnabled);
-  const activeAiId = useAppStore((s) => s.activeAiId);
-  const aiConfigs = useAppStore((s) => s.aiConfigs);
-  const customAiProviders = useAppStore((s) => s.customAiProviders);
-  const aiFailoverChain = useAppStore((s) => s.aiFailoverChain);
-  const searchConfigs = useAppStore((s) => s.searchConfigs);
-  const customSearchProviders = useAppStore((s) => s.customSearchProviders);
-  const searchFailoverChain = useAppStore((s) => s.searchFailoverChain);
-  const settings = useAppStore((s) => s.settings);
   const setActiveSessionId = useAppStore((s) => s.setActiveSessionId);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const renameSession = useAppStore((s) => s.renameSession);
@@ -86,25 +76,7 @@ export function HistoryView() {
     };
   }, [bridge, deleteSession]);
 
-  const caps = evaluateStoreCapabilities(
-    {
-      sttEnabled,
-      activeSttId,
-      sttConfigs,
-      customSttProviders,
-      sttFailoverChain,
-      aiEnabled,
-      activeAiId,
-      aiConfigs,
-      customAiProviders,
-      aiFailoverChain,
-      searchConfigs,
-      customSearchProviders,
-      searchFailoverChain,
-      settings,
-    },
-    bridge.isDesktop,
-  );
+  const caps = evaluateStoreCapabilities(providerSlice, bridge.isDesktop);
 
   const resolveSessionTemplateName = (session: RecordingSession): string | null => {
     if (!session.summaryMarkdown) return null;
@@ -160,7 +132,7 @@ export function HistoryView() {
 
   const handleExportWav = async (session: RecordingSession) => {
     try {
-      const ok = await bridge.exportSessionWav(session.id, `${sanitizeFilename(session.title)}.wav`, session.wavPath);
+      const ok = await exportSessionWavFile(session, bridge);
       setNotice(ok ? `已导出 ${session.title}.wav` : '已取消导出 WAV');
     } catch (err) {
       setNotice(`导出 WAV 失败：${err instanceof Error ? err.message : String(err)}`);
@@ -169,10 +141,7 @@ export function HistoryView() {
 
   const handleExportMd = async (session: RecordingSession) => {
     try {
-      const md = buildMarkdownTranscript(session);
-      const ok = await bridge.exportTextFile(`${sanitizeFilename(session.title)}.md`, md, [
-        { name: 'Markdown 文档', extensions: ['md'] },
-      ]);
+      const ok = await exportSessionMarkdownFile(session, bridge);
       setNotice(ok ? `已导出 ${session.title}.md` : '已取消导出 Markdown');
     } catch (err) {
       setNotice(`导出 MD 失败：${err instanceof Error ? err.message : String(err)}`);
@@ -181,10 +150,7 @@ export function HistoryView() {
 
   const handleExportDocx = async (session: RecordingSession) => {
     try {
-      const bytes = await buildDocxTranscript(session);
-      const ok = await bridge.exportBinaryFile(`${sanitizeFilename(session.title)}.docx`, bytes, [
-        { name: 'Word 文档', extensions: ['docx'] },
-      ]);
+      const ok = await exportSessionDocxFile(session, bridge);
       setNotice(ok ? `已导出 ${session.title}.docx` : '已取消导出 Word');
     } catch (err) {
       setNotice(`导出 DOCX 失败：${err instanceof Error ? err.message : String(err)}`);
@@ -455,10 +421,7 @@ export function HistoryView() {
                         onSubmit={(e) => {
                           e.preventDefault();
                           renameSession(session.id, titleDraft);
-                          const updated = useAppStore.getState().sessions.find((s) => s.id === session.id);
-                          if (updated) {
-                            void bridge.saveSessionData(session.id, JSON.stringify(updated, null, 2));
-                          }
+                          void persistSessionById(session.id, bridge);
                           setEditingId(null);
                         }}
                       >
@@ -588,7 +551,7 @@ export function HistoryView() {
                   {session.summaryMarkdown ? (
                     <button
                       type="button"
-                      onClick={() => exportSummaryToPdf(session)}
+                      onClick={() => exportSessionSummaryPdf(session)}
                       className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1"
                       style={{ background: 'var(--vk-accent)' }}
                     >

@@ -22,12 +22,16 @@ import {
   getEffectiveSearchChain,
   resolvePrimaryAiDisplay,
 } from '../services/provider-registry';
-import { exportSummaryToPdf } from '../services/export/pdf-export';
+import {
+  exportSessionSummaryPdf,
+  persistSessionById,
+} from '../services/export/session-export';
 import { formatTimestamp } from '../utils/time';
 import { getPlatformBridge } from '../services/platform';
 import { renderSafeMarkdown } from '../services/security/sanitize';
 import { extractTitleFromSummary, runSessionSummary } from '../services/summary-controller';
 import { evaluateStoreCapabilities, useAppStore } from '../store/app-store';
+import { useProviderSlice } from '../store/useProviderSlice';
 import { useRuntimeStore } from '../store/runtime-store';
 import type { SupportedLanguageCode } from '../types/domain';
 import {
@@ -38,19 +42,7 @@ import {
 } from './SpringPrimitives';
 
 export function SummaryView() {
-  const sttEnabled = useAppStore((s) => s.sttEnabled);
-  const activeSttId = useAppStore((s) => s.activeSttId);
-  const sttConfigs = useAppStore((s) => s.sttConfigs);
-  const customSttProviders = useAppStore((s) => s.customSttProviders);
-  const sttFailoverChain = useAppStore((s) => s.sttFailoverChain);
-  const aiEnabled = useAppStore((s) => s.aiEnabled);
-  const activeAiId = useAppStore((s) => s.activeAiId);
-  const aiConfigs = useAppStore((s) => s.aiConfigs);
-  const customAiProviders = useAppStore((s) => s.customAiProviders);
-  const aiFailoverChain = useAppStore((s) => s.aiFailoverChain);
-  const searchConfigs = useAppStore((s) => s.searchConfigs);
-  const customSearchProviders = useAppStore((s) => s.customSearchProviders);
-  const searchFailoverChain = useAppStore((s) => s.searchFailoverChain);
+  const providerSlice = useProviderSlice();
   const sessions = useAppStore((s) => s.sessions);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const setActiveSessionId = useAppStore((s) => s.setActiveSessionId);
@@ -87,22 +79,6 @@ export function SummaryView() {
   const activeTemplate =
     templates.find((t) => t.id === selectedTemplateId) ?? templates[0];
 
-  const providerSlice = {
-    sttEnabled,
-    activeSttId,
-    sttConfigs,
-    customSttProviders,
-    sttFailoverChain,
-    aiEnabled,
-    activeAiId,
-    aiConfigs,
-    customAiProviders,
-    aiFailoverChain,
-    searchConfigs,
-    customSearchProviders,
-    searchFailoverChain,
-    settings,
-  };
   const caps = evaluateStoreCapabilities(providerSlice, bridge.isDesktop);
   const aiChain = getEffectiveAiChain(providerSlice, bridge.isDesktop);
   const primaryAiEntry = aiChain[0];
@@ -149,10 +125,7 @@ export function SummaryView() {
               autoTitle: extractTitleFromSummary(synced.summaryMarkdown) ?? undefined,
             },
           );
-          const updated = useAppStore.getState().sessions.find((s) => s.id === activeSession.id);
-          if (updated) {
-            void bridge.saveSessionData(activeSession.id, JSON.stringify(updated, null, 2)).catch(() => {});
-          }
+          void persistSessionById(activeSession.id, bridge).catch(() => {});
         }
       });
     };
@@ -475,7 +448,7 @@ export function SummaryView() {
               <button
                 type="button"
                 disabled={!activeSession?.summaryMarkdown}
-                onClick={() => activeSession && exportSummaryToPdf(activeSession)}
+                onClick={() => activeSession && exportSessionSummaryPdf(activeSession)}
                 className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 disabled:opacity-40"
                 style={{ borderColor: 'var(--vk-border)' }}
               >
