@@ -296,10 +296,7 @@ export function HistoryView() {
         </div>
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
-          <label
-            className="flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs flex-1 sm:w-64"
-            style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)' }}
-          >
+          <label className="vk-search-box flex items-center gap-2 px-3 py-1.5 text-xs flex-1 sm:w-64">
             <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-text-tertiary)' }} />
             <input
               type="search"

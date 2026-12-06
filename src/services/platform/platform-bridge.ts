@@ -45,8 +45,15 @@ export interface PlatformBridge {
   stopCapture: () => Promise<{ wavBytes?: Uint8Array; wavPath?: string; wavSizeBytes?: number; durationMs: number }>;
   loadSessions: () => Promise<RecordingSession[]>;
   saveSessionData: (sessionId: string, metadataJson: string, wavBytes?: Uint8Array) => Promise<string | undefined>;
-  readSessionLiveQueue: (sessionId: string) => Promise<Array<{ segmentId: string; translation: string }>>;
-  readSessionSummary: (sessionId: string) => Promise<{ summaryMarkdown: string; summaryTemplateId?: string } | null>;
+  readSessionLiveQueue: (
+    sessionId: string,
+  ) => Promise<Array<{ segmentId: string; translation: string; sourceText?: string }>>;
+  readSessionSummary: (sessionId: string) => Promise<{
+    summaryMarkdown: string;
+    summaryTemplateId?: string;
+    summaryTargetLanguage?: string;
+    updatedAt?: number;
+  } | null>;
   exportWavFile: (filename: string, wavBytes: Uint8Array) => Promise<boolean>;
   exportSessionWav: (sessionId: string, filename: string, wavPath?: string) => Promise<boolean>;
   getPlaybackAudioUrl: (sessionId: string, wavPath?: string) => Promise<string | null>;

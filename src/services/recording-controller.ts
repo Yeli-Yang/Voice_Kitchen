@@ -315,10 +315,22 @@ async function pollMcpQueueOnce(sessionId: string): Promise<void> {
   try {
     const updates = await bridge.readSessionLiveQueue(sessionId);
     if (updates.length > 0) {
+      const curSession = useAppStore.getState().sessions.find((s) => s.id === sessionId);
+      let appliedCount = 0;
       for (const item of updates) {
+        if (item.sourceText && curSession) {
+          const seg = curSession.segments.find((s) => s.id === item.segmentId);
+          // 若该段已被字幕拼接更新过，丢弃旧原文对应的过期译文，等待 MCP 重新拉取并翻译新句
+          if (seg && seg.text !== item.sourceText) {
+            continue;
+          }
+        }
         useAppStore.getState().updateSegmentTranslation(sessionId, item.segmentId, item.translation);
+        appliedCount += 1;
       }
-      schedulePersistSession(sessionId);
+      if (appliedCount > 0) {
+        schedulePersistSession(sessionId);
+      }
     }
     const summarySync = await bridge.readSessionSummary(sessionId);
     if (summarySync?.summaryMarkdown) {
@@ -326,6 +338,7 @@ async function pollMcpQueueOnce(sessionId: string): Promise<void> {
       if (cur && cur.summaryMarkdown !== summarySync.summaryMarkdown) {
         const tplId = summarySync.summaryTemplateId || 'general-meeting';
         const tplName = useAppStore.getState().templates.find((t) => t.id === tplId)?.name;
+        const targetLang = summarySync.summaryTargetLanguage as SupportedLanguageCode | undefined;
         useAppStore
           .getState()
           .updateSessionSummary(
@@ -333,12 +346,13 @@ async function pollMcpQueueOnce(sessionId: string): Promise<void> {
             summarySync.summaryMarkdown,
             tplId,
             'mcp-agent',
-            undefined,
+            targetLang,
             {
               templateName: tplName,
               autoTitle: extractTitleFromSummary(summarySync.summaryMarkdown) ?? undefined,
             },
           );
+        schedulePersistSession(sessionId);
       }
     }
   } catch {
@@ -582,11 +596,9 @@ export async function startRecordingSession(): Promise<void> {
     const caps = evaluateStoreCapabilities(store, bridge.isDesktop);
     const sttChain = getEffectiveSttChain(store, bridge.isDesktop);
     const primaryStt = sttChain[0];
-    const aiChain = getEffectiveAiChain(store, bridge.isDesktop);
-    const isMcpPrimary = aiChain[0]?.baseId === 'claude-code-mcp';
 
-    // 如果启用了 Claude Code / MCP 联动，定期轮询 MCP 写入的实时翻译队列与回写总结
-    if (bridge.isDesktop && isMcpPrimary) {
+    // 桌面端录音期间轻量轮询 MCP 写入的实时翻译队列与回写总结（无论主 AI 是否为 MCP，均支持随时接入 Claude Code 协同）
+    if (bridge.isDesktop) {
       mcpPollTimer = setInterval(() => {
         void pollMcpQueueOnce(sessionId);
       }, 1500);
@@ -921,8 +933,7 @@ export async function stopRecordingSession(options?: {
     }
     useRuntimeStore.getState().clearAllInterimSegments();
 
-    const postStopChain = getEffectiveAiChain(useAppStore.getState(), bridge.isDesktop);
-    if (bridge.isDesktop && targetSessionId && postStopChain[0]?.baseId === 'claude-code-mcp') {
+    if (bridge.isDesktop && targetSessionId) {
       await pollMcpQueueOnce(targetSessionId);
     }
     clearMcpPollTimer();

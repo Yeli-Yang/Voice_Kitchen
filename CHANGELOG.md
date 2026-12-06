@@ -2,6 +2,20 @@
 
 所有正式版本的变更记录均按发布标签倒序维护于此，GitHub Releases 页面会自动同步对应版本的更新内容。
 
+## v1.2.6 (2026-12-06)
+
+### 本版更新内容
+- **本地 MCP 联动全面加固**：
+  - `save_summary` 改为单写者隔离模式（仅原子写入独立的 `summary.json` / `summary.md`，不再修改 `session.json`），彻底消除与桌面端持久化的并发覆盖竞态；支持传入可选 `targetLanguage`；
+  - `live_queue.json` 新增 `sourceText` 原文快照校验，彻底修复字幕自动拼接（Stitching）后译文卡死在旧半句的 Bug；
+  - `get_pending_segments` 附带最近 4 条已译 `recentContext` 上文参考，`list_recordings` 新增 `updatedAt`、`isRecentlyActive` 与 `pendingSegmentCount`；
+  - 桌面端「总结工坊」新增窗口焦点自动同步，即使主用 AI 不是 MCP，临时用 Claude Code 总结后切回即可刷新；Node 侧原子写入补充 Windows `EPERM`/`EBUSY` 退避重试与自增序号；
+  - 统一默认 MCP 安装路径与 `Install_for_Agent.md` 对齐，并为两个配套 Skills 补充不可信语音防 Prompt Injection 安全约束。
+- **新手指引与 Apple 设计细节统一**：
+  - 新手指引 Step 1 / Step 2 精准高亮录音室顶部三子系统横栏与底部控制岛，并增加智能上下避让防遮挡定位；
+  - 新增统一浮层玻璃类 `.vk-glass-popover` 与内凹搜索框 `.vk-search-box`，统一全站下拉框触发/弹窗材质、搜索框样式、圆角与按钮底色。
+- **权威文档全面升级**：按 GitHub Docs / Standard Readme 与 `agentskills.io` 开放标准重写 `README.md` 与 `Install_for_Agent.md`（含标准 Frontmatter、各平台永久安装路径推荐、强制 SHA-256 校验脚本与排错指南）。
+
 ## v1.2.5 (2026-12-06)
 
 ### 本版更新内容

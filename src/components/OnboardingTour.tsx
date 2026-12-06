@@ -59,7 +59,7 @@ export function OnboardingTour() {
         id: 'decoupled',
         badge: '核心概念 · 1 分钟上手',
         title: '录音、转写、大模型三者完全解耦',
-        targetSelector: '[data-tour="nav-studio"]',
+        targetSelector: '[data-tour="studio-top-bar"]',
         navTab: 'studio',
         icon: Layers,
         summary:
@@ -86,7 +86,7 @@ export function OnboardingTour() {
         id: 'recording',
         badge: '录音室 · 核心工作台',
         title: '双轨分离录音、实时字幕与悬浮窗',
-        targetSelector: '[data-tour="nav-studio"]',
+        targetSelector: '[data-tour="studio-bottom-bar"]',
         navTab: 'studio',
         icon: Mic,
         summary: '在「录音室」点击底部红色按钮即可开录，单次最长支持 2 小时并自动防丢失保存。',
@@ -354,6 +354,11 @@ export function OnboardingTour() {
   const Icon = currentStep.icon;
   const isFirst = stepIndex === 0;
   const isLast = stepIndex === steps.length - 1;
+  const targetInBottomHalf = Boolean(
+    rect &&
+      typeof window !== 'undefined' &&
+      rect.top + rect.height / 2 > window.innerHeight * 0.55,
+  );
 
   const handleFinish = () => {
     updateSettings({ onboardingDismissed: true });
@@ -403,19 +408,19 @@ export function OnboardingTour() {
           />
         )}
 
-        {/* 居中偏右下浮层教学卡片（始终不遮挡左侧导航和顶部子标签） */}
-        <div className="fixed inset-0 flex items-center justify-center md:justify-end md:items-end p-4 md:p-8 pointer-events-none">
+        {/* 智能防遮挡浮层教学卡片：高亮区在下半屏时停靠上方，否则停靠右下 */}
+        <div
+          className={`fixed inset-0 flex justify-center md:justify-end p-4 md:p-8 pointer-events-none ${
+            targetInBottomHalf ? 'items-start pt-16 md:pt-20' : 'items-end pb-6 md:pb-8'
+          }`}
+        >
           <motion.div
             key={currentStep.id}
-            initial={{ opacity: 0, y: 14, scale: 0.98 }}
+            initial={{ opacity: 0, y: targetInBottomHalf ? -14 : 14, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.98 }}
+            exit={{ opacity: 0, y: targetInBottomHalf ? -8 : 8, scale: 0.98 }}
             transition={APPLE_SPRING_CRISP}
-            className="vk-glass-chrome pointer-events-auto w-full max-w-lg rounded-[22px] overflow-hidden"
-            style={{
-              background: 'var(--vk-bg-elevated)',
-              boxShadow: 'inset 0 1px 0 var(--vk-border-highlight), var(--vk-shadow-lg)',
-            }}
+            className="vk-glass-popover pointer-events-auto w-full max-w-lg rounded-[22px] overflow-hidden"
           >
             {/* 顶部进度条 */}
             <div className="h-1 w-full" style={{ background: 'var(--vk-surface-subtle)' }}>

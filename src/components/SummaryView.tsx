@@ -126,7 +126,10 @@ export function SummaryView() {
     setLocalError(null);
   }, [activeSession?.id]);
 
-  // 桌面端处于 MCP 模式时，定期轮询磁盘捕获停录后 Agent 写回的 summary.md / summaryMarkdown
+  // 桌面端自动同步 MCP Agent 写回的 summary.json / summary.md：
+  // - 切换会话或切回应用窗口（focus）时立即同步（即使主用 AI 不是 MCP，临时用 Claude Code 总结也能即刻刷新）
+  // - 当 MCP 处于 AI Fallback 链中时，额外开启 3 秒周期轮询
+  const hasMcpInChain = isMcpMode || aiChain.some((entry) => entry.baseId === 'claude-code-mcp');
   useEffect(() => {
     if (!bridge.isDesktop || !activeSession?.id) return;
     const syncOnce = () => {
@@ -134,25 +137,33 @@ export function SummaryView() {
         if (synced?.summaryMarkdown && synced.summaryMarkdown !== activeSession.summaryMarkdown) {
           const tplId = synced.summaryTemplateId || 'general-meeting';
           const tplName = templates.find((t) => t.id === tplId)?.name;
+          const syncedLang = synced.summaryTargetLanguage as SupportedLanguageCode | undefined;
           updateSessionSummary(
             activeSession.id,
             synced.summaryMarkdown,
             tplId,
             'mcp-agent',
-            undefined,
+            syncedLang,
             {
               templateName: tplName,
               autoTitle: extractTitleFromSummary(synced.summaryMarkdown) ?? undefined,
             },
           );
+          const updated = useAppStore.getState().sessions.find((s) => s.id === activeSession.id);
+          if (updated) {
+            void bridge.saveSessionData(activeSession.id, JSON.stringify(updated, null, 2)).catch(() => {});
+          }
         }
       });
     };
     syncOnce();
-    if (!isMcpMode) return;
-    const timer = setInterval(syncOnce, 3000);
-    return () => clearInterval(timer);
-  }, [bridge, isMcpMode, activeSession?.id, activeSession?.summaryMarkdown, updateSessionSummary]);
+    window.addEventListener('focus', syncOnce);
+    const timer = hasMcpInChain ? setInterval(syncOnce, 3000) : null;
+    return () => {
+      window.removeEventListener('focus', syncOnce);
+      if (timer) clearInterval(timer);
+    };
+  }, [bridge, hasMcpInChain, activeSession?.id, activeSession?.summaryMarkdown, templates, updateSessionSummary]);
 
   const summarizingSession = summarizingSessionId
     ? sessions.find((s) => s.id === summarizingSessionId)
@@ -263,10 +274,7 @@ export function SummaryView() {
           </motion.button>
         )}
 
-        <label
-          className="flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs mb-3"
-          style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
-        >
+        <label className="vk-search-box flex items-center gap-2 px-3 py-1.5 text-xs mb-3">
           <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-text-tertiary)' }} />
           <input
             type="search"

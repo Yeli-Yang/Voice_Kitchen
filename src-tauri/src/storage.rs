@@ -216,6 +216,8 @@ pub async fn save_session_data(
 pub struct LiveQueueItem {
     pub segment_id: String,
     pub translation: String,
+    #[serde(default)]
+    pub source_text: Option<String>,
 }
 
 #[tauri::command]
@@ -249,12 +251,36 @@ pub async fn read_session_live_queue(session_id: String) -> Result<Vec<LiveQueue
 pub struct SessionSummarySync {
     pub summary_markdown: String,
     pub summary_template_id: Option<String>,
+    pub summary_target_language: Option<String>,
+    pub updated_at: Option<u64>,
 }
 
 #[tauri::command]
 pub async fn read_session_summary(session_id: String) -> Result<Option<SessionSummarySync>, String> {
     tokio::task::spawn_blocking(move || {
         let dir = session_dir_checked(&session_id)?;
+        // 优先读取 MCP 独立写入的 summary.json（单写者隔离，避免与桌面端 session.json 写冲突）
+        let summary_json_file = dir.join("summary.json");
+        if let Ok(raw) = fs::read_to_string(&summary_json_file) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(md) = val.get("summaryMarkdown").and_then(|v| v.as_str()) {
+                    if !md.trim().is_empty() {
+                        return Ok(Some(SessionSummarySync {
+                            summary_markdown: md.to_string(),
+                            summary_template_id: val
+                                .get("summaryTemplateId")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string()),
+                            summary_target_language: val
+                                .get("summaryTargetLanguage")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string()),
+                            updated_at: val.get("updatedAt").and_then(|v| v.as_u64()),
+                        }));
+                    }
+                }
+            }
+        }
         let session_file = dir.join("session.json");
         if let Ok(raw) = fs::read_to_string(&session_file) {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -266,6 +292,11 @@ pub async fn read_session_summary(session_id: String) -> Result<Option<SessionSu
                                 .get("summaryTemplateId")
                                 .and_then(|v| v.as_str())
                                 .map(|s| s.to_string()),
+                            summary_target_language: val
+                                .get("summaryTargetLanguage")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string()),
+                            updated_at: None,
                         }));
                     }
                 }
@@ -277,6 +308,8 @@ pub async fn read_session_summary(session_id: String) -> Result<Option<SessionSu
                 return Ok(Some(SessionSummarySync {
                     summary_markdown: md,
                     summary_template_id: None,
+                    summary_target_language: None,
+                    updated_at: None,
                 }));
             }
         }
@@ -375,17 +408,21 @@ fn encode_f32_to_i16_base64(samples: &[f32]) -> String {
 #[tauri::command]
 pub fn get_mcp_install_paths() -> McpInstallPaths {
     let data_dir = get_data_directory();
-    let default_mcp_entry = if let Some(user_dirs) = directories::UserDirs::new() {
-        user_dirs
-            .home_dir()
-            .join("Voice_Kitchen")
+    let default_mcp_entry = if let Some(base_dirs) = directories::BaseDirs::new() {
+        let mcp_root = if cfg!(target_os = "windows") {
+            base_dirs.data_local_dir().join("VoiceKitchen").join("mcp")
+        } else {
+            base_dirs.data_dir().join("VoiceKitchen").join("mcp")
+        };
+        mcp_root
             .join("mcp-server")
             .join("dist")
             .join("index.js")
             .to_string_lossy()
             .to_string()
     } else {
-        PathBuf::from("Voice_Kitchen")
+        PathBuf::from("VoiceKitchen")
+            .join("mcp")
             .join("mcp-server")
             .join("dist")
             .join("index.js")

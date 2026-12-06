@@ -133,6 +133,30 @@ body.overlay-body #overlay-root {
   box-shadow: inset 0 1px 0 var(--vk-border-highlight), var(--vk-shadow-lg);
 }
 
+/* Unified elevated frosted-glass popover for dropdowns & floating tour cards */
+.vk-glass-popover {
+  background: var(--vk-bg-elevated);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  border: 1px solid var(--vk-border);
+  box-shadow: inset 0 1px 0 var(--vk-border-highlight), var(--vk-shadow-lg);
+}
+
+/* Unified recessed Apple search field */
+.vk-search-box {
+  background: var(--vk-surface-subtle);
+  border: 1px solid var(--vk-border);
+  border-radius: 12px;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+.vk-search-box:focus-within {
+  border-color: var(--vk-accent);
+  box-shadow: 0 0 0 2px var(--vk-accent-soft);
+}
+.vk-search-box input:focus-visible {
+  outline: none;
+}
+
 .vk-sidebar-material {
   background: var(--vk-surface-sidebar);
   backdrop-filter: blur(16px) saturate(160%);
@@ -144,7 +168,8 @@ body,
 .vk-card,
 .vk-sidebar-material,
 .vk-glass-chrome,
-.vk-glass-pill {
+.vk-glass-pill,
+.vk-glass-popover {
   transition: background-color 220ms ease, color 220ms ease, border-color 220ms ease;
 }
 
@@ -319,6 +344,7 @@ select option {
 @media (prefers-reduced-transparency: reduce) {
   .vk-glass-chrome,
   .vk-glass-pill,
+  .vk-glass-popover,
   .vk-sidebar-material {
     background: var(--vk-surface-solid) !important;
     backdrop-filter: none !important;
@@ -339,6 +365,7 @@ select option {
   }
   .vk-glass-chrome,
   .vk-glass-pill,
+  .vk-glass-popover,
   .vk-sidebar-material {
     background: var(--vk-surface-solid) !important;
     backdrop-filter: none !important;

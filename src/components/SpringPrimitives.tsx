@@ -307,7 +307,7 @@ export function AppleSelect({
           variant === 'outlined'
             ? {
                 borderColor: open ? 'var(--vk-accent)' : 'var(--vk-border)',
-                background: 'var(--vk-surface-solid)',
+                background: 'var(--vk-surface-subtle)',
                 color: 'var(--vk-text-primary)',
               }
             : {
@@ -334,7 +334,7 @@ export function AppleSelect({
                 animate={{ opacity: 1, scale: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.96, y: pos.openUp ? 4 : -4 }}
                 transition={APPLE_SPRING_CRISP}
-                className={`fixed z-[120] vk-glass-chrome rounded-2xl p-1.5 overflow-y-auto ${menuClassName}`}
+                className={`fixed z-[120] vk-glass-popover rounded-2xl p-1.5 overflow-y-auto ${menuClassName}`}
                 style={{
                   top: pos.openUp ? undefined : pos.top,
                   bottom: pos.openUp ? window.innerHeight - pos.top : undefined,

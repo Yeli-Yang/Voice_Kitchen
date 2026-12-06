@@ -193,13 +193,19 @@ export function createTauriBridge(): PlatformBridge {
     },
 
     async readSessionLiveQueue(sessionId) {
-      return await invoke<Array<{ segmentId: string; translation: string }>>('read_session_live_queue', {
-        sessionId,
-      });
+      return await invoke<Array<{ segmentId: string; translation: string; sourceText?: string }>>(
+        'read_session_live_queue',
+        { sessionId },
+      );
     },
 
     async readSessionSummary(sessionId) {
-      return await invoke<{ summaryMarkdown: string; summaryTemplateId?: string } | null>('read_session_summary', {
+      return await invoke<{
+        summaryMarkdown: string;
+        summaryTemplateId?: string;
+        summaryTargetLanguage?: string;
+        updatedAt?: number;
+      } | null>('read_session_summary', {
         sessionId,
       });
     },

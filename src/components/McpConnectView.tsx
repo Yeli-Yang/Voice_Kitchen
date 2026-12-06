@@ -28,8 +28,8 @@ export function McpConnectView() {
   const defaultMcpPath =
     mcpEntry ||
     (bridge.platformName === 'windows'
-      ? 'C:\\Voice_Kitchen\\mcp-server\\dist\\index.js'
-      : '/path/to/Voice_Kitchen/mcp-server/dist/index.js');
+      ? '%LOCALAPPDATA%\\VoiceKitchen\\mcp\\mcp-server\\dist\\index.js'
+      : '~/Library/Application Support/VoiceKitchen/mcp/mcp-server/dist/index.js');
   const claudeCliCmd = `claude mcp add voice-kitchen -- node "${defaultMcpPath}"`;
   const mcpJsonSnippet = JSON.stringify(
     {

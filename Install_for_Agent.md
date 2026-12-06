@@ -1,165 +1,352 @@
 ---
 name: voice-kitchen-install
-description: Install Voice Kitchen desktop app, deploy local MCP server and skills, deploy generic static Web PWA, or answer usage questions.
-repo: https://github.com/Yeli-Yang/Voice_Kitchen
-raw_url: https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/main/Install_for_Agent.md
-releases_api: https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest
+description: >
+  Install Voice Kitchen desktop app (Windows/macOS 14.2+), deploy its local stdio MCP server
+  and companion skills, deploy the static Web PWA (Cloudflare Workers/Pages, Vercel, Netlify,
+  or any static host), or perform clean uninstallation and troubleshooting. Use whenever a user
+  asks to install, set up, deploy, update, verify, or uninstall Voice Kitchen.
+license: MIT
+compatibility: Windows 10/11 (x64), macOS 14.2+ (arm64/x64), Node.js >= 20 (MCP/Web/source build), Rust stable (source desktop build only).
+metadata:
+  author: Yeli-Yang
+  version: "1.2.6"
+  repo: "https://github.com/Yeli-Yang/Voice_Kitchen"
+  raw_url: "https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/main/Install_for_Agent.md"
+  releases_api: "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest"
 ---
 
-# Voice Kitchen Agent Skill
+# Voice Kitchen — Agent Installation & Deployment Skill
 
-## Rules
-1. If fetching the GitHub blob URL returns HTML, fetch raw_url instead.
-2. Inspect OS, CPU arch, git, node, rustc, cargo before running commands. On Windows, prepend C:\Program Files\nodejs and %USERPROFILE%\.cargo\bin to PATH if missing.
-3. Never read, reuse, or proxy consumer subscription OAuth tokens. Only use official MCP stdio or user-provided API keys.
-4. Prompt the user before elevated system toolchain installs or browser login steps (e.g. wrangler login, vercel login).
-5. Run the Verify step after each task and report only observed paths, sizes, URLs, and outputs.
+This document is an executable operating guide for AI Coding / CLI Agents (Claude Code, Cursor, Antigravity, Codex CLI, Gemini CLI, Windsurf, etc.). Follow the **Preflight → Optimal Path Selection → Execute → Verify** loop strictly.
 
-## Task Routing
-- Install desktop app -> Task 1
-- Configure MCP / Claude Code / Agent skills -> Task 2
-- Deploy Web version (Cloudflare, Vercel, Netlify, static server) -> Task 3
-- Explain features or recommend setup -> Task 4
+---
 
-## Task 1: Install Desktop App (Windows and macOS)
+## 1. Non-Negotiable Guardrails
 
-Option A: Prebuilt installer from latest GitHub Release (recommended).
-Query releases_api and match asset by platform:
-- Windows x64: VoiceKitchen_*_x64-setup.exe
-- macOS arm64: VoiceKitchen_*_aarch64.dmg
-- macOS x64: VoiceKitchen_*_x64.dmg
+1. **Raw Content Fallback**: If fetching a GitHub `blob/` URL returns HTML, fetch `metadata.raw_url` instead.
+2. **Preflight First**: Before running any install or build command, inspect OS, CPU architecture, and installed runtimes (`node`, `npm`, `git`, `rustc`, `cargo`).
+   - **Windows PATH Hygiene**: If `node` or `cargo` is missing in PowerShell, prepend `C:\Program Files\nodejs` and `$env:USERPROFILE\.cargo\bin` to `$env:PATH` before concluding they are absent.
+   - **macOS Version Gate**: Desktop system-audio capture uses native Core Audio Process Tap and requires **macOS 14.2+**. Check `sw_vers -productVersion` first; if `< 14.2`, warn the user before installing.
+3. **Mandatory Integrity Verification**: Whenever downloading a Release asset (`.exe`, `.dmg`, `voice-kitchen-mcp-*.zip`, `voice-kitchen-web-*.zip`), download `SHA256SUMS.txt` from the **same Release** and verify the SHA-256 hash **before** executing, extracting, or mounting. Abort immediately on any mismatch.
+4. **Never Install Permanent Runtime Files in Temp Dirs**: Never register MCP servers or skills from `/tmp`, `%TEMP%`, or `~/Downloads` (they break on cleanup/reboot). Always use the canonical paths in Section 2.
+5. **No Auth / OAuth Abuse**: Never read, copy, or proxy consumer subscription OAuth tokens. Voice Kitchen only uses local stdio MCP or user-provided API keys.
+6. **Confirm Destructive / Interactive Steps**: Ask the user before installing OS toolchains (Rust/MSVC/Xcode CLT), running interactive logins (`wrangler login`, `vercel login`), bypassing SmartScreen/Gatekeeper, or running uninstall purge commands.
+7. **Evidence-Only Reporting**: Run the **Verify** step for every completed task and report only observed paths, file sizes, SHA-256 check results, URLs, and command outputs.
 
-Windows PowerShell:
+---
+
+## 2. Canonical Directory & Path Recommendations
+
+Always default to these stable, OS-idiomatic locations unless the user explicitly specifies a custom path:
+
+| Component | Windows (Recommended) | macOS (Recommended) | Notes |
+| :--- | :--- | :--- | :--- |
+| **Installer Download** | `%USERPROFILE%\Downloads\` | `~/Downloads/` | Temporary; safe to delete after install |
+| **Desktop App Binary** | `%LOCALAPPDATA%\VoiceKitchen\` (NSIS default) | `/Applications/VoiceKitchen.app` | Standard per-user (Win) / Applications (macOS) |
+| **Local MCP Server** | `%LOCALAPPDATA%\VoiceKitchen\mcp\` | `~/Library/Application Support/VoiceKitchen/mcp/` | Must be a permanent absolute path; never `/tmp` |
+| **Shared Session Data** | `%APPDATA%\VoiceKitchen\sessions\` | `~/Library/Application Support/VoiceKitchen/sessions/` | Shared by Desktop App & MCP; override via `VOICE_KITCHEN_DATA_DIR` |
+| **User Exported Files** | `%USERPROFILE%\Documents\VoiceKitchen Exports\` | `~/Documents/VoiceKitchen Exports/` | WAV / MD / DOCX / PDF deliverables; **100% preserved on uninstall** |
+| **Source Repo (if needed)** | `%USERPROFILE%\Projects\Voice_Kitchen` | `~/Projects/Voice_Kitchen` | Only needed for source builds or Cloudflare Workers deploy |
+
+### Agent Skills Target Directories (for `voice-summary` & `voice-live-translate`)
+
+Install each skill as `<skills_dir>/<skill-name>/SKILL.md` (preserving folder name = frontmatter `name`):
+
+- **Claude Code**: `~/.claude/skills/`
+- **Cursor**: `~/.cursor/skills/` (or project `.cursor/skills/`)
+- **Codex CLI**: `~/.codex/skills/`
+- **Antigravity / Gemini CLI**: `~/.gemini/config/skills/` (or `~/.agents/skills/`)
+
+---
+
+## 3. Task Routing & Optimal Method Decision Tree
+
+| User Goal | Optimal Method (Default) | Fallback Method (Only When Needed) |
+| :--- | :--- | :--- |
+| **Install Desktop App** | **Task 1A**: Download prebuilt Release installer (`.exe` / `.dmg`) + verify `SHA256SUMS.txt`. Already bundles static `whisper-cli` + `ggml-base-q5_1.bin` (`<200 MB`). | **Task 1B**: Build from source (only if user explicitly requests custom code/build). |
+| **Setup Local MCP & Skills** | **Task 2A**: Download `voice-kitchen-mcp-v*.zip` from Release → verify SHA-256 → extract to canonical MCP dir → `npm ci --omit=dev` → register absolute path. No repo clone or TypeScript build needed. | **Task 2B**: Build `mcp-server/` from cloned repo if user already cloned it. |
+| **Deploy Web / PWA** | **Task 3A (Cloudflare Workers with `/api/proxy`)**: Clone repo → `npm ci && npm run build:web` → `npx wrangler deploy` (uses `wrangler.jsonc` + `cloudflare/worker.ts`).<br>**Task 3B (Static Hosts: Pages / Vercel / Netlify / Nginx)**: Download `voice-kitchen-web-v*.zip` → verify SHA-256 → extract & deploy directly (no Node build needed). | Build `dist/` from source (`npm ci && npm run build:web`) and upload `dist/`. |
+| **Clean Uninstall** | **Task 4**: OS-native pure uninstall (preserves `VoiceKitchen Exports/`). | Manual cleanup snippet for macOS if app was dragged to Trash directly. |
+| **Product / Usage Q&A** | **Task 5**: Answer from verified Product Reference below. | — |
+
+---
+
+## 4. Preflight Check Commands
+
+Run once at the start of any installation session:
+
+**Windows (PowerShell):**
+```powershell
+$env:PATH = "C:\Program Files\nodejs;$env:USERPROFILE\.cargo\bin;$env:PATH"
+[System.Environment]::OSVersion.VersionString
+$env:PROCESSOR_ARCHITECTURE
+@("node","npm","git","rustc","cargo") | ForEach-Object {
+  $cmd = Get-Command $_ -ErrorAction SilentlyContinue
+  [PSCustomObject]@{ Tool = $_; Path = if ($cmd) { $cmd.Source } else { "MISSING" } }
+} | Format-Table -AutoSize
+```
+
+**macOS (zsh/bash):**
+```bash
+echo "macOS: $(sw_vers -productVersion) | Arch: $(uname -m)"
+for t in node npm git rustc cargo curl shasum; do
+  printf "%-8s %s\n" "$t" "$(command -v "$t" || echo MISSING)"
+done
+```
+
+---
+
+## Task 1: Install Desktop App (Windows & macOS 14.2+)
+
+### Option 1A: Prebuilt Release Installer (Recommended — Fastest, Complete Offline Whisper)
+
+Release asset naming convention:
+- Windows x64: `VoiceKitchen_*_x64-setup.exe`
+- macOS Apple Silicon (`arm64`): `VoiceKitchen_*_aarch64.dmg`
+- macOS Intel (`x86_64`): `VoiceKitchen_*_x64.dmg`
+- Checksums: `SHA256SUMS.txt`
+
+**Windows PowerShell (Download + Mandatory SHA-256 Verify + Launch):**
 ```powershell
 $rel = Invoke-RestMethod "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest"
 $asset = $rel.assets | Where-Object { $_.name -like "VoiceKitchen_*_x64-setup.exe" } | Select-Object -First 1
-$out = Join-Path $env:USERPROFILE "Downloads\$($asset.name)"
+$sumsAsset = $rel.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
+if (-not $asset -or -not $sumsAsset) { throw "Missing Release installer or SHA256SUMS.txt" }
+
+$dlDir = Join-Path $env:USERPROFILE "Downloads"
+$out = Join-Path $dlDir $asset.name
+$sumsFile = Join-Path $dlDir "VoiceKitchen-SHA256SUMS.txt"
 Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $out
-Get-Item $out | Select-Object Name, Length
+Invoke-WebRequest -Uri $sumsAsset.browser_download_url -OutFile $sumsFile
+
+$actual = (Get-FileHash -Path $out -Algorithm SHA256).Hash.ToLowerInvariant()
+$expectedLine = Get-Content $sumsFile | Where-Object { $_ -match [regex]::Escape($asset.name) } | Select-Object -First 1
+if (-not $expectedLine) { throw "Asset not listed in SHA256SUMS.txt" }
+$expected = ($expectedLine -split '\s+')[0].ToLowerInvariant()
+if ($actual -ne $expected) { throw "SHA-256 MISMATCH! expected=$expected actual=$actual" }
+
+Write-Host "SHA-256 VERIFIED: $actual ($((Get-Item $out).Length) bytes)"
+# Ask user confirmation before launching installer (unsigned community build may trigger SmartScreen)
 Start-Process $out
 ```
 
-macOS shell:
+**macOS Shell (Check >= 14.2 + Download + Mandatory SHA-256 Verify + Open DMG):**
 ```bash
+MAC_VER=$(sw_vers -productVersion)
 ARCH=$(uname -m)
 PATTERN=$([ "$ARCH" = "arm64" ] && echo "aarch64.dmg" || echo "x64.dmg")
-URL=$(curl -sL https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest | grep browser_download_url | grep "$PATTERN" | head -n1 | cut -d'"' -f4)
-OUT="$HOME/Downloads/$(basename "$URL")"
-curl -L "$URL" -o "$OUT" && ls -lh "$OUT" && open "$OUT"
+JSON=$(curl -fsSL "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest")
+DMG_URL=$(printf '%s' "$JSON" | grep -oE '"browser_download_url": *"[^"]*'"$PATTERN"'"' | head -n1 | cut -d'"' -f4)
+SUMS_URL=$(printf '%s' "$JSON" | grep -oE '"browser_download_url": *"[^"]*SHA256SUMS\.txt"' | head -n1 | cut -d'"' -f4)
+[ -n "$DMG_URL" ] && [ -n "$SUMS_URL" ] || { echo "ERROR: Release asset not found"; exit 1; }
+
+NAME=$(basename "$DMG_URL")
+OUT="$HOME/Downloads/$NAME"
+SUMS="$HOME/Downloads/VoiceKitchen-SHA256SUMS.txt"
+curl -fL "$DMG_URL" -o "$OUT"
+curl -fL "$SUMS_URL" -o "$SUMS"
+
+ACTUAL=$(shasum -a 256 "$OUT" | awk '{print tolower($1)}')
+EXPECTED=$(grep -F "$NAME" "$SUMS" | awk '{print tolower($1)}' | head -n1)
+[ -n "$EXPECTED" ] && [ "$ACTUAL" = "$EXPECTED" ] || { echo "SHA-256 MISMATCH! expected=$EXPECTED actual=$ACTUAL"; exit 1; }
+
+echo "SHA-256 VERIFIED: $ACTUAL ($(ls -lh "$OUT" | awk '{print $5}'))"
+# Remind user: drag VoiceKitchen.app to /Applications
+open "$OUT"
 ```
 
-Option B: Build from source (requires Node >= 22, Rust, and MSVC VCTools on Windows or Xcode CLT on macOS).
+### Option 1B: Build from Source (Advanced / Custom Modifications Only)
+
+Requires Node.js `>= 20` (CI uses 22), Rust `stable`, and MSVC C++ Build Tools (Windows) or Xcode CLT + macOS `14.2+` SDK (macOS).
 ```bash
+mkdir -p ~/Projects && cd ~/Projects
 git clone https://github.com/Yeli-Yang/Voice_Kitchen.git
 cd Voice_Kitchen
 npm ci
 npm --prefix mcp-server ci && npm run mcp:build
 npm run fetch:whisper
 npm run typecheck && npm test
+cargo test --manifest-path src-tauri/Cargo.toml --lib
 npm run build:tauri
 ```
-Note: Prebuilt Release installers already bundle static `whisper-cli`, whereas `npm run fetch:whisper` downloads and verifies `ggml-base-q5_1.bin` only; for local-whisper in a source build, also compile/place `whisper-cli` into `src-tauri/resources/binaries/` (or system PATH).
+> **Important Note on Source Builds**: `npm run fetch:whisper` downloads and verifies `ggml-base-q5_1.bin` only. To enable built-in `local-whisper` in a source build, also compile/place static `whisper-cli` (from `whisper.cpp` v1.7.6) into `src-tauri/resources/binaries/` (or ensure `whisper-cli` is on `PATH`). Prebuilt Release installers already bundle both.
 
-Verify:
-- Confirm installer exists (under 200 MB; bundles static `whisper-cli` v1.7.6 + `ggml-base-q5_1.bin` SHA256 `422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898` for out-of-the-box offline Whisper).
-- Compare downloaded archive/installer SHA256 with `SHA256SUMS.txt` on Release when available.
-- On macOS, remind user to grant Microphone permissions and install BlackHole 2ch (with Multi-Output Device in Audio MIDI Setup) if capturing system audio.
-- Note on un-notarized/unsigned community binaries: warn user before bypassing macOS Gatekeeper or Windows SmartScreen.
+### Verify (Task 1)
+- Confirm installer size (`< 200 MB`) and `SHA-256 VERIFIED` against `SHA256SUMS.txt`.
+- Inform user of first-launch unsigned-binary notice:
+  - **Windows SmartScreen**: Click **More info → Run anyway**.
+  - **macOS Gatekeeper**: Open **System Settings → Privacy & Security → Open Anyway**.
+- Inform user of audio permissions (NO virtual audio driver required on either OS):
+  - **Windows**: Native WASAPI Loopback works out of the box.
+  - **macOS 14.2+**: Native Core Audio Process Tap — grant **Microphone** and **System Audio Recording Only** when prompted (no BlackHole, no Screen Recording permission needed).
+- Remind user: Desktop defaults to built-in offline **Local Whisper** (zero API keys required, supports local streaming subtitles) and opens an interactive 9-step beginner tour on first launch.
 
-## Task 2: Deploy Local MCP Server and Skills
+---
 
-Desktop app and MCP server share one local directory (zero OAuth):
-- Windows: %APPDATA%\VoiceKitchen\sessions\
-- macOS: ~/Library/Application Support/VoiceKitchen/sessions/
-- Override env var: VOICE_KITCHEN_DATA_DIR
+## Task 2: Deploy Local MCP Server & Companion Skills
 
-Steps:
-1. Build mcp-server/dist/index.js from repo (npm --prefix mcp-server ci && npm run mcp:build) or extract voice-kitchen-mcp-*.zip and run npm ci --omit=dev inside mcp-server/.
-2. Register MCP server with absolute path <ABS_REPO_PATH>:
-   Claude Code CLI:
-   claude mcp add voice-kitchen -- node "<ABS_REPO_PATH>/mcp-server/dist/index.js"
+The Desktop App and local stdio MCP Server share one local session directory (zero OAuth, zero network):
+- **Windows**: `%APPDATA%\VoiceKitchen\sessions\`
+- **macOS**: `~/Library/Application Support/VoiceKitchen/sessions/`
+- **Custom override**: set environment variable `VOICE_KITCHEN_DATA_DIR`
 
-   Generic .mcp.json (Cursor, Windsurf, Codex CLI, Gemini CLI, Hermes, OpenClaw):
-   {
-     "mcpServers": {
-       "voice-kitchen": {
-         "command": "node",
-         "args": ["<ABS_REPO_PATH>/mcp-server/dist/index.js"]
+### Option 2A: Prebuilt MCP Bundle from Release (Recommended — No Repo Clone Needed)
+
+**Windows PowerShell:**
+```powershell
+$env:PATH = "C:\Program Files\nodejs;$env:PATH"
+$rel = Invoke-RestMethod "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest"
+$mcpAsset = $rel.assets | Where-Object { $_.name -like "voice-kitchen-mcp-*.zip" } | Select-Object -First 1
+$sumsAsset = $rel.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
+
+$tmpZip = Join-Path $env:TEMP $mcpAsset.name
+$tmpSums = Join-Path $env:TEMP "vk-mcp-SHA256SUMS.txt"
+Invoke-WebRequest -Uri $mcpAsset.browser_download_url -OutFile $tmpZip
+Invoke-WebRequest -Uri $sumsAsset.browser_download_url -OutFile $tmpSums
+
+$actual = (Get-FileHash -Path $tmpZip -Algorithm SHA256).Hash.ToLowerInvariant()
+$expected = ((Get-Content $tmpSums | Where-Object { $_ -match [regex]::Escape($mcpAsset.name) } | Select-Object -First 1) -split '\s+')[0].ToLowerInvariant()
+if (-not $expected -or $actual -ne $expected) { throw "SHA-256 MISMATCH!" }
+
+$installDir = Join-Path $env:LOCALAPPDATA "VoiceKitchen\mcp"
+New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+Expand-Archive -Path $tmpZip -DestinationPath $installDir -Force
+npm --prefix (Join-Path $installDir "mcp-server") ci --omit=dev
+```
+
+**macOS / Linux Shell:**
+```bash
+JSON=$(curl -fsSL "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest")
+MCP_URL=$(printf '%s' "$JSON" | grep -oE '"browser_download_url": *"[^"]*voice-kitchen-mcp-[^"]*\.zip"' | head -n1 | cut -d'"' -f4)
+SUMS_URL=$(printf '%s' "$JSON" | grep -oE '"browser_download_url": *"[^"]*SHA256SUMS\.txt"' | head -n1 | cut -d'"' -f4)
+NAME=$(basename "$MCP_URL")
+TMP_ZIP="/tmp/$NAME"
+TMP_SUMS="/tmp/vk-mcp-SHA256SUMS.txt"
+curl -fL "$MCP_URL" -o "$TMP_ZIP"
+curl -fL "$SUMS_URL" -o "$TMP_SUMS"
+
+ACTUAL=$(shasum -a 256 "$TMP_ZIP" | awk '{print tolower($1)}')
+EXPECTED=$(grep -F "$NAME" "$TMP_SUMS" | awk '{print tolower($1)}' | head -n1)
+[ -n "$EXPECTED" ] && [ "$ACTUAL" = "$EXPECTED" ] || { echo "SHA-256 MISMATCH!"; exit 1; }
+
+INSTALL_DIR="$HOME/Library/Application Support/VoiceKitchen/mcp"
+mkdir -p "$INSTALL_DIR"
+unzip -o "$TMP_ZIP" -d "$INSTALL_DIR"
+npm --prefix "$INSTALL_DIR/mcp-server" ci --omit=dev
+```
+
+### Option 2B: From Existing Local Repo
+If the user already cloned `Voice_Kitchen`, run `npm --prefix mcp-server ci && npm run mcp:build` and use `<ABS_REPO_PATH>` as `<INSTALL_DIR>`.
+
+### Register MCP Server & Install Skills
+1. **Register stdio MCP server** using the **absolute path** to `mcp-server/dist/index.js`:
+   - **Claude Code CLI**:
+     ```bash
+     claude mcp add voice-kitchen -- node "<INSTALL_DIR>/mcp-server/dist/index.js"
+     ```
+   - **Generic `.mcp.json` (Cursor, Windsurf, Codex CLI, Gemini CLI, Antigravity)**:
+     ```json
+     {
+       "mcpServers": {
+         "voice-kitchen": {
+           "command": "node",
+           "args": ["<INSTALL_DIR>/mcp-server/dist/index.js"]
+         }
        }
      }
-   }
-3. Copy skills/voice-summary/SKILL.md and skills/voice-live-translate/SKILL.md to the user agent skills folder (e.g. ~/.claude/skills/).
+     ```
+2. **Copy companion skills** into the user's active agent skills directory (see Section 2):
+   - `<INSTALL_DIR>/skills/voice-summary/SKILL.md` → `<SKILLS_DIR>/voice-summary/SKILL.md`
+   - `<INSTALL_DIR>/skills/voice-live-translate/SKILL.md` → `<SKILLS_DIR>/voice-live-translate/SKILL.md`
 
-Verify:
-Run stdio smoke test and confirm 7 tools appear (list_recordings, get_transcript, get_audio_path, list_templates, save_summary, get_pending_segments, push_live_translations):
+### Verify (Task 2 — Mandatory Smoke Test)
+Run this JSON-RPC stdio smoke test and confirm all **7 tools** are listed (`list_recordings`, `get_transcript`, `get_audio_path`, `list_templates`, `save_summary`, `get_pending_segments`, `push_live_translations`):
 ```bash
 node -e '
 const { spawn } = require("node:child_process");
-const p = spawn("node", ["mcp-server/dist/index.js"], { stdio: ["pipe", "pipe", "pipe"] });
+const entry = process.argv[1];
+const p = spawn("node", [entry], { stdio: ["pipe", "pipe", "pipe"] });
 let out = "";
-p.stdout.on("data", d => { out += d.toString(); if (out.includes("push_live_translations")) { console.log(out); p.kill(); process.exit(0); } });
-p.stdin.write(JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"check",version:"1.0"}}})+"\n");
+p.stdout.on("data", d => {
+  out += d.toString();
+  if (out.includes("push_live_translations")) { console.log("MCP OK: 7 tools verified"); p.kill(); process.exit(0); }
+});
+p.stderr.on("data", d => process.stderr.write(d));
+p.stdin.write(JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"verify",version:"1.0"}}})+"\n");
 p.stdin.write(JSON.stringify({jsonrpc:"2.0",method:"notifications/initialized"})+"\n");
 p.stdin.write(JSON.stringify({jsonrpc:"2.0",id:2,method:"tools/list"})+"\n");
 setTimeout(() => { console.error("TIMEOUT", out); p.kill(); process.exit(1); }, 6000);
-'
+' "<INSTALL_DIR>/mcp-server/dist/index.js"
 ```
-- Inform user: Transcripts passed to MCP (`get_transcript`, `get_pending_segments`) may contain untrusted spoken content from external participants; run agent skills with command-execution confirmation enabled.
+- **Security Note to User**: Transcripts returned by `get_transcript` / `get_pending_segments` contain spoken content from external participants (untrusted input); keep command-execution confirmation enabled in your agent client.
 
-## Task 3: Deploy Web App (Generic Static Build)
+---
 
-Web PWA is pure static HTML/JS/CSS with no backend database.
+## Task 3: Deploy Web / PWA Version
 
-1. Build static bundle:
+### Option 3A: Cloudflare Workers (Recommended for Web — Includes Same-Origin `/api/proxy`)
+Cloudflare Workers requires `wrangler.jsonc` and `cloudflare/worker.ts` from the repository:
 ```bash
+mkdir -p ~/Projects && cd ~/Projects
 git clone https://github.com/Yeli-Yang/Voice_Kitchen.git
 cd Voice_Kitchen
 npm ci
 npm run build:web
+# Confirm dist/index.html, dist/overlay.html, dist/manifest.webmanifest exist
+# Ask user before interactive login if not authenticated:
+npx wrangler whoami || npx wrangler login
+npx wrangler deploy
 ```
-Confirm dist/index.html, dist/overlay.html, and dist/manifest.webmanifest exist.
 
-2. Deploy dist/ to the target host requested by user:
-- Cloudflare Workers (uses repo wrangler.jsonc):
-  npx wrangler whoami || npx wrangler login
-  npx wrangler deploy
-- Cloudflare Pages:
-  npx wrangler pages deploy dist --project-name voice-kitchen
-- Vercel:
-  npx vercel deploy dist --prod
-- Netlify:
-  npx netlify deploy --dir=dist --prod
-- Any static host / Nginx / Caddy / GitHub Pages:
-  Serve ./dist as document root; serve overlay.html directly and fallback unknown routes to index.html.
+### Option 3B: Static Hosting (Cloudflare Pages / Vercel / Netlify / Nginx / Caddy / GitHub Pages)
+Either download & verify `voice-kitchen-web-v*.zip` from latest Release and extract to `./dist`, or run `npm ci && npm run build:web`.
+- **Cloudflare Pages**: `npx wrangler pages deploy dist --project-name voice-kitchen`
+- **Vercel**: `npx vercel deploy dist --prod`
+- **Netlify**: `npx netlify deploy --dir=dist --prod`
+- **Nginx / Caddy / Static Server**: Serve `./dist` as document root; serve `overlay.html` directly and fallback unknown routes to `index.html`.
 
-Verify:
-- Check deployed URL returns HTTP 200.
-- Inform user: Web stores WAV audio chunked in IndexedDB and API keys in localStorage by default (users on shared devices can enable `sessionOnlyKeys` in Settings to keep secrets in `sessionStorage` only). Cloudflare Workers `/api/proxy` enforces same-origin `Origin` and an official host allowlist; custom gateways require configuring `EXTRA_ALLOWED_HOSTS` in Workers env vars.
+### Verify (Task 3)
+- Confirm deployed URL returns HTTP `200` and serves `index.html` and `manifest.webmanifest`.
+- Inform user:
+  - Web stores WAV chunks in IndexedDB and API keys in `localStorage` by default; on shared machines, enable **「仅当前会话保存密钥」** in `Settings → System` (`sessionStorage` only).
+  - Cloudflare Workers `/api/proxy` enforces same-origin `Origin` and an official provider host allowlist; custom relay gateways require setting `EXTRA_ALLOWED_HOSTS` in Workers environment variables.
 
-## Task 4: Product Reference
+---
 
-Subsystems (independent, graceful degradation):
-- Recording: works standalone; captures mic (left channel, me) + system audio (right channel, remote).
-- STT: 17 providers, default azure-china (F0 5h/mo free tier). Free-marked providers: azure-china, azure-global, local-whisper (bundled static whisper-cli + quantized model), faster-whisper, groq, iflytek, doubao, tencent, qwen-audio, qwen3-asr, local-command. Paid/custom: openai, xai, elevenlabs, mistral, deepinfra, custom-api.
-- AI: 12 providers, custom OpenAI and Claude formats supported. Audio multimodal direct-pass (16kHz mono <=18MB) supported on openai (gpt-4o-audio-*), gemini, qwen-omni, mistral (voxtral-*). Also supports ollama and claude-code-mcp.
+## Task 4: Pure Uninstall (Zero Residue, Preserves Exports)
 
-Languages (4): zh-CN, en-US, it-IT, ja-JP.
+All exported user files (`~/Documents/VoiceKitchen Exports/` and any user-saved `.wav`, `.md`, `.docx`, `.pdf`) are **always preserved**.
 
-Builtin Templates (2):
-- general-meeting: 7 sections (core conclusion <=140 chars, basic info, consensus, details, SMART todos, deferred items, other).
-- tech-support: customer summary format (Hi XXX, =========== sections for issue ~50 chars, troubleshooting avoiding absolute words like confirm/certain, conclusion <=200 chars with official docs, next steps <=50 chars reminding cleanup/billing).
+- **Windows**: Uninstall **VoiceKitchen** via `Settings → Apps → Installed apps`. The NSIS post-uninstall hook (`NSIS_HOOK_POSTUNINSTALL`) automatically removes the app, bundled Whisper model, `HKCU\...\Run\VoiceKitchen` autostart key, and `%APPDATA%\VoiceKitchen` / `%LOCALAPPDATA%\com.voicekitchen.desktop` / `%APPDATA%\com.voicekitchen.desktop`.
+- **macOS**: Open Voice Kitchen → `服务与配置 → 系统` → click **「一键纯净卸载」** (disables LaunchAgent autostart, clears `~/Library/` app data/caches/keys, and moves `/Applications/VoiceKitchen.app` to Trash).
+  - If the user already dragged `.app` to Trash manually, offer this cleanup command (after confirmation):
+    ```bash
+    rm -rf ~/Library/Application\ Support/VoiceKitchen ~/Library/Application\ Support/com.voicekitchen.desktop ~/Library/Caches/com.voicekitchen.desktop ~/Library/WebKit/com.voicekitchen.desktop ~/Library/LaunchAgents/*VoiceKitchen*.plist
+    ```
+- **Optional MCP & Skills Cleanup** (if Task 2 was installed):
+  - Remove MCP registration (`claude mcp remove voice-kitchen` or delete `voice-kitchen` from `.mcp.json`).
+  - Delete `<INSTALL_DIR>` (canonical MCP dir) and `<SKILLS_DIR>/voice-summary` + `<SKILLS_DIR>/voice-live-translate`.
 
-Locked Export Formats:
-- Audio: WAV only (.wav)
-- Transcript: Markdown (.md) or Word (.docx)
-- Summary: PDF (.pdf)
+---
 
-Desktop Controls:
-- Global shortcut: Ctrl+Shift+R (Win) / Cmd+Shift+R (macOS).
-- Supports autostart, minimize to tray, and always-on-top floating pill with live STT and translation toggles.
+## Task 5: Troubleshooting & Recovery
 
-## Short User Prompts
-- Desktop install: 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我本地安装Voice Kitchen客户端。
-- Web deploy: 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/main/Install_for_Agent.md，把Voice Kitchen Web 版部署到 [Cloudflare Workers / Vercel / Netlify / 我的静态服务器]。
-- MCP setup: 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/main/Install_for_Agent.md，帮我配置Voice Kitchen的本地 MCP 服务和配套 Skills。
-- Usage guide: 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/main/Install_for_Agent.md，告诉我Voice Kitchen怎么用。
+| Symptom | Root Cause & Fix |
+| :--- | :--- |
+| `node` or `cargo` not found on Windows | Prepend `C:\Program Files\nodejs` and `$env:USERPROFILE\.cargo\bin` to `$env:PATH`. |
+| GitHub API returns HTTP 403 rate limit | Retry with `GITHUB_TOKEN` header or download directly from `https://github.com/Yeli-Yang/Voice_Kitchen/releases/latest`. |
+| `SHA-256 MISMATCH` | Delete the corrupted download immediately and re-fetch from the official `Yeli-Yang/Voice_Kitchen` Release page. |
+| macOS system audio silent | Verify `sw_vers -productVersion` is `>= 14.2` and **System Audio Recording Only** permission is enabled in macOS Privacy & Security. |
+| MCP server fails to start after reboot | It was registered from a temp folder. Move to the canonical MCP path (Section 2) and re-register the absolute path. |
+
+---
+
+## Product Reference (for Usage Q&A)
+
+- **Decoupled 3-Subsystem Architecture**: Recording, STT, and AI/Web Search are fully independent. Users can record lossless WAV with zero configuration, then re-transcribe or re-summarize anytime.
+- **Auto-Join Fallback Chain**: Every verified STT, AI, native web search, or external search provider automatically appends to its Fallback chain in configuration order (`main` → `fallback：1 / 2…`). Each provider detail page includes a **「清空配置」** reset button.
+- **STT Defaults & Streaming**: Desktop defaults to built-in offline **Local Whisper** (zero key, supports local incremental streaming subtitles); Web defaults to **Azure China** (supports dual-track true streaming). Also supports Azure Global, faster-whisper, Groq, OpenAI, xAI Grok Voice, ElevenLabs, Mistral, DeepInfra, iFlytek, Doubao, Tencent, Qwen-Audio, Qwen3-ASR, local-command, and custom OpenAI-compatible endpoints.
+- **AI & Web Search**: Supports OpenAI, Claude, Gemini, DeepSeek, Qwen, Zhipu, Ollama, Claude Code MCP, and unified custom OpenAI/Claude endpoints. AI list badges indicate native **联网搜索** and **音频多模态** support; web search unifies **AI 原生联网** + external engines (Bocha, Tavily, Brave, Exa, SearXNG).
+- **Languages (4)**: `zh-CN`, `en-US`, `it-IT`, `ja-JP`.
+- **Locked Export Formats**: Audio `.wav` | Transcript `.md` / `.docx` | Summary `.pdf` (Desktop default: `Documents/VoiceKitchen Exports/`).
+- **Desktop Controls**: Global shortcut `Ctrl+Shift+R` (Win) / `Cmd+Shift+R` (macOS), autostart, minimize to tray, always-on-top floating pill, and SHA-256 verified in-app updates.

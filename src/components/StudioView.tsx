@@ -16,6 +16,7 @@ import {
   RefreshCw,
   ArrowDown,
   RotateCcw,
+  Search,
 } from 'lucide-react';
 import { SUPPORTED_LANGUAGES } from '../config/languages';
 import {
@@ -383,7 +384,10 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   return (
     <div className="flex flex-col h-full gap-3.5">
       {/* 顶部：三子系统状态胶囊 + 4 语言快速选择 */}
-      <div className="vk-glass-chrome rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div
+        data-tour="studio-top-bar"
+        className="vk-glass-chrome rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+      >
         <div className="flex flex-wrap items-center gap-2">
           <span
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium"
@@ -561,14 +565,16 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             className="px-5 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs"
             style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
           >
-            <input
-              type="search"
-              value={segmentQuery}
-              onChange={(e) => setSegmentQuery(e.target.value)}
-              placeholder="筛选本场字幕或译文关键词…"
-              className="px-2.5 py-1 rounded-lg border text-xs w-full sm:w-56"
-              style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)' }}
-            />
+            <label className="vk-search-box flex items-center gap-2 px-3 py-1.5 text-xs w-full sm:w-60">
+              <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-text-tertiary)' }} />
+              <input
+                type="search"
+                value={segmentQuery}
+                onChange={(e) => setSegmentQuery(e.target.value)}
+                placeholder="筛选本场字幕或译文关键词…"
+                className="w-full bg-transparent outline-none"
+              />
+            </label>
             <div className="flex items-center gap-1.5">
               {(
                 [
@@ -582,7 +588,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                   type="button"
                   aria-pressed={speakerFilter === f.id}
                   onClick={() => setSpeakerFilter(f.id)}
-                  className="vk-pressable px-2.5 py-1 rounded-lg font-medium border"
+                  className="vk-pressable px-2.5 py-1 rounded-xl font-medium border"
                   style={{
                     borderColor: speakerFilter === f.id ? 'var(--vk-accent)' : 'var(--vk-border)',
                     background:
@@ -859,7 +865,10 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
       </div>
 
       {/* 底部悬浮控制岛 */}
-      <div className="vk-glass-chrome rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div
+        data-tour="studio-bottom-bar"
+        className="vk-glass-chrome rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+      >
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -867,7 +876,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             onClick={() => updateSettings({ liveSttEnabled: !settings.liveSttEnabled })}
             className="vk-pressable inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border"
             style={{
-              background: settings.liveSttEnabled ? 'var(--vk-accent-soft)' : 'transparent',
+              background: settings.liveSttEnabled ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
               color: settings.liveSttEnabled ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
               borderColor: settings.liveSttEnabled ? 'var(--vk-accent)' : 'var(--vk-border)',
             }}
@@ -881,7 +890,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             onClick={() => updateSettings({ liveTranslateEnabled: !settings.liveTranslateEnabled })}
             className="vk-pressable inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border"
             style={{
-              background: settings.liveTranslateEnabled ? 'var(--vk-indigo-soft)' : 'transparent',
+              background: settings.liveTranslateEnabled ? 'var(--vk-indigo-soft)' : 'var(--vk-surface-subtle)',
               color: settings.liveTranslateEnabled ? 'var(--vk-indigo)' : 'var(--vk-text-secondary)',
               borderColor: settings.liveTranslateEnabled ? 'var(--vk-indigo)' : 'var(--vk-border)',
             }}
@@ -893,7 +902,11 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             type="button"
             onClick={() => void handleOpenPiP()}
             className="vk-pressable inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border"
-            style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
+            style={{
+              background: 'var(--vk-surface-subtle)',
+              borderColor: 'var(--vk-border)',
+              color: 'var(--vk-text-secondary)',
+            }}
             title="开启桌面/浏览器置顶悬浮窗"
           >
             <PictureInPicture2 className="w-4 h-4" />
