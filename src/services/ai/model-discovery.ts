@@ -87,7 +87,20 @@ export function deriveModelsEndpoints(
     '/models',
     '/models',
   );
-  return [{ url: openaiUrl, headers, kind: 'openai' }];
+  const candidates: DerivedModelEndpoint[] = [{ url: openaiUrl, headers, kind: 'openai' }];
+  // 自建网关若只填了根域名（如 http://192.168.1.10:8000），补充 /v1/models 作为备选探测路径
+  if (!/\/v\d+\/models$/i.test(openaiUrl)) {
+    try {
+      const u = new URL(rawEndpoint);
+      const basePath = u.pathname.replace(/\/+$/, '');
+      if (!basePath || basePath === '/') {
+        candidates.push({ url: `${u.origin}/v1/models`, headers, kind: 'openai' });
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return candidates;
 }
 
 function extractModalityArray(raw: Record<string, unknown>): string[] | null {

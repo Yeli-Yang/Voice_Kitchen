@@ -10,6 +10,7 @@ import {
   listAllSearchProviders,
 } from '../../services/provider-registry';
 import { useAppStore } from '../../store/app-store';
+import { useRuntimeStore } from '../../store/runtime-store';
 import { useProviderSlice } from '../../store/useProviderSlice';
 import type { ExternalSearchProviderId, SearchProviderConfig } from '../../types/domain';
 import {
@@ -29,11 +30,14 @@ export function SearchProvidersPanel() {
   const updateCustomSearchProvider = useAppStore((s) => s.updateCustomSearchProvider);
   const deleteCustomSearchProvider = useAppStore((s) => s.deleteCustomSearchProvider);
   const setSearchFailoverChain = useAppStore((s) => s.setSearchFailoverChain);
+  const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
+  const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
 
   const allProviders = listAllSearchProviders(slice, bridge.isDesktop);
   const [selectedKey, setSelectedKey] = useState<string>(
     searchFailoverChain[0] ?? LLM_NATIVE_SEARCH_ID,
   );
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!allProviders.some((p) => p.key === selectedKey)) {
@@ -83,6 +87,9 @@ export function SearchProvidersPanel() {
     } else {
       setSearchFailoverChain([...searchFailoverChain, current.key]);
     }
+    if (recordingStatus !== 'idle' || summarizingSessionId) {
+      setFallbackNotice('当前正在录音或生成总结，联网搜索 Fallback 链的调整将在下一次总结时生效。');
+    }
   };
 
   const handleClearConfig = () => {
@@ -104,6 +111,9 @@ export function SearchProvidersPanel() {
     clearProviderVerifyCache('search', current.key);
     if (inChainIdx >= 0) {
       setSearchFailoverChain(searchFailoverChain.filter((k) => k !== current.key));
+      if (recordingStatus !== 'idle' || summarizingSessionId) {
+        setFallbackNotice('当前正在录音或生成总结，联网搜索 Fallback 链的调整将在下一次总结时生效。');
+      }
     }
   };
 
@@ -173,6 +183,8 @@ export function SearchProvidersPanel() {
       >
         <ProviderDetailHeader
           name={current.name}
+          customNameValue={current.rawName}
+          customNamePlaceholder="自定义搜索"
           isCustom={current.isCustom}
           customNameAriaLabel="自定义搜索名称"
           onCustomNameChange={(name) => updateCustomSearchProvider(current.key, { name })}
@@ -201,6 +213,15 @@ export function SearchProvidersPanel() {
             setSelectedKey(LLM_NATIVE_SEARCH_ID);
           }}
         />
+
+        {fallbackNotice && (
+          <div
+            className="px-3 py-2 rounded-xl text-xs font-medium"
+            style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
+          >
+            {fallbackNotice}
+          </div>
+        )}
 
         {isNative ? (
           <div className="space-y-3 text-xs" style={{ color: 'var(--vk-text-secondary)' }}>

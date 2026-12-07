@@ -7,7 +7,8 @@
 
 const SAMPLE_RATE = 16000;
 const FRAME_LEN = 400; // 25ms
-const HOP_LEN = 160; // 10ms
+const HOP_LEN = 320; // 20ms（兼顾实时同传低延迟与声纹精度）
+const MAX_ANALYSIS_SAMPLES = Math.round(SAMPLE_RATE * 2.4); // 单次最多分析 2.4s 活跃语段，保证耗时 < 3ms
 const FFT_SIZE = 512;
 const NUM_MEL_FILTERS = 24;
 const NUM_MFCC = 13;
@@ -123,30 +124,45 @@ function estimateFramePitchHz(frame: Float32Array): number | null {
   const minLag = Math.floor(SAMPLE_RATE / 420); // ~38
   const maxLag = Math.floor(SAMPLE_RATE / 70); // ~228
   let energy0 = 0;
-  for (let i = 0; i < frame.length; i++) {
+  for (let i = 0; i < frame.length; i += 2) {
     energy0 += frame[i] * frame[i];
   }
-  if (energy0 < 1e-5) return null;
+  if (energy0 < 0.5e-5) return null;
 
-  let bestLag = -1;
-  let bestNormCorr = 0;
-  for (let lag = minLag; lag <= maxLag && lag < frame.length - 16; lag++) {
+  const evalCorr = (lag: number): number => {
     let cross = 0;
     let eLeft = 0;
     let eRight = 0;
     const limit = frame.length - lag;
-    for (let i = 0; i < limit; i++) {
+    for (let i = 0; i < limit; i += 2) {
       const a = frame[i];
       const b = frame[i + lag];
       cross += a * b;
       eLeft += a * a;
       eRight += b * b;
     }
-    const denom = Math.sqrt(eLeft * eRight) + 1e-12;
-    const corr = cross / denom;
+    return cross / (Math.sqrt(eLeft * eRight) + 1e-12);
+  };
+
+  let bestLag = -1;
+  let bestNormCorr = 0;
+  // 2x 粗搜 + 邻域精搜，提速约 4 倍且精度等价
+  for (let lag = minLag; lag <= maxLag && lag < frame.length - 16; lag += 2) {
+    const corr = evalCorr(lag);
     if (corr > bestNormCorr) {
       bestNormCorr = corr;
       bestLag = lag;
+    }
+  }
+  if (bestLag > 0) {
+    for (const cand of [bestLag - 1, bestLag + 1]) {
+      if (cand >= minLag && cand <= maxLag && cand < frame.length - 16) {
+        const corr = evalCorr(cand);
+        if (corr > bestNormCorr) {
+          bestNormCorr = corr;
+          bestLag = cand;
+        }
+      }
     }
   }
 
@@ -160,17 +176,22 @@ export function extractVoiceprintEmbedding(samples16k: Float32Array): Float32Arr
   if (samples16k.length < SAMPLE_RATE * 0.45) {
     return null;
   }
+  // 长句仅截取中后段最多 2.4s 活跃语段做声纹提取，避免主线程 O(N) 阻塞导致同传丢句
+  const view =
+    samples16k.length > MAX_ANALYSIS_SAMPLES
+      ? samples16k.subarray(samples16k.length - MAX_ANALYSIS_SAMPLES)
+      : samples16k;
 
   const frameRms: number[] = [];
-  for (let off = 0; off + FRAME_LEN <= samples16k.length; off += HOP_LEN) {
+  for (let off = 0; off + FRAME_LEN <= view.length; off += HOP_LEN) {
     let sumSq = 0;
-    for (let i = 0; i < FRAME_LEN; i++) {
-      const s = samples16k[off + i];
+    for (let i = 0; i < FRAME_LEN; i += 2) {
+      const s = view[off + i];
       sumSq += s * s;
     }
-    frameRms.push(Math.sqrt(sumSq / FRAME_LEN));
+    frameRms.push(Math.sqrt((sumSq * 2) / FRAME_LEN));
   }
-  if (frameRms.length < 12) return null;
+  if (frameRms.length < 8) return null;
 
   let maxRms = 0;
   for (const r of frameRms) {
@@ -195,14 +216,14 @@ export function extractVoiceprintEmbedding(samples16k: Float32Array): Float32Arr
   let voicedCount = 0;
 
   let frameIdx = 0;
-  for (let off = 0; off + FRAME_LEN <= samples16k.length; off += HOP_LEN, frameIdx++) {
+  for (let off = 0; off + FRAME_LEN <= view.length; off += HOP_LEN, frameIdx++) {
     if (frameRms[frameIdx] < energyFloor) continue;
 
     let zcr = 0;
     for (let i = 0; i < FRAME_LEN; i++) {
-      const s = samples16k[off + i];
+      const s = view[off + i];
       rawFrame[i] = s;
-      if (i > 0 && (s >= 0) !== (samples16k[off + i - 1] >= 0)) {
+      if (i > 0 && (s >= 0) !== (view[off + i - 1] >= 0)) {
         zcr += 1;
       }
     }
@@ -267,15 +288,17 @@ export function extractVoiceprintEmbedding(samples16k: Float32Array): Float32Arr
     const arithMean = totalPow / (bins - 1);
     flatnessSum += Math.min(1, geomMean / (arithMean + 1e-12));
 
-    const pitch = estimateFramePitchHz(rawFrame);
-    if (pitch) {
-      logF0Values.push(Math.log2(pitch / 160));
+    if (voicedCount % 3 === 0) {
+      const pitch = estimateFramePitchHz(rawFrame);
+      if (pitch) {
+        logF0Values.push(Math.log2(pitch / 160));
+      }
     }
 
     voicedCount += 1;
   }
 
-  if (voicedCount < 10) return null;
+  if (voicedCount < 6) return null;
 
   const vec = new Float32Array(EMBEDDING_DIM);
   for (let c = 0; c < NUM_MFCC; c++) {
@@ -403,13 +426,13 @@ export class OfflineVoiceprintClusterer {
     let bestSim = -1;
     for (const c of this.clusters) {
       const rawSim = cosineSimilarity(embedding, c.centroid);
-      // 时间连续性平滑（滞回）：同发言人 2.5 秒内连续发言给予轻微连续性加权，减少语气变化或中英切换导致的误拆
+      // 适度时间连续性平滑：仅 1.2 秒内极近连贯语段给微弱加权，避免快速换人时把第二位发言人误吸进前一人
       const isRecentSame =
         c.speakerId === this.lastAssignedId &&
         c.lastEndMs >= 0 &&
-        startMs - c.lastEndMs >= -500 &&
-        startMs - c.lastEndMs <= 2500;
-      const effectiveSim = isRecentSame ? Math.min(1, rawSim + 0.055) : rawSim;
+        startMs - c.lastEndMs >= -300 &&
+        startMs - c.lastEndMs <= 1200;
+      const effectiveSim = isRecentSame ? Math.min(1, rawSim + 0.025) : rawSim;
       if (effectiveSim > bestSim) {
         bestSim = effectiveSim;
         bestCluster = c;

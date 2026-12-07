@@ -6,9 +6,9 @@ const VAD_FRAME_MS: u64 = 30;
 
 const PRE_ROLL_FRAMES: usize = 10; // 300ms
 const ONSET_FRAMES: usize = 3; // 90ms
-const END_SILENCE_FRAMES: usize = 20; // 600ms
-const SOFT_MAX_FRAMES: usize = 334; // ~10.02s
-const SOFT_PAUSE_FRAMES: usize = 7; // 210ms
+const END_SILENCE_FRAMES: usize = 14; // 420ms（同声传译级快速换人切句）
+const SOFT_MAX_FRAMES: usize = 200; // 6s（长句遇短换气即切分防多句粘连）
+const SOFT_PAUSE_FRAMES: usize = 5; // 150ms
 const HARD_MAX_FRAMES: usize = 500; // 15s
 const MIN_UTTERANCE_FRAMES: usize = 15; // 450ms
 const MIN_SYS_UTTERANCE_FRAMES: usize = 9; // 270ms 系统音短回应保留

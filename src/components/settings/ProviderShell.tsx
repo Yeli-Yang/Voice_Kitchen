@@ -113,6 +113,8 @@ export function ProviderListItem(props: {
 
 export function ProviderDetailHeader(props: {
   name: string;
+  customNameValue?: string;
+  customNamePlaceholder?: string;
   isCustom: boolean;
   customNameAriaLabel: string;
   onCustomNameChange: (name: string) => void;
@@ -137,6 +139,8 @@ export function ProviderDetailHeader(props: {
 }) {
   const {
     name,
+    customNameValue,
+    customNamePlaceholder = '输入名称',
     isCustom,
     customNameAriaLabel,
     onCustomNameChange,
@@ -167,7 +171,8 @@ export function ProviderDetailHeader(props: {
           <input
             type="text"
             aria-label={customNameAriaLabel}
-            value={name}
+            value={customNameValue ?? name}
+            placeholder={customNamePlaceholder}
             onChange={(e) => onCustomNameChange(e.target.value)}
             className="vk-input px-2.5 py-1 rounded-lg text-sm font-semibold"
           />

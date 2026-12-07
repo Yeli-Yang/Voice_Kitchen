@@ -42,7 +42,7 @@
 - **三子系统完全解耦与自动 Fallback**：录音、语音转写 (STT)、AI 大模型与联网搜索相互独立，零配置也能先无损录音，录后可随时「重新转写」或更换 AI 重新总结；完成配置并验证通过的服务商按配置顺序自动加入 Fallback 链（`main` / `fallback：N`）。
 - **内置离线 Whisper 流式逐字上屏 + 多云端 STT**：桌面端默认内嵌静态编译 `whisper-cli` 与 `ggml-base-q5_1.bin`（整包 `<200MB`），支持**本地离线流式逐字上屏**；同时支持 Azure 中国/全球（双轨真流式）、faster-whisper、Groq、OpenAI、xAI Grok Voice、ElevenLabs、Mistral、DeepInfra、科大讯飞、豆包、腾讯云、Qwen-Audio、Qwen3-ASR 与多自定义端点。
 - **多协议 AI、联网核查与合规本地 MCP**：支持 OpenAI / Claude / Gemini / DeepSeek / 通义 / 智谱 / Ollama 本地及自定义 OpenAI/Claude 兼容端点，列表直观标注「联网搜索」与「音频多模态」能力；内置「AI 大模型原生联网」与博查 / Tavily / Brave / Exa / SearXNG 外置搜索 Fallback 链；提供本地 stdio MCP Server（兼容 Claude Code、Cursor、Codex CLI、Gemini CLI 等），不联网、不触碰 OAuth 或反代。
-- **严格锁定导出格式与专属成品目录**：音频导出为无损 **WAV**；转写文本支持 **Markdown (.md)** 与 **Word (.docx)**；AI 总结支持导出 **PDF**；桌面端导出默认落入独立的 **`文档/VoiceKitchen Exports/`** 专属目录，卸载应用时 100% 保留。
+- **严格锁定导出格式与专属成品目录**：音频导出为无损 **WAV**；转写文本支持 **Markdown (.md)**；AI 总结支持导出 **PDF**；桌面端导出默认落入独立的 **`文档/VoiceKitchen Exports/`** 专属目录，卸载应用时 100% 保留。
 - **Apple 风格流体界面与安全自动更新**：基于 Tauri v2 + React 19 + Tailwind CSS + Motion 构建，提供毛玻璃圆角下拉菜单、临界阻尼弹簧开关、桌面上层悬浮字幕胶囊、开机自启、最小化到托盘、全局快捷键 `Ctrl/Cmd + Shift + R` 及带 SHA-256 指纹校验的应用内更新。
 
 ---
@@ -62,22 +62,22 @@
 
 ## 用 AI Agent 一键安装与部署
 
-将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.1/Install_for_Agent.md) 完成下载、校验与安装：
+将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.2/Install_for_Agent.md) 完成下载、校验与安装：
 
 - **本地安装桌面端**：
-  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.1/Install_for_Agent.md，帮我本地安装 Voice Kitchen 客户端。
+  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.2/Install_for_Agent.md，帮我本地安装 Voice Kitchen 客户端。
 - **部署 Web 版到任意静态平台（Cloudflare / Vercel / Netlify 等）**：
-  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.1/Install_for_Agent.md，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
+  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.2/Install_for_Agent.md，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
 - **配置本地 MCP & Skills**：
-  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.1/Install_for_Agent.md，帮我配置 Voice Kitchen 的本地 MCP 服务和配套 Skills。
+  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.2/Install_for_Agent.md，帮我配置 Voice Kitchen 的本地 MCP 服务和配套 Skills。
 - **全套一键部署**：
-  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.1/Install_for_Agent.md，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
+  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.2/Install_for_Agent.md，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
 
 ---
 
 ## 极致纯净卸载（保留已导出成品文件）
 
-Voice Kitchen 承诺**卸载零残留**：除专属导出目录 **`文档/VoiceKitchen Exports/`**（以及你自己另存到任意位置的 **WAV 录音、Markdown (.md)、Word (.docx) 与总结 PDF** 成品文件）外，程序本体、内置模型、应用内缓存录音、模板、配置、API 密钥与开机自启项都会彻底清理干净。
+Voice Kitchen 承诺**卸载零残留**：除专属导出目录 **`文档/VoiceKitchen Exports/`**（以及你自己另存到任意位置的 **WAV 录音、Markdown (.md) 与总结 PDF** 成品文件）外，程序本体、内置模型、应用内缓存录音、模板、配置、API 密钥与开机自启项都会彻底清理干净。
 
 ### Windows（全自动纯净卸载）
 
@@ -94,7 +94,7 @@ Voice Kitchen 承诺**卸载零残留**：除专属导出目录 **`文档/VoiceK
 - 自动将 `/Applications/VoiceKitchen.app` 移入废纸篓并退出（`~/Documents/VoiceKitchen Exports/` 内的成品文件完全保留）。
 
 > [!TIP]
-> 如果你已经直接把 `VoiceKitchen.app` 拖进了废纸篓，可在终端执行这一行命令补清全部残留（不影响已导出的 WAV / MD / DOCX / PDF）：
+> 如果你已经直接把 `VoiceKitchen.app` 拖进了废纸篓，可在终端执行这一行命令补清全部残留（不影响已导出的 WAV / MD / PDF）：
 > ```bash
 > rm -rf ~/Library/Application\ Support/VoiceKitchen ~/Library/Application\ Support/com.voicekitchen.desktop ~/Library/Caches/com.voicekitchen.desktop ~/Library/WebKit/com.voicekitchen.desktop ~/Library/LaunchAgents/*VoiceKitchen*.plist
 > ```

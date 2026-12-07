@@ -15,6 +15,7 @@ import {
   listAllAiProviders,
 } from '../../services/provider-registry';
 import { useAppStore } from '../../store/app-store';
+import { useRuntimeStore } from '../../store/runtime-store';
 import { useProviderSlice } from '../../store/useProviderSlice';
 import type { AiProviderConfig, AiProviderId } from '../../types/domain';
 import {
@@ -40,9 +41,12 @@ export function AiProvidersPanel() {
   const translationAiProviderKey = useAppStore((s) => s.settings.translationAiProviderKey ?? '');
   const updateSettings = useAppStore((s) => s.updateSettings);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
+  const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
 
   const allProviders = listAllAiProviders(slice, bridge.isDesktop);
   const [selectedKey, setSelectedKey] = useState<string>(aiFailoverChain[0] ?? activeAiId);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!allProviders.some((p) => p.key === selectedKey)) {
@@ -121,6 +125,9 @@ export function AiProvidersPanel() {
     } else {
       setAiFailoverChain([...aiFailoverChain, current.key]);
     }
+    if (recordingStatus !== 'idle' || summarizingSessionId) {
+      setFallbackNotice('当前正在录音或生成总结，AI Fallback 链的调整将在下一次录音/总结时生效。');
+    }
   };
 
   const handleClearConfig = () => {
@@ -149,6 +156,9 @@ export function AiProvidersPanel() {
     clearProviderVerifyCache('ai', current.key);
     if (inChainIdx >= 0) {
       setAiFailoverChain(aiFailoverChain.filter((k) => k !== current.key));
+      if (recordingStatus !== 'idle' || summarizingSessionId) {
+        setFallbackNotice('当前正在录音或生成总结，AI Fallback 链的调整将在下一次录音/总结时生效。');
+      }
     }
     if (translationAiProviderKey === current.key) {
       updateSettings({ translationAiProviderKey: '' });
@@ -231,6 +241,8 @@ export function AiProvidersPanel() {
       >
         <ProviderDetailHeader
           name={current.name}
+          customNameValue={current.rawName}
+          customNamePlaceholder="自定义 AI"
           isCustom={current.isCustom}
           customNameAriaLabel="自定义 AI 名称"
           onCustomNameChange={(name) => updateCustomAiProvider(current.key, { name })}
@@ -267,6 +279,15 @@ export function AiProvidersPanel() {
             setSelectedKey(fallbackKey);
           }}
         />
+
+        {fallbackNotice && (
+          <div
+            className="px-3 py-2 rounded-xl text-xs font-medium"
+            style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
+          >
+            {fallbackNotice}
+          </div>
+        )}
 
         {meta.format === 'mcp' ? (
           <div className="text-xs space-y-2.5" style={{ color: 'var(--vk-text-secondary)' }}>
@@ -328,7 +349,16 @@ export function AiProvidersPanel() {
                       拉取中…
                     </span>
                   ) : discoverNote ? (
-                    <span className="vk-text-tertiary text-[11px]">{discoverNote}</span>
+                    <span
+                      className="text-[11px]"
+                      style={{
+                        color: /无法|未获取|失败/.test(discoverNote)
+                          ? 'var(--vk-orange)'
+                          : 'var(--vk-text-tertiary)',
+                      }}
+                    >
+                      {discoverNote}
+                    </span>
                   ) : null}
                 </div>
                 {current.config.cachedModels && current.config.cachedModels.length > 0 && (

@@ -122,6 +122,9 @@ export async function runSessionSummary(params: {
   const store = useAppStore.getState();
   store.updateSettings({ summaryTargetLanguage: params.targetLanguage });
   const bridge = getPlatformBridge();
+  if (runtime.recordingStatus !== 'idle') {
+    throw new Error('录音尚未结束，请先停止录音后再生成总结');
+  }
   const session = store.sessions.find((s) => s.id === params.sessionId);
   if (!session) {
     throw new Error('未找到目标录音会话');

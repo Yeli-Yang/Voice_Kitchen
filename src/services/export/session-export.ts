@@ -4,7 +4,7 @@ import { sanitizeFilename } from '../../utils/time';
 import { getPlatformBridge } from '../platform';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import { exportSummaryToPdf } from './pdf-export';
-import { buildDocxTranscript, buildMarkdownTranscript } from './text-export';
+import { buildMarkdownTranscript } from './text-export';
 
 export async function exportSessionWavFile(
   session: RecordingSession,
@@ -24,16 +24,6 @@ export async function exportSessionMarkdownFile(
   const md = buildMarkdownTranscript(session);
   return await bridge.exportTextFile(`${sanitizeFilename(session.title)}.md`, md, [
     { name: 'Markdown 文档', extensions: ['md'] },
-  ]);
-}
-
-export async function exportSessionDocxFile(
-  session: RecordingSession,
-  bridge: PlatformBridge = getPlatformBridge(),
-): Promise<boolean> {
-  const bytes = await buildDocxTranscript(session);
-  return await bridge.exportBinaryFile(`${sanitizeFilename(session.title)}.docx`, bytes, [
-    { name: 'Word 文档', extensions: ['docx'] },
   ]);
 }
 

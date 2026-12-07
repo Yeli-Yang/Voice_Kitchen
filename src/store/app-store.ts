@@ -71,7 +71,7 @@ export function evaluateStoreCapabilities(
   if (sttReady && aiReady) {
     modeLabel = aiMultimodal ? '全能模式（STT 字幕 + 音频多模态 AI）' : '全能模式（STT 字幕 + 文本 AI）';
   } else if (sttReady) {
-    modeLabel = '仅 STT 模式（实时字幕 + MD/DOCX 导出）';
+    modeLabel = '仅 STT 模式（实时字幕 + MD 导出）';
   } else if (aiReady && aiMultimodal) {
     modeLabel = '直传音频 AI 模式（无需 STT 即可实时翻译与总结）';
   } else if (claudeMcpEnabled) {
@@ -169,6 +169,7 @@ interface AppState {
     clearTranslation?: boolean,
   ) => void;
   updateSegmentText: (sessionId: string, segmentId: string, text: string, translation?: string) => void;
+  updateSegmentSpeaker: (sessionId: string, segmentId: string, speakerId: string, speakerLabel: string) => void;
   updateSegmentTranslation: (sessionId: string, segmentId: string, translation: string) => void;
   clearSegmentPendingTranslation: (sessionId: string, segmentId: string) => void;
   updateSessionSummary: (
@@ -665,6 +666,21 @@ export const useAppStore = create<AppState>()(
                           text,
                           ...(translation !== undefined ? { translation } : {}),
                         }
+                      : seg,
+                  ),
+                }
+              : s,
+          ),
+        })),
+      updateSegmentSpeaker: (sessionId, segmentId, speakerId, speakerLabel) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  segments: s.segments.map((seg) =>
+                    seg.id === segmentId
+                      ? { ...seg, speakerId, speakerLabel }
                       : seg,
                   ),
                 }

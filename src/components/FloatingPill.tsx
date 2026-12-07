@@ -78,6 +78,7 @@ export function FloatingPill({
 
   const pillListRef = useRef<HTMLDivElement | null>(null);
   const pillStickBottomRef = useRef(true);
+  const pillProgrammaticScrollUntilRef = useRef(0);
   const pillAutoReturnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [pillShowScrollBottom, setPillShowScrollBottom] = useState(false);
 
@@ -150,6 +151,7 @@ export function FloatingPill({
 
   const pillScrollToBottom = () => {
     clearPillAutoReturn();
+    pillProgrammaticScrollUntilRef.current = Date.now() + 300;
     const el = pillListRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
@@ -166,6 +168,7 @@ export function FloatingPill({
   };
 
   const handlePillListScroll = () => {
+    if (Date.now() < pillProgrammaticScrollUntilRef.current) return;
     const el = pillListRef.current;
     if (!el) return;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
@@ -230,81 +233,83 @@ export function FloatingPill({
 
   const fullWidth = isStandaloneWindow || isPipWindow;
 
-  // 缩小态（单句翻译形态）展示内容：优先展示最新一句的译文（未开翻译或同语种免译时展示最新原文）
+  const handleDragPointerDown = (e: React.PointerEvent) => {
+    if (!isStandaloneWindow || e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, textarea, [data-no-drag="true"]')) return;
+    void import('@tauri-apps/api/window').then(({ getCurrentWindow }) =>
+      getCurrentWindow().startDragging(),
+    );
+  };
+
+  // 缩小态（双行动态字幕形态）：
+  // - 开启翻译且当前句有译文：第 1 行原文 + 第 2 行译文
+  // - 否则：2 行原文（line-clamp-2）
   const latestInterim =
     interimSegments.length > 0
       ? interimSegments.reduce((a, b) => (b.updatedAt >= a.updatedAt ? b : a))
       : null;
   const latestFinal = recentSegments.length > 0 ? recentSegments[recentSegments.length - 1] : null;
   const compactSubtitle = (() => {
-    if (latestInterim) {
-      const display =
-        liveTranslateEnabled && latestInterim.translation
-          ? latestInterim.translation
-          : latestInterim.text;
-      return {
-        text: display,
-        speakerLabel: latestInterim.speakerLabel,
-        isMe: latestInterim.speakerRole === 'me',
-        isLive: true,
-      };
-    }
-    if (latestFinal) {
-      const display =
-        liveTranslateEnabled && latestFinal.translation
-          ? latestFinal.translation
-          : latestFinal.text;
-      return {
-        text: display,
-        speakerLabel: latestFinal.speakerLabel,
-        isMe: latestFinal.speakerRole === 'me',
-        isLive: false,
-      };
-    }
-    return null;
+    const source = latestInterim ?? latestFinal;
+    if (!source) return null;
+    const translation =
+      liveTranslateEnabled && source.translation?.trim() ? source.translation.trim() : '';
+    return {
+      text: source.text,
+      translation,
+      speakerLabel: source.speakerLabel,
+      isMe: source.speakerRole === 'me',
+      isLive: source === latestInterim,
+    };
   })();
 
-  return (
-    <motion.div
-      layout
-      transition={APPLE_SPRING_CRISP}
-      className="vk-glass-pill overflow-hidden select-none"
-      style={{
-        borderRadius: expanded ? 22 : 9999,
+  const containerClassName = isStandaloneWindow
+    ? 'vk-overlay-surface h-full w-full flex flex-col overflow-hidden select-none'
+    : 'vk-glass-pill overflow-hidden select-none';
+  const containerStyle: React.CSSProperties = isStandaloneWindow
+    ? { borderRadius: 20 }
+    : {
+        borderRadius: expanded ? 22 : 24,
         width: fullWidth ? '100%' : 'min(28.5rem, 92vw)',
-      }}
-      data-tauri-drag-region={isStandaloneWindow ? 'true' : undefined}
-    >
-      {/* 顶部栏：放大态显示波形与控制，缩小态直接呈现半透明单句字幕/翻译条 */}
+      };
+
+  const innerContent = (
+    <>
+      {/* 顶部栏：放大态显示波形与控制，缩小态呈现 2 行动态双语/原文字幕条 */}
       <div
-        className="flex items-center justify-between gap-2.5 px-3.5 py-2.5"
-        data-tauri-drag-region={isStandaloneWindow ? 'true' : undefined}
+        onPointerDown={handleDragPointerDown}
+        className={`flex items-center justify-between gap-2.5 px-3.5 ${
+          expanded ? 'py-2.5' : 'py-2 min-h-[72px]'
+        } ${isStandaloneWindow ? 'cursor-grab active:cursor-grabbing' : ''}`}
       >
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <span
-            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-              recordingStatus === 'recording' ? 'animate-pulse motion-reduce:animate-none' : ''
-            }`}
-            style={{
-              background:
-                recordingStatus === 'recording'
-                  ? 'var(--vk-red)'
-                  : recordingStatus === 'paused'
-                    ? 'var(--vk-orange)'
-                    : 'var(--vk-text-tertiary)',
-            }}
-          />
-          <span
-            className="font-mono text-xs font-semibold tabular-nums shrink-0"
-            style={nearLimit ? { color: 'var(--vk-orange)' } : undefined}
-            title={
-              nearLimit
-                ? `即将达到 2 小时上限，剩余 ${formatTimestamp(remainingMs)}`
-                : '单次录音最长 2 小时'
-            }
-          >
-            {formatTimestamp(recordingDurationMs)}
-          </span>
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                recordingStatus === 'recording' ? 'animate-pulse motion-reduce:animate-none' : ''
+              }`}
+              style={{
+                background:
+                  recordingStatus === 'recording'
+                    ? 'var(--vk-red)'
+                    : recordingStatus === 'paused'
+                      ? 'var(--vk-orange)'
+                      : 'var(--vk-text-tertiary)',
+              }}
+            />
+            <span
+              className="font-mono text-xs font-semibold tabular-nums shrink-0"
+              style={nearLimit ? { color: 'var(--vk-orange)' } : undefined}
+              title={
+                nearLimit
+                  ? `即将达到 2 小时上限，剩余 ${formatTimestamp(remainingMs)}`
+                  : '单次录音最长 2 小时'
+              }
+            >
+              {formatTimestamp(recordingDurationMs)}
+            </span>
+          </div>
 
           {expanded ? (
             <WaveformVisualizer
@@ -315,22 +320,57 @@ export function FloatingPill({
               compact
             />
           ) : compactSubtitle ? (
-            <div className="min-w-0 flex-1 flex items-center gap-1.5 text-xs">
-              <span
-                className="w-1.5 h-1.5 rounded-full shrink-0"
-                style={{
-                  background: compactSubtitle.isMe ? 'var(--vk-accent)' : 'var(--vk-indigo)',
-                }}
-                title={compactSubtitle.speakerLabel}
-              />
-              <span
-                className={`truncate font-semibold leading-snug tracking-[0.01em] ${compactSubtitle.isLive ? 'opacity-85' : ''}`}
-                style={{ color: 'var(--vk-text-primary)' }}
+            compactSubtitle.translation ? (
+              <div
+                className="min-w-0 flex-1 flex flex-col justify-center gap-0.5"
+                title={`${compactSubtitle.speakerLabel}: ${compactSubtitle.text}\n${compactSubtitle.translation}`}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{
+                      background: compactSubtitle.isMe ? 'var(--vk-accent)' : 'var(--vk-indigo)',
+                    }}
+                  />
+                  <span
+                    className={`truncate text-[12px] font-medium leading-[1.35] ${
+                      compactSubtitle.isLive ? 'opacity-80' : ''
+                    }`}
+                    style={{ color: 'var(--vk-text-primary)' }}
+                  >
+                    {compactSubtitle.text}
+                  </span>
+                </div>
+                <div
+                  className={`truncate text-[12px] font-semibold leading-[1.35] pl-3 ${
+                    compactSubtitle.isLive ? 'opacity-85' : ''
+                  }`}
+                  style={{ color: 'var(--vk-indigo)' }}
+                >
+                  {compactSubtitle.translation}
+                </div>
+              </div>
+            ) : (
+              <div
+                className="min-w-0 flex-1 flex items-start gap-1.5"
                 title={`${compactSubtitle.speakerLabel}: ${compactSubtitle.text}`}
               >
-                {compactSubtitle.text}
-              </span>
-            </div>
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0 mt-[6px]"
+                  style={{
+                    background: compactSubtitle.isMe ? 'var(--vk-accent)' : 'var(--vk-indigo)',
+                  }}
+                />
+                <span
+                  className={`line-clamp-2 text-[12px] font-medium leading-[1.38] ${
+                    compactSubtitle.isLive ? 'opacity-85' : ''
+                  }`}
+                  style={{ color: 'var(--vk-text-primary)' }}
+                >
+                  {compactSubtitle.text}
+                </span>
+              </div>
+            )
           ) : (
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <WaveformVisualizer
@@ -344,13 +384,13 @@ export function FloatingPill({
                 className="text-[11px] truncate"
                 style={{ color: 'var(--vk-text-tertiary)' }}
               >
-                {liveTranslateEnabled ? '等待单句同传译文…' : '等待实时字幕…'}
+                {liveTranslateEnabled ? '等待双语实时字幕…' : '等待实时字幕…'}
               </span>
             </div>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0" data-no-drag="true">
           {recordingStatus === 'idle' ? (
             <button
               type="button"
@@ -568,6 +608,25 @@ export function FloatingPill({
           </motion.div>
         )}
       </AnimatePresence>
+    </>
+  );
+
+  if (isStandaloneWindow) {
+    return (
+      <div className={containerClassName} style={containerStyle}>
+        {innerContent}
+      </div>
+    );
+  }
+
+  return (
+    <motion.div
+      layout
+      transition={APPLE_SPRING_CRISP}
+      className={containerClassName}
+      style={containerStyle}
+    >
+      {innerContent}
     </motion.div>
   );
 }

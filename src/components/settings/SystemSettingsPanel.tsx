@@ -20,8 +20,8 @@ export function SystemSettingsPanel() {
     if (purging) return;
     const confirmed = window.confirm(
       isMac
-        ? '确定执行 macOS 一键纯净卸载吗？\n\n将关闭开机自启动、彻底清空应用内部缓存录音、模板、配置与保存的 API 密钥，并自动把 VoiceKitchen.app 移入废纸篓后退出。\n（存放在「文档/VoiceKitchen Exports」或任意位置已导出的 WAV / MD / DOCX / PDF 成品文件不受任何影响）'
-        : '确定彻底清理所有本地数据吗？\n\n将关闭开机自启动，并删除应用内缓存的录音、逐字稿、模板、配置与保存的 API 密钥。\n（存放在「文档/VoiceKitchen Exports」或任意位置已导出的 WAV / MD / DOCX / PDF 成品文件不受任何影响）',
+        ? '确定执行 macOS 一键纯净卸载吗？\n\n将关闭开机自启动、彻底清空应用内部缓存录音、模板、配置与保存的 API 密钥，并自动把 VoiceKitchen.app 移入废纸篓后退出。\n（存放在「文档/VoiceKitchen Exports」或任意位置已导出的 WAV / MD / PDF 成品文件不受任何影响）'
+        : '确定彻底清理所有本地数据吗？\n\n将关闭开机自启动，并删除应用内缓存的录音、逐字稿、模板、配置与保存的 API 密钥。\n（存放在「文档/VoiceKitchen Exports」或任意位置已导出的 WAV / MD / PDF 成品文件不受任何影响）',
     );
     if (!confirmed) return;
     setErrMsg(null);

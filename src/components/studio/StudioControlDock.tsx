@@ -1,6 +1,5 @@
 import {
   Captions,
-  Download,
   FileAudio,
   FileText,
   Languages,
@@ -34,7 +33,7 @@ interface StudioControlDockProps {
   onRetranscribe: () => void;
   onRestorePrevious: () => void;
   onExportWav: () => void;
-  onExportText: (format: 'md' | 'docx') => void;
+  onExportMd: () => void;
   onSummaryOrPdf: () => void;
 }
 
@@ -53,7 +52,7 @@ export function StudioControlDock({
   onRetranscribe,
   onRestorePrevious,
   onExportWav,
-  onExportText,
+  onExportMd,
   onSummaryOrPdf,
 }: StudioControlDockProps) {
   return (
@@ -215,24 +214,13 @@ export function StudioControlDock({
         <button
           type="button"
           disabled={!activeSession || recordingStatus !== 'idle'}
-          onClick={() => onExportText('md')}
+          onClick={onExportMd}
           className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
           style={{ borderColor: 'var(--vk-border)' }}
-          title={recordingStatus !== 'idle' ? '录音结束后可导出' : '导出 Markdown 转写稿'}
+          title={recordingStatus !== 'idle' ? '录音结束后可导出' : '导出 Markdown (.md)'}
         >
           <FileText className="w-3.5 h-3.5" />
           MD
-        </button>
-        <button
-          type="button"
-          disabled={!activeSession || recordingStatus !== 'idle'}
-          onClick={() => onExportText('docx')}
-          className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
-          style={{ borderColor: 'var(--vk-border)' }}
-          title={recordingStatus !== 'idle' ? '录音结束后可导出' : '导出 Word (.docx) 转写稿'}
-        >
-          <Download className="w-3.5 h-3.5" />
-          DOCX
         </button>
         <button
           type="button"

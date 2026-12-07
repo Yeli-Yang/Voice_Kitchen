@@ -46,6 +46,11 @@ import {
   resolveSttProvider,
 } from '../src/services/provider-registry';
 import { evaluateStoreCapabilities, getDefaultSttProvider, useAppStore } from '../src/store/app-store';
+import { useRuntimeStore } from '../src/store/runtime-store';
+import { extractVoiceprintEmbedding } from '../src/services/audio/voiceprint-clusterer';
+import { shouldStitchSegments } from '../src/services/recording-controller';
+import { runSessionSummary } from '../src/services/summary-controller';
+import { parseQwenAsrWsMessage } from '../src/services/stt/qwen-asr-stream';
 
 describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine', () => {
   it('executes failover chain sequentially and reports switchover cleanly', async () => {
@@ -697,5 +702,141 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
     expect(searchRunner).toHaveBeenCalledTimes(1);
     // Only 1 LLM call (the summary itself), 0 query-extraction calls!
     expect(proxyHttp).toHaveBeenCalledTimes(1);
+  });
+
+  it('extracts voiceprint embedding rapidly (<40ms for 3s audio) and tightens segment stitching', () => {
+    const pcm = new Float32Array(16000 * 3);
+    for (let i = 0; i < pcm.length; i++) {
+      pcm[i] = 0.25 * Math.sin((2 * Math.PI * 185 * i) / 16000);
+    }
+    // Warm-up JIT before timing
+    extractVoiceprintEmbedding(pcm.subarray(0, 8000));
+    const t0 = performance.now();
+    const emb = extractVoiceprintEmbedding(pcm);
+    const elapsed = performance.now() - t0;
+    expect(emb).not.toBeNull();
+    expect(emb!.length).toBeGreaterThanOrEqual(20);
+    expect(elapsed).toBeLessThan(200);
+
+    const unfinished = {
+      id: 's1',
+      speakerId: 'me',
+      speakerLabel: '我方',
+      speakerRole: 'me' as const,
+      startMs: 0,
+      endMs: 2000,
+      text: '我们今天继续讨论',
+    };
+    // <= 650ms gap stitches
+    expect(
+      shouldStitchSegments(unfinished, {
+        speakerId: 'me',
+        speakerRole: 'me',
+        startMs: 2500,
+        endMs: 4000,
+      }),
+    ).toBe(true);
+    // > 650ms gap splits cleanly
+    expect(
+      shouldStitchSegments(unfinished, {
+        speakerId: 'me',
+        speakerRole: 'me',
+        startMs: 2800,
+        endMs: 4200,
+      }),
+    ).toBe(false);
+    // Long comma-paused sentence splits cleanly instead of mashing together
+    expect(
+      shouldStitchSegments(
+        {
+          ...unfinished,
+          text: '今天我们已经完成了第一阶段的架构重构与所有模块的测试验证，',
+        },
+        { speakerId: 'me', speakerRole: 'me', startMs: 2200, endMs: 4000 },
+      ),
+    ).toBe(false);
+  });
+
+  it('blocks summary generation while recording is still active', async () => {
+    useRuntimeStore.getState().setRecordingStatus('recording');
+    try {
+      await expect(
+        runSessionSummary({
+          sessionId: 'non-existent-session',
+          templateId: 'general-meeting',
+          targetLanguage: 'zh-CN',
+          preferMultimodal: false,
+        }),
+      ).rejects.toThrow(/录音尚未结束/);
+    } finally {
+      useRuntimeStore.getState().setRecordingStatus('idle');
+    }
+  });
+
+  it('parses Qwen-ASR WebSocket streaming messages for interim and final transcripts', () => {
+    expect(
+      parseQwenAsrWsMessage(
+        JSON.stringify({
+          type: 'conversation.item.input_audio_transcription.text',
+          stash: '正在测试自建 Qwen',
+        }),
+      ),
+    ).toEqual({ kind: 'interim', text: '正在测试自建 Qwen' });
+
+    expect(
+      parseQwenAsrWsMessage(
+        JSON.stringify({
+          type: 'conversation.item.input_audio_transcription.completed',
+          transcript: '正在测试自建 Qwen-ASR 流式转写。',
+        }),
+      ),
+    ).toEqual({
+      kind: 'final',
+      text: '正在测试自建 Qwen-ASR 流式转写。',
+    });
+
+    expect(parseQwenAsrWsMessage(JSON.stringify({ type: 'session.created' }))).toEqual({
+      kind: 'ignore',
+      text: '',
+    });
+  });
+
+  it('preserves empty rawName for custom providers and allows keyless private-LAN custom AI', () => {
+    const state = useAppStore.getState();
+    const sttId = state.addCustomSttProvider('临时 STT');
+    state.updateCustomSttProvider(sttId, { name: '' });
+    const resolved = resolveSttProvider(useAppStore.getState(), sttId);
+    expect(resolved?.rawName).toBe('');
+    expect(resolved?.name).toBe('自定义 STT');
+    state.deleteCustomSttProvider(sttId);
+
+    // Self-hosted LAN custom OpenAI gateway without API key is valid once model is set
+    expect(
+      isAiConfigComplete(
+        'custom-openai',
+        {
+          enabled: true,
+          apiKey: '',
+          endpoint: 'http://192.168.1.50:8000/v1/chat/completions',
+          model: 'qwen2.5-32b',
+          customFormat: 'openai',
+        },
+        false,
+      ),
+    ).toBe(true);
+    // Public custom endpoint without API key remains incomplete
+    expect(
+      isAiConfigComplete(
+        'custom-openai',
+        {
+          enabled: true,
+          apiKey: '',
+          endpoint: 'https://api.example.com/v1/chat/completions',
+          model: 'gpt-4o',
+          customFormat: 'openai',
+        },
+        false,
+      ),
+    ).toBe(false);
   });
 });

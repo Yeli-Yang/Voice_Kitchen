@@ -52,7 +52,7 @@ import {
 } from '../src/services/ai/web-search';
 import { DualChannelVadSegmenter, VAD_FRAME_SAMPLES } from '../src/services/audio/vad-segmenter';
 import { decodeWavTo16kStereo, encodeStereoWav } from '../src/services/audio/wav-encoder';
-import { buildDocxTranscript, buildMarkdownTranscript } from '../src/services/export/text-export';
+import { buildMarkdownTranscript } from '../src/services/export/text-export';
 import type { PlatformBridge } from '../src/services/platform/platform-bridge';
 import * as platformIndex from '../src/services/platform';
 import {
@@ -826,7 +826,7 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     ).rejects.toThrow(/context_length_exceeded/);
     expect(externalCalled).toBe(false);
 
-    // N15: Markdown & DOCX export exclude speakerId === 'system' from dialogue turns
+    // N15: Markdown export excludes speakerId === 'system' from dialogue turns
     const sessionForExport = {
       id: 'rec-sys-filter',
       title: '系统过滤测试',
@@ -844,8 +844,6 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     const md = buildMarkdownTranscript(sessionForExport);
     expect(md).toContain('请重点确认生产环境发布检查清单。');
     expect(md).not.toContain('系统提示');
-    const docx = await buildDocxTranscript(sessionForExport);
-    expect(docx.byteLength).toBeGreaterThan(500);
   });
 
   it('keeps stereo channels discrete for retranscription, backs up segments, clears pendingTranslation, and serves static AudioWorklet', () => {

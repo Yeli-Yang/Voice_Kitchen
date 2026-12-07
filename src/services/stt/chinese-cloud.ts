@@ -3,6 +3,7 @@ import { getSttProviderMeta } from '../../config/stt-providers';
 import { formatHttpProviderError } from '../../utils/http-error';
 import { uint8ArrayToBase64 } from '../audio/wav-encoder';
 import type { PlatformBridge } from '../platform/platform-bridge';
+import { transcribeWithRestMultipart } from './openai-compat';
 import type { SttTranscribeOptions, SttTranscribeResult } from './types';
 
 /**
@@ -25,15 +26,22 @@ export async function transcribeWithChineseCloud(
     const url = config.endpoint.trim() || meta.defaultEndpoint!;
     const model = config.model.trim();
     if (!model) {
-      throw new Error(`请先输入 ${meta.name} 的模型名称，或点击「从端点拉取模型」选择语音模型`);
+      throw new Error(`请先输入 ${meta.name} 的模型名称，或从端点拉取模型`);
+    }
+    // 自建 Qwen-ASR 若使用 OpenAI Whisper 兼容的 /audio/transcriptions 端点，自动走 multipart 协议
+    if (/\/audio\/transcriptions(?:$|\?)/i.test(url)) {
+      return await transcribeWithRestMultipart(options, bridge);
+    }
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (config.apiKey.trim()) {
+      headers.Authorization = `Bearer ${config.apiKey.trim()}`;
     }
     const resp = await bridge.proxyHttp({
       url,
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${config.apiKey.trim()}`,
-        'Content-Type': 'application/json',
-      },
+      headers,
       bodyText: JSON.stringify({
         model,
         messages: [

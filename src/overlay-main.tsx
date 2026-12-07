@@ -36,7 +36,7 @@ function OverlayRoot() {
   }, []);
 
   return (
-    <div className="p-1.5">
+    <div className="h-full w-full">
       <FloatingPill isStandaloneWindow />
     </div>
   );

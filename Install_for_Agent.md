@@ -9,7 +9,7 @@ license: MIT
 compatibility: Windows 10/11 (x64), macOS 14.2+ (arm64/x64), Node.js >= 20 (MCP/Web/source build), Rust stable (source desktop build only).
 metadata:
   author: Yeli-Yang
-  version: "1.3.1"
+  version: "1.3.2"
   repo: "https://github.com/Yeli-Yang/Voice_Kitchen"
   raw_url: "https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/main/Install_for_Agent.md"
   releases_api: "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest"
@@ -45,7 +45,7 @@ Always default to these stable, OS-idiomatic locations unless the user explicitl
 | **Desktop App Binary** | `%LOCALAPPDATA%\VoiceKitchen\` (NSIS default) | `/Applications/VoiceKitchen.app` | Standard per-user (Win) / Applications (macOS) |
 | **Local MCP Server** | `%LOCALAPPDATA%\VoiceKitchen\mcp\` | `~/Library/Application Support/VoiceKitchen/mcp/` | Must be a permanent absolute path; never `/tmp` |
 | **Shared Session Data** | `%APPDATA%\VoiceKitchen\sessions\` | `~/Library/Application Support/VoiceKitchen/sessions/` | Shared by Desktop App & MCP; override via `VOICE_KITCHEN_DATA_DIR` |
-| **User Exported Files** | `%USERPROFILE%\Documents\VoiceKitchen Exports\` | `~/Documents/VoiceKitchen Exports/` | WAV / MD / DOCX / PDF deliverables; **100% preserved on uninstall** |
+| **User Exported Files** | `%USERPROFILE%\Documents\VoiceKitchen Exports\` | `~/Documents/VoiceKitchen Exports/` | WAV / MD / PDF deliverables; **100% preserved on uninstall** |
 | **Source Repo (if needed)** | `%USERPROFILE%\Projects\Voice_Kitchen` | `~/Projects/Voice_Kitchen` | Only needed for source builds or Cloudflare Workers deploy |
 
 ### Agent Skills Target Directories (for `voice-summary` & `voice-live-translate`)
@@ -315,7 +315,7 @@ Either download & verify `voice-kitchen-web-v*.zip` from latest Release and extr
 
 ## Task 4: Pure Uninstall (Zero Residue, Preserves Exports)
 
-All exported user files (`~/Documents/VoiceKitchen Exports/` and any user-saved `.wav`, `.md`, `.docx`, `.pdf`) are **always preserved**.
+All exported user files (`~/Documents/VoiceKitchen Exports/` and any user-saved `.wav`, `.md`, `.pdf`) are **always preserved**.
 
 - **Windows**: Uninstall **VoiceKitchen** via `Settings → Apps → Installed apps`. The NSIS post-uninstall hook (`NSIS_HOOK_POSTUNINSTALL`) automatically removes the app, bundled Whisper model, `HKCU\...\Run\VoiceKitchen` autostart key, and `%APPDATA%\VoiceKitchen` / `%LOCALAPPDATA%\com.voicekitchen.desktop` / `%APPDATA%\com.voicekitchen.desktop`.
 - **macOS**: Open Voice Kitchen → `服务与配置 → 系统` → click **「一键纯净卸载」** (disables LaunchAgent autostart, clears `~/Library/` app data/caches/keys, and moves `/Applications/VoiceKitchen.app` to Trash).
@@ -348,5 +348,5 @@ All exported user files (`~/Documents/VoiceKitchen Exports/` and any user-saved 
 - **STT Defaults & Streaming**: Desktop defaults to built-in offline **Local Whisper** (zero key, supports local incremental streaming subtitles); Web defaults to **Azure China** (supports dual-track true streaming). Also supports Azure Global, faster-whisper, Groq, OpenAI, xAI Grok Voice, ElevenLabs, Mistral, DeepInfra, iFlytek, Doubao, Tencent, Qwen-Audio, Qwen3-ASR, local-command, and custom OpenAI-compatible endpoints.
 - **AI & Web Search**: Supports OpenAI, Claude, Gemini, DeepSeek, Qwen, Zhipu, Ollama, Claude Code MCP, and unified custom OpenAI/Claude endpoints. AI list badges indicate native **联网搜索** and **音频多模态** support; web search unifies **AI 原生联网** + external engines (Bocha, Tavily, Brave, Exa, SearXNG).
 - **Languages (4)**: `zh-CN`, `en-US`, `it-IT`, `ja-JP`.
-- **Locked Export Formats**: Audio `.wav` | Transcript `.md` / `.docx` | Summary `.pdf` (Desktop default: `Documents/VoiceKitchen Exports/`).
+- **Locked Export Formats**: Audio `.wav` | Transcript `.md` | Summary `.pdf` (Desktop default: `Documents/VoiceKitchen Exports/`).
 - **Desktop Controls**: Global shortcut `Ctrl+Shift+R` (Win) / `Cmd+Shift+R` (macOS), autostart, minimize to tray, always-on-top floating pill, and SHA-256 verified in-app updates.

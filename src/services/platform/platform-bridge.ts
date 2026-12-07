@@ -39,6 +39,7 @@ export interface PlatformBridge {
     onLevels: (micLevel: number, sysLevel: number, durationMs: number) => void;
     onStatus?: (message: string) => void;
     onError?: (message: string) => void;
+    onFatalPressure?: (message: string) => void;
   }) => Promise<void>;
   pauseCapture: () => Promise<void>;
   resumeCapture: () => Promise<void>;

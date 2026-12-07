@@ -5,7 +5,6 @@ import {
   FileDown,
   Trash2,
   Play,
-  Download,
   Sparkles,
   Search,
   Edit3,
@@ -14,7 +13,6 @@ import {
 } from 'lucide-react';
 import { getLanguageOption, getSourceLanguageLabel } from '../config/languages';
 import {
-  exportSessionDocxFile,
   exportSessionMarkdownFile,
   exportSessionSummaryPdf,
   exportSessionWavFile,
@@ -148,15 +146,6 @@ export function HistoryView() {
     }
   };
 
-  const handleExportDocx = async (session: RecordingSession) => {
-    try {
-      const ok = await exportSessionDocxFile(session, bridge);
-      setNotice(ok ? `已导出 ${session.title}.docx` : '已取消导出 Word');
-    } catch (err) {
-      setNotice(`导出 DOCX 失败：${err instanceof Error ? err.message : String(err)}`);
-    }
-  };
-
   const handleRetranscribe = async (session: RecordingSession) => {
     if (retranscribingSessionId) return;
     if (
@@ -257,7 +246,7 @@ export function HistoryView() {
         <div>
           <h2 className="vk-section-title text-lg">历史录音与导出</h2>
           <p className="text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
-            音频锁定导出为无损 WAV；转写文本支持 Markdown (.md) 与 Word (.docx)；总结报告支持导出 PDF。
+            音频导出为无损 WAV；转写导出为 Markdown (.md)；总结导出为 PDF。
           </p>
         </div>
 
@@ -540,14 +529,6 @@ export function HistoryView() {
                   >
                     <FileText className="w-3.5 h-3.5" /> MD
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleExportDocx(session)}
-                    className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
-                    style={{ borderColor: 'var(--vk-border)' }}
-                  >
-                    <Download className="w-3.5 h-3.5" /> DOCX
-                  </button>
                   {session.summaryMarkdown ? (
                     <button
                       type="button"
@@ -560,11 +541,13 @@ export function HistoryView() {
                   ) : (
                     <button
                       type="button"
+                      disabled={recordingStatus !== 'idle'}
                       onClick={() => {
                         setActiveSessionId(session.id);
                         setActiveTab('summary');
                       }}
-                      className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
+                      title={recordingStatus !== 'idle' ? '录音结束后可生成总结' : '前往总结工坊'}
+                      className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
                       style={{ borderColor: 'var(--vk-accent)', color: 'var(--vk-accent)' }}
                     >
                       <Sparkles className="w-3.5 h-3.5" /> 去总结

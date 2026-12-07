@@ -88,9 +88,12 @@ body,
   padding: 0;
 }
 
+html:has(body.overlay-body),
 body.overlay-body,
 body.overlay-body #overlay-root {
   background: transparent !important;
+  height: 100%;
+  width: 100%;
   overflow: hidden;
   user-select: none;
 }
@@ -131,6 +134,39 @@ body.overlay-body #overlay-root {
   -webkit-backdrop-filter: blur(24px) saturate(180%);
   border: 1px solid var(--vk-border);
   box-shadow: inset 0 1px 0 var(--vk-border-highlight), var(--vk-shadow-lg);
+}
+
+/* Standalone OS overlay window: edge-to-edge translucent glass without clipped outer shadow */
+.vk-overlay-surface {
+  background: rgba(250, 250, 252, 0.9);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(60, 60, 67, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+:root[data-theme="dark"] .vk-overlay-surface {
+  background: rgba(26, 26, 30, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+@keyframes vk-ring-drain {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: 43.98;
+  }
+}
+
+.vk-countdown-ring {
+  animation: vk-ring-drain 10s linear forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vk-countdown-ring {
+    animation-duration: 10s;
+  }
 }
 
 /* Unified elevated frosted-glass popover for dropdowns & floating tour cards */

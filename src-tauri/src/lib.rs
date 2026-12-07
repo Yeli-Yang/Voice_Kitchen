@@ -7,7 +7,7 @@ pub mod updater;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, LogicalSize, Manager, Size, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -48,7 +48,7 @@ fn set_minimize_to_tray(state: tauri::State<AppRuntimeState>, enabled: bool) {
 fn set_overlay_visible(app: tauri::AppHandle, visible: bool, expanded: bool) -> Result<(), String> {
     if let Some(overlay) = app.get_webview_window("overlay") {
         if visible {
-            let (w, h) = if expanded { (460.0, 320.0) } else { (460.0, 58.0) };
+            let (w, h) = if expanded { (460.0, 320.0) } else { (460.0, 76.0) };
             let _ = overlay.set_size(Size::Logical(LogicalSize { width: w, height: h }));
             let _ = overlay.show();
         } else {
@@ -141,6 +141,7 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
@@ -169,14 +170,18 @@ pub fn run() {
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
                         ..
                     } = event
                     {
                         let app = tray.app_handle();
                         if let Some(w) = app.get_webview_window("main") {
-                            if w.is_visible().unwrap_or(false) {
+                            let is_visible = w.is_visible().unwrap_or(false);
+                            let is_minimized = w.is_minimized().unwrap_or(false);
+                            if is_visible && !is_minimized {
                                 let _ = w.hide();
                             } else {
+                                let _ = w.unminimize();
                                 let _ = w.show();
                                 let _ = w.set_focus();
                             }

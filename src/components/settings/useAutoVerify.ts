@@ -338,50 +338,70 @@ export function useAiAutoVerify(params: {
     }
   }, [providerKey]);
 
-  // 自动拉取可用模型列表
+  const runDiscovery = useCallback(async (): Promise<string | null> => {
+    if (baseId === 'claude-code-mcp') return null;
+    if (baseId === 'ollama' && !isLikelyCompleteEndpointUrl(config.endpoint)) return null;
+    const isCustomApi = baseId === 'custom-openai' || baseId === 'custom-claude';
+    if (isCustomApi && !isLikelyCompleteEndpointUrl(config.endpoint)) return null;
+    if (!isCustomApi && meta.requiresKey && !config.apiKey.trim()) return null;
+
+    const mySeq = ++discoverSeqRef.current;
+    aiDiscoveryFingerprints.set(providerKey, credFp);
+    setDiscovering(true);
+    setDiscoverNote(null);
+    try {
+      const models = await fetchProviderModels(baseId, config, bridge);
+      if (discoverSeqRef.current !== mySeq) return null;
+      const nextModel = config.model.trim() || models[0]?.id || '';
+      const matched = nextModel ? models.find((m) => m.id === nextModel) : undefined;
+      const patch: Partial<AiProviderConfig> = {
+        cachedModels: models,
+        ...(!config.model.trim() && nextModel ? { model: nextModel } : {}),
+        ...(matched && matched.source === 'endpoint' && typeof matched.supportsAudio === 'boolean'
+          ? {
+              detectedAudioMultimodal: matched.supportsAudio,
+              detectedAudioMultimodalModel: nextModel,
+              detectedAudioMultimodalSource: 'endpoint' as const,
+              ...(meta.allowMultimodalToggle
+                ? { supportsAudioMultimodalOverride: matched.supportsAudio }
+                : {}),
+            }
+          : {}),
+      };
+      patchConfig(patch);
+      setDiscoverNote(
+        models.length > 0
+          ? `已获取 ${models.length} 个模型`
+          : '端点未返回模型列表，请手动输入模型名',
+      );
+      return nextModel || null;
+    } catch (err) {
+      if (discoverSeqRef.current !== mySeq) return null;
+      aiDiscoveryFingerprints.delete(providerKey);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const shortMsg = rawMsg.length > 48 ? `${rawMsg.slice(0, 48)}…` : rawMsg;
+      setDiscoverNote(`自动拉取失败（${shortMsg}），请手动输入模型名`);
+      return null;
+    } finally {
+      if (discoverSeqRef.current === mySeq) setDiscovering(false);
+    }
+  }, [providerKey, baseId, config, credFp, meta.requiresKey, meta.allowMultimodalToggle, bridge, patchConfig]);
+
+  // 自动拉取可用模型列表（自定义 AI 填好有效端点即可探测，不要求先填模型名或密钥）
   useEffect(() => {
     if (baseId === 'claude-code-mcp') return;
     if (baseId === 'ollama' && !isLikelyCompleteEndpointUrl(config.endpoint)) return;
-    if (meta.requiresKey && !config.apiKey.trim()) return;
-    if ((baseId === 'custom-openai' || baseId === 'custom-claude') && !isLikelyCompleteEndpointUrl(config.endpoint)) return;
+    const isCustomApi = baseId === 'custom-openai' || baseId === 'custom-claude';
+    if (isCustomApi && !isLikelyCompleteEndpointUrl(config.endpoint)) return;
+    if (!isCustomApi && meta.requiresKey && !config.apiKey.trim()) return;
     if (aiDiscoveryFingerprints.get(providerKey) === credFp) return;
 
-    const mySeq = ++discoverSeqRef.current;
     const timer = setTimeout(() => {
-      aiDiscoveryFingerprints.set(providerKey, credFp);
-      setDiscovering(true);
-      void fetchProviderModels(baseId, config, bridge)
-        .then((models) => {
-          if (discoverSeqRef.current !== mySeq) return;
-          const nextModel = config.model.trim() || models[0]?.id || '';
-          const matched = nextModel ? models.find((m) => m.id === nextModel) : undefined;
-          const patch: Partial<AiProviderConfig> = {
-            cachedModels: models,
-            ...(!config.model.trim() && nextModel ? { model: nextModel } : {}),
-            ...(matched && matched.source === 'endpoint' && typeof matched.supportsAudio === 'boolean'
-              ? {
-                  detectedAudioMultimodal: matched.supportsAudio,
-                  detectedAudioMultimodalModel: nextModel,
-                  detectedAudioMultimodalSource: 'endpoint' as const,
-                  ...(meta.allowMultimodalToggle
-                    ? { supportsAudioMultimodalOverride: matched.supportsAudio }
-                    : {}),
-                }
-              : {}),
-          };
-          patchConfig(patch);
-          setDiscoverNote(`已自动获取 ${models.length} 个模型`);
-        })
-        .catch(() => {
-          if (discoverSeqRef.current !== mySeq) return;
-        })
-        .finally(() => {
-          if (discoverSeqRef.current === mySeq) setDiscovering(false);
-        });
+      void runDiscovery();
     }, 650);
 
     return () => clearTimeout(timer);
-  }, [providerKey, baseId, credFp]);
+  }, [providerKey, baseId, credFp, config.endpoint, config.apiKey, meta.requiresKey, runDiscovery]);
 
   const runCheck = useCallback(async () => {
     if (!isAiConfigComplete(baseId, config, bridge.isDesktop)) {
@@ -492,8 +512,17 @@ export function useAiAutoVerify(params: {
 
   const recheckNow = useCallback(() => {
     aiAttemptedFingerprints.delete(providerKey);
+    aiDiscoveryFingerprints.delete(providerKey);
+    if (!config.model.trim()) {
+      void runDiscovery().then((discoveredModel) => {
+        if (!discoveredModel) {
+          setDiscoverNote((prev) => prev || '未获取到模型，请先手动输入总结模型名称后再检测');
+        }
+      });
+      return;
+    }
     void runCheck();
-  }, [providerKey, runCheck]);
+  }, [providerKey, config.model, runDiscovery, runCheck]);
 
   return { checking, discovering, discoverNote, recheckNow };
 }

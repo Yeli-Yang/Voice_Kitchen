@@ -227,7 +227,7 @@ export function OnboardingTour() {
       {
         id: 'export',
         badge: '总结工坊 & 历史记录 · 成品导出',
-        title: '一键生成总结并导出 4 种文件',
+        title: '一键生成总结并导出 3 种文件',
         targetSelector: '[data-tour="nav-summary"]',
         navTab: 'summary',
         icon: Download,
@@ -235,7 +235,7 @@ export function OnboardingTour() {
         bullets: [
           {
             label: '支持 4 种成品导出',
-            text: '可导出无损音频 WAV、转写/总结 Markdown (.md)、Word (.docx) 与排版精美的 PDF 文件。',
+            text: '可导出无损音频 WAV、转写 Markdown (.md) 与排版精美的总结 PDF 文件。',
           },
           {
             label: '专属目录永久留存',
@@ -261,7 +261,7 @@ export function OnboardingTour() {
           {
             label: isDesktop ? '极致纯净卸载（零残留）' : '零安装即用即走',
             text: isWin
-              ? 'Windows 卸载时会自动清除软件缓存、配置与开机自启注册表项，只保留你导出的 WAV / MD / DOCX / PDF。'
+              ? 'Windows 卸载时会自动清除软件缓存、配置与开机自启注册表项，只保留你导出的 WAV / MD / PDF。'
               : isMac
                 ? 'macOS 可在「服务与配置 → 系统」点击「一键纯净卸载」，清完沙盒数据并将 App 移入废纸篓，只保留你的导出文件夹。'
                 : 'Web 版无需安装；如需彻底清空浏览器本地记录，在「服务与配置 → 系统」或浏览器清理站点数据即可。',

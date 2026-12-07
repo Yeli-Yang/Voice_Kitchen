@@ -19,6 +19,7 @@ import {
 } from './platform-bridge';
 
 const CHUNK_FLUSH_THRESHOLD_BYTES = 1_536_000; // ~8s of 48kHz stereo Int16
+const MAX_MEMORY_FALLBACK_BYTES = 128 * 1024 * 1024; // 128MB 内存兜底硬上限，超限立即自动停录保数据
 
 function interleaveToStereoInt16(left: Float32Array, right: Float32Array): Uint8Array {
   const frames = Math.max(left.length, right.length);
@@ -81,6 +82,9 @@ export function createWebCaptureController() {
   let storageWriteFailed = false;
   let storageWarned = false;
   let memoryFallbackChunks: Uint8Array[] = [];
+  let memoryFallbackBytes = 0;
+  let fatalPressureTriggered = false;
+  let lastPressureCheckAt = 0;
 
   let startTime = 0;
   let paused = false;
@@ -97,11 +101,28 @@ export function createWebCaptureController() {
   let savedOnPcmFrame: ((frame: PlatformPcmFrameEvent) => void) | null = null;
   let savedOnStatus: ((message: string) => void) | null = null;
   let savedOnError: ((message: string) => void) | null = null;
+  let savedOnFatalPressure: ((message: string) => void) | null = null;
 
   const getActiveDurationMs = () => {
     if (!startTime) return 0;
     const extraPause = paused && pauseStartedAt > 0 ? Date.now() - pauseStartedAt : 0;
     return Math.max(0, Date.now() - startTime - pausedAccumMs - extraPause);
+  };
+
+  const triggerFatalPressure = (reason: string) => {
+    if (fatalPressureTriggered || stopping) return;
+    fatalPressureTriggered = true;
+    savedOnFatalPressure?.(reason);
+  };
+
+  const pushMemoryFallback = (merged: Uint8Array) => {
+    memoryFallbackChunks.push(merged);
+    memoryFallbackBytes += merged.byteLength;
+    if (memoryFallbackBytes >= MAX_MEMORY_FALLBACK_BYTES) {
+      triggerFatalPressure(
+        '浏览器本地存储不可用且内存缓存已达 128MB 安全上限，为防止页面崩溃丢失数据，已立即自动停止录音并保存！',
+      );
+    }
   };
 
   const flushStagedPcmToDb = (force: boolean) => {
@@ -117,16 +138,16 @@ export function createWebCaptureController() {
       flushChain = flushChain.then(() =>
         putWavChunkToBrowserDb(sid, seq, merged).catch((err) => {
           storageWriteFailed = true;
-          memoryFallbackChunks.push(merged);
+          pushMemoryFallback(merged);
           if (!storageWarned) {
             storageWarned = true;
             const detail = err instanceof Error ? err.message : String(err);
-            savedOnError?.(`浏览器本地存储写入失败（可能是磁盘空间不足）：${detail}。请尽快停止并导出音频！`);
+            savedOnError?.(`浏览器本地存储写入失败（可能是磁盘空间不足）：${detail}。已切换内存应急缓冲，请尽快停止并导出音频！`);
           }
         }),
       );
     } else {
-      memoryFallbackChunks.push(merged);
+      pushMemoryFallback(merged);
     }
   };
 
@@ -214,6 +235,7 @@ export function createWebCaptureController() {
       onLevels: (micLevel: number, sysLevel: number, durationMs: number) => void;
       onStatus?: (message: string) => void;
       onError?: (message: string) => void;
+      onFatalPressure?: (message: string) => void;
     }) {
       activeSessionId = options.sessionId;
       stopping = false;
@@ -223,6 +245,7 @@ export function createWebCaptureController() {
       savedOnPcmFrame = options.onPcmFrame ?? null;
       savedOnStatus = options.onStatus ?? null;
       savedOnError = options.onError ?? null;
+      savedOnFatalPressure = options.onFatalPressure ?? null;
       pcmStagingParts = [];
       pcmStagingBytes = 0;
       totalPcmBytes = 0;
@@ -231,6 +254,9 @@ export function createWebCaptureController() {
       storageWriteFailed = false;
       storageWarned = false;
       memoryFallbackChunks = [];
+      memoryFallbackBytes = 0;
+      fatalPressureTriggered = false;
+      lastPressureCheckAt = Date.now();
       pendingMic = [];
       pendingSys = [];
       pendingMicLen = 0;
@@ -459,6 +485,42 @@ export function createWebCaptureController() {
               sysGainNode.gain.setTargetAtTime(sysCurrentGain, audioCtx.currentTime, 0.08);
             }
             options.onLevels(Math.min(1, micRms * 5), Math.min(1, sysRms * 5), getActiveDurationMs());
+
+            // 每 15 秒巡检一次浏览器堆内存与剩余存储配额，防长时录音 OOM 崩溃
+            const wallNow = Date.now();
+            if (!fatalPressureTriggered && wallNow - lastPressureCheckAt >= 15_000) {
+              lastPressureCheckAt = wallNow;
+              const perfMem = (
+                performance as Performance & {
+                  memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number };
+                }
+              ).memory;
+              if (
+                perfMem &&
+                perfMem.jsHeapSizeLimit > 0 &&
+                perfMem.usedJSHeapSize / perfMem.jsHeapSizeLimit >= 0.85
+              ) {
+                triggerFatalPressure(
+                  '检测到浏览器可用内存已超 85% 警戒线，为防止标签页崩溃丢失数据，已立即自动停止录音并保存！',
+                );
+              } else if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+                void navigator.storage
+                  .estimate()
+                  .then((est) => {
+                    if (
+                      est &&
+                      typeof est.quota === 'number' &&
+                      typeof est.usage === 'number' &&
+                      est.quota - est.usage < 30 * 1024 * 1024
+                    ) {
+                      triggerFatalPressure(
+                        '浏览器剩余存储空间不足 30MB，为防止音频写入失败丢失数据，已立即自动停止录音并保存！',
+                      );
+                    }
+                  })
+                  .catch(() => {});
+              }
+            }
           }
         };
 

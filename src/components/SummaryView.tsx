@@ -540,7 +540,14 @@ export function SummaryView() {
 
               <button
                 type="button"
-                disabled={!activeSession || !activeTemplate || isBusyAny || !caps.aiReady}
+                disabled={
+                  !activeSession ||
+                  !activeTemplate ||
+                  isBusyAny ||
+                  !caps.aiReady ||
+                  recordingStatus !== 'idle'
+                }
+                title={recordingStatus !== 'idle' ? '请先结束当前录音后再生成总结' : undefined}
                 onClick={() => void handleGenerate()}
                 className="vk-pressable px-4 py-2 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-45"
                 style={{ background: 'var(--vk-accent)' }}
@@ -552,11 +559,13 @@ export function SummaryView() {
                 ) : (
                   <Sparkles className="w-4 h-4" />
                 )}
-                {isCurrentSummarizing
-                  ? '正在总结…'
-                  : activeSession?.summaryMarkdown
-                    ? '重新总结'
-                    : '生成 AI 总结'}
+                {recordingStatus !== 'idle'
+                  ? '录音结束后可总结'
+                  : isCurrentSummarizing
+                    ? '正在总结…'
+                    : activeSession?.summaryMarkdown
+                      ? '重新总结'
+                      : '生成 AI 总结'}
               </button>
             </div>
           </div>

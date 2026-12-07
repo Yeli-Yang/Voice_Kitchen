@@ -9,6 +9,7 @@ import {
 } from '../../services/provider-registry';
 import { normalizeAzureEndpoint } from '../../services/stt/azure';
 import { useAppStore } from '../../store/app-store';
+import { useRuntimeStore } from '../../store/runtime-store';
 import { useProviderSlice } from '../../store/useProviderSlice';
 import type { SttProviderConfig, SttProviderId } from '../../types/domain';
 import {
@@ -28,10 +29,12 @@ export function SttProvidersPanel() {
   const updateCustomSttProvider = useAppStore((s) => s.updateCustomSttProvider);
   const deleteCustomSttProvider = useAppStore((s) => s.deleteCustomSttProvider);
   const setSttFailoverChain = useAppStore((s) => s.setSttFailoverChain);
+  const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
 
   const allProviders = listAllSttProviders(slice, bridge.isDesktop);
   const [selectedKey, setSelectedKey] = useState<string>(sttFailoverChain[0] ?? activeSttId);
   const [cmdMsg, setCmdMsg] = useState<string | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!allProviders.some((p) => p.key === selectedKey)) {
@@ -71,6 +74,9 @@ export function SttProvidersPanel() {
     } else {
       setSttFailoverChain([...sttFailoverChain, current.key]);
     }
+    if (recordingStatus !== 'idle') {
+      setFallbackNotice('当前正在录音，STT Fallback 链的调整将在下一次录音时生效。');
+    }
   };
 
   const handleClearConfig = () => {
@@ -97,6 +103,9 @@ export function SttProvidersPanel() {
     clearProviderVerifyCache('stt', current.key);
     if (inChainIdx >= 0) {
       setSttFailoverChain(sttFailoverChain.filter((k) => k !== current.key));
+      if (recordingStatus !== 'idle') {
+        setFallbackNotice('当前正在录音，STT Fallback 链的调整将在下一次录音时生效。');
+      }
     }
   };
 
@@ -161,6 +170,8 @@ export function SttProvidersPanel() {
       >
         <ProviderDetailHeader
           name={current.name}
+          customNameValue={current.rawName}
+          customNamePlaceholder="自定义 STT"
           isCustom={current.isCustom}
           customNameAriaLabel="自定义 STT 名称"
           onCustomNameChange={(name) => updateCustomSttProvider(current.key, { name })}
@@ -185,6 +196,15 @@ export function SttProvidersPanel() {
             setSelectedKey(fallbackKey);
           }}
         />
+
+        {fallbackNotice && (
+          <div
+            className="px-3 py-2 rounded-xl text-xs font-medium"
+            style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
+          >
+            {fallbackNotice}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {meta.fields.map((field) => {

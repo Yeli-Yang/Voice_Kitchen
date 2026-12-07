@@ -11,7 +11,6 @@ import { useRuntimeStore } from '../store/runtime-store';
 import { getPlatformBridge } from '../services/platform';
 import { formatTimestamp } from '../utils/time';
 import {
-  exportSessionDocxFile,
   exportSessionMarkdownFile,
   exportSessionSummaryPdf,
   exportSessionWavFile,
@@ -153,10 +152,12 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const stickBottomRef = useRef(true);
+  const programmaticScrollLockUntilRef = useRef(0);
+  const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoReturnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editingRef = useRef(false);
-  const hoveringListRef = useRef(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [autoReturnCycleKey, setAutoReturnCycleKey] = useState(0);
   editingRef.current = Boolean(editingTextSegmentId || editingSegmentId);
 
   const caps = evaluateStoreCapabilities(providerSlice, bridge.isDesktop);
@@ -194,7 +195,13 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   }, [streamScrollKey]);
 
   useEffect(() => {
-    return () => clearAutoReturnTimer();
+    return () => {
+      clearAutoReturnTimer();
+      if (scrollSettleTimerRef.current) {
+        clearTimeout(scrollSettleTimerRef.current);
+        scrollSettleTimerRef.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -205,23 +212,36 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
   const scrollToBottom = (smooth = true) => {
     clearAutoReturnTimer();
+    if (scrollSettleTimerRef.current) {
+      clearTimeout(scrollSettleTimerRef.current);
+      scrollSettleTimerRef.current = null;
+    }
     const el = listRef.current;
     if (!el) return;
+    programmaticScrollLockUntilRef.current = Date.now() + (smooth ? 600 : 120);
+    stickBottomRef.current = true;
+    setShowScrollBottom(false);
     if (smooth && typeof el.scrollTo === 'function') {
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+      scrollSettleTimerRef.current = setTimeout(() => {
+        const cur = listRef.current;
+        if (cur && stickBottomRef.current) {
+          programmaticScrollLockUntilRef.current = Date.now() + 100;
+          cur.scrollTop = cur.scrollHeight;
+        }
+      }, 520);
     } else {
       el.scrollTop = el.scrollHeight;
     }
-    stickBottomRef.current = true;
-    setShowScrollBottom(false);
   };
 
   const scheduleAutoReturn = () => {
     clearAutoReturnTimer();
+    setAutoReturnCycleKey((k) => k + 1);
     autoReturnTimerRef.current = setTimeout(() => {
       const hasSelection =
         typeof window !== 'undefined' && Boolean(window.getSelection()?.toString().trim());
-      if (editingRef.current || hoveringListRef.current || hasSelection) {
+      if (editingRef.current || hasSelection) {
         scheduleAutoReturn();
         return;
       }
@@ -230,6 +250,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   };
 
   const handleListScroll = () => {
+    if (Date.now() < programmaticScrollLockUntilRef.current) return;
     const el = listRef.current;
     if (!el) return;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
@@ -267,16 +288,11 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
     }
   };
 
-  const handleExportText = async (format: 'md' | 'docx') => {
+  const handleExportMd = async () => {
     if (!activeSession) return;
     try {
-      if (format === 'md') {
-        const ok = await exportSessionMarkdownFile(activeSession, bridge);
-        setStatusNotice(ok ? '已导出 Markdown (.md) 转写文件' : '已取消导出 Markdown');
-      } else {
-        const ok = await exportSessionDocxFile(activeSession, bridge);
-        setStatusNotice(ok ? '已导出 Word (.docx) 转写文件' : '已取消导出 Word');
-      }
+      const ok = await exportSessionMarkdownFile(activeSession, bridge);
+      setStatusNotice(ok ? '已导出 Markdown (.md) 转写文件' : '已取消导出 Markdown');
     } catch (err) {
       setStatusNotice(`导出失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -478,13 +494,6 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         <div
           ref={listRef}
           onScroll={handleListScroll}
-          onMouseEnter={() => {
-            hoveringListRef.current = true;
-          }}
-          onMouseLeave={() => {
-            hoveringListRef.current = false;
-            if (!stickBottomRef.current) scheduleAutoReturn();
-          }}
           onWheel={() => {
             if (!stickBottomRef.current) scheduleAutoReturn();
           }}
@@ -751,10 +760,40 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           <button
             type="button"
             onClick={() => scrollToBottom(true)}
-            className="vk-pressable absolute bottom-4 right-5 px-3 py-1.5 rounded-full text-xs font-semibold text-white shadow-md inline-flex items-center gap-1"
+            aria-label="回到最新字幕"
+            className="vk-pressable absolute bottom-4 right-5 pl-2 pr-3 py-1.5 rounded-full text-xs font-semibold text-white shadow-md inline-flex items-center gap-1.5"
             style={{ background: 'var(--vk-accent)' }}
           >
-            <ArrowDown className="w-3.5 h-3.5" /> 回到最新（10s 后自动返回）
+            <span className="relative w-5 h-5 inline-flex items-center justify-center shrink-0">
+              <svg
+                key={autoReturnCycleKey}
+                viewBox="0 0 20 20"
+                className="w-5 h-5 -rotate-90"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="10"
+                  cy="10"
+                  r="7"
+                  fill="none"
+                  stroke="rgba(255,255,255,0.28)"
+                  strokeWidth="2"
+                />
+                <circle
+                  cx="10"
+                  cy="10"
+                  r="7"
+                  fill="none"
+                  stroke="#ffffff"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeDasharray="43.98"
+                  className="vk-countdown-ring"
+                />
+              </svg>
+              <ArrowDown className="w-2.5 h-2.5 absolute" />
+            </span>
+            回到最新
           </button>
         )}
       </div>
@@ -777,7 +816,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         onRetranscribe={() => void handleRetranscribe()}
         onRestorePrevious={() => void handleRestorePrevious()}
         onExportWav={() => void handleExportWav()}
-        onExportText={(format) => void handleExportText(format)}
+        onExportMd={() => void handleExportMd()}
         onSummaryOrPdf={() => {
           if (activeSession?.summaryMarkdown) {
             exportSessionSummaryPdf(activeSession);

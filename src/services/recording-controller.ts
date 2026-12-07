@@ -26,6 +26,7 @@ import {
   LocalWhisperStreamSession,
   type ActiveSttStreamSession,
 } from './stt/local-whisper-stream';
+import { QwenAsrStreamSession } from './stt/qwen-asr-stream';
 import { createSpeakerTracker } from './recording/speaker-tracker';
 import {
   translateAudioDirectWithAi,
@@ -358,6 +359,7 @@ function pumpChunkWorkers(): void {
 }
 
 const TERMINAL_PUNCTUATION_RE = /[。！？.!?…]+["'”’）)]*\s*$/;
+const PAUSE_PUNCTUATION_RE = /[，,；;：:]\s*$/;
 const CJK_CHAR_RE = /[\u4e00-\u9fff\u3040-\u30ff]/;
 
 export function stitchTranscriptText(prevText: string, nextText: string): string {
@@ -380,11 +382,13 @@ export function shouldStitchSegments(
   if (!prev || prev.speakerId === 'system') return false;
   if (prev.speakerId !== next.speakerId || prev.speakerRole !== next.speakerRole) return false;
   const gapMs = next.startMs - prev.endMs;
-  if (gapMs > 1800) return false;
-  if (next.endMs - prev.startMs > 25000) return false;
+  if (gapMs > 650) return false;
+  if (next.endMs - prev.startMs > 9000) return false;
   const trimmed = prev.text.trim();
-  if (!trimmed || trimmed.length >= 180) return false;
-  return !TERMINAL_PUNCTUATION_RE.test(trimmed);
+  if (!trimmed || trimmed.length >= 70) return false;
+  if (TERMINAL_PUNCTUATION_RE.test(trimmed)) return false;
+  if (trimmed.length >= 24 && PAUSE_PUNCTUATION_RE.test(trimmed)) return false;
+  return true;
 }
 
 function pushTranslateJobImmediate(job: TranslateJob): void {
@@ -704,10 +708,17 @@ export async function startRecordingSession(): Promise<void> {
     const isLocalWhisperPrimary = Boolean(
       bridge.isDesktop && primaryStt && primaryStt.baseId === 'local-whisper',
     );
+    const isQwenAsrPrimary = Boolean(
+      primaryStt &&
+        (primaryStt.baseId === 'qwen3-asr' ||
+          (primaryStt.baseId === 'custom-api' &&
+            (/^wss?:\/\//i.test(primaryStt.config.endpoint.trim()) ||
+              /qwen.*asr/i.test(primaryStt.config.model)))),
+    );
     const shouldUseStreamingStt =
       store.settings.liveSttEnabled &&
       caps.sttReady &&
-      (isAzurePrimary || isLocalWhisperPrimary) &&
+      (isAzurePrimary || isLocalWhisperPrimary || isQwenAsrPrimary) &&
       (store.settings.liveStreamingSttEnabled ?? true);
 
     const initialEchoGateEnabled =
@@ -769,13 +780,20 @@ export async function startRecordingSession(): Promise<void> {
       onError: (msg) => {
         useRuntimeStore.getState().setPipelineStatus(null, msg);
       },
+      onFatalPressure: (msg) => {
+        autoStopTriggered = true;
+        useRuntimeStore.getState().setPipelineStatus(null, msg);
+        void stopRecordingSession({ reason: 'memory-limit', fatalMessage: msg }).catch(() => {});
+      },
     });
 
     if (shouldUseStreamingStt && primaryStt && !stopRequestedDuringStart) {
       runtime.setPipelineStatus(
         isLocalWhisperPrimary
-          ? '正在初始化本地内置 Whisper 流式逐字字幕…'
-          : '正在连接 Azure 实时逐字流式字幕通道…',
+          ? '正在初始化本地 Whisper 流式 STT…'
+          : isQwenAsrPrimary
+            ? '正在连接 Qwen-ASR 流式通道…'
+            : '正在连接 Azure 流式 STT 通道…',
         null,
       );
       const streamCallbacks = {
@@ -830,19 +848,22 @@ export async function startRecordingSession(): Promise<void> {
           if (!curState.settings.liveSttEnabled) return;
 
           const curSession = curState.sessions.find((s) => s.id === sessionId);
-          let speakerId = 'me';
-          let speakerLabel = curSession?.speakerNames.me ?? '我方 (麦克风)';
           const role: 'me' | 'remote' = channel === 'sys' ? 'remote' : 'me';
+          let speakerId = role === 'remote' ? 'remote' : 'me';
+          let speakerLabel =
+            role === 'remote'
+              ? (curSession?.speakerNames.remote ?? '对方 (系统音)')
+              : (curSession?.speakerNames.me ?? '我方 (麦克风)');
+          const useVp = channel === 'sys' && !cloudSpeakerId && (curState.settings.offlineVoiceprintEnabled ?? true);
+          const vpAudioSnap = useVp ? sliceRecentSysRing(endMs - startMs).slice() : undefined;
 
-          if (channel === 'sys') {
-            const useVp = curState.settings.offlineVoiceprintEnabled ?? true;
+          if (channel === 'sys' && cloudSpeakerId) {
             const resolved = resolveRemoteSpeakerIdentity({
               sessionId,
               cloudSpeakerId,
-              samples16k: !cloudSpeakerId && useVp ? sliceRecentSysRing(endMs - startMs) : undefined,
               startMs,
               endMs,
-              useVoiceprint: useVp,
+              useVoiceprint: false,
             });
             speakerId = resolved.speakerId;
             speakerLabel = resolved.speakerLabel;
@@ -883,6 +904,26 @@ export async function startRecordingSession(): Promise<void> {
             willTranslate,
             clearForMcp,
           });
+
+          // 声纹识别完全异步后置执行，绝不阻塞实时字幕上屏与同传翻译
+          if (useVp && vpAudioSnap && vpAudioSnap.length >= 8000) {
+            const latestSegs = useAppStore.getState().sessions.find((s) => s.id === sessionId)?.segments;
+            const committedSegId = latestSegs?.[latestSegs.length - 1]?.id;
+            if (committedSegId) {
+              setTimeout(() => {
+                const resolved = resolveRemoteSpeakerIdentity({
+                  sessionId,
+                  samples16k: vpAudioSnap,
+                  startMs,
+                  endMs,
+                  useVoiceprint: true,
+                });
+                useAppStore
+                  .getState()
+                  .updateSegmentSpeaker(sessionId, committedSegId, resolved.speakerId, resolved.speakerLabel);
+              }, 0);
+            }
+          }
         },
         onStatus: (msg: string) => {
           useRuntimeStore.getState().setPipelineStatus(msg);
@@ -910,7 +951,19 @@ export async function startRecordingSession(): Promise<void> {
             bridge,
             callbacks: streamCallbacks,
           })
-        : new AzureDualStreamSession({
+        : isQwenAsrPrimary
+          ? new QwenAsrStreamSession({
+              providerId: primaryStt.baseId,
+              config: primaryStt.config,
+              language: store.settings.sourceLanguage,
+              glossaryHint: activeGlossaryHint || undefined,
+              captureMic: store.settings.captureMicAudio,
+              captureSystem: store.settings.captureSystemAudio,
+              echoGateEnabled: latestEchoGateEnabled,
+              bridge,
+              callbacks: streamCallbacks,
+            })
+          : new AzureDualStreamSession({
             providerId: primaryStt.baseId === 'azure-global' ? 'azure-global' : 'azure-china',
             config: primaryStt.config,
             language: store.settings.sourceLanguage,
@@ -998,7 +1051,8 @@ export async function resumeRecordingSession(): Promise<void> {
 }
 
 export async function stopRecordingSession(options?: {
-  reason?: 'user' | 'limit-reached';
+  reason?: 'user' | 'limit-reached' | 'memory-limit';
+  fatalMessage?: string;
   keepOverlay?: boolean;
 }): Promise<void> {
   const runtime = useRuntimeStore.getState();
@@ -1069,6 +1123,11 @@ export async function stopRecordingSession(options?: {
     }
     if (stopCaptureError) {
       runtime.setPipelineStatus(null, `音频封装保存出现异常（已尽量保留转写数据）：${stopCaptureError}`);
+    } else if (options?.reason === 'memory-limit') {
+      runtime.setPipelineStatus(
+        null,
+        options.fatalMessage || '检测到内存或存储空间紧张，已立即自动停止录音并保存当前内容',
+      );
     } else if (options?.reason === 'limit-reached') {
       runtime.setPipelineStatus(null, RECORDING_LIMIT_REACHED_MSG);
     } else {

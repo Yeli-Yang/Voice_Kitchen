@@ -9,7 +9,7 @@ import { DEFAULT_STT_PROVIDER, STT_PROVIDERS } from '../src/config/stt-providers
 import { BUILTIN_TEMPLATES } from '../src/config/templates';
 import { parseSseChatContent } from '../src/services/ai/ai-client';
 import { encodeMono16kWav, encodeStereoWav, inferSpeakerRole } from '../src/services/audio/wav-encoder';
-import { buildDocxTranscript, buildMarkdownTranscript } from '../src/services/export/text-export';
+import { buildMarkdownTranscript } from '../src/services/export/text-export';
 import { buildAzureSttUrl } from '../src/services/stt/azure';
 import { evaluateStoreCapabilities, useAppStore } from '../src/store/app-store';
 import type { RecordingSession } from '../src/types/domain';
@@ -208,7 +208,7 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(inferSpeakerRole(sys, mic)).toBe('remote');
   });
 
-  it('exports STT transcript to Markdown (.md) and Word (.docx)', async () => {
+  it('exports STT transcript to Markdown (.md)', () => {
     const sampleSession: RecordingSession = {
       id: 'rec-test',
       title: '测试双语会议',
@@ -238,12 +238,7 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     const md = buildMarkdownTranscript(sampleSession);
     expect(md).toContain('# 测试双语会议');
     expect(md).toContain('我方');
-
-    const docxBytes = await buildDocxTranscript(sampleSession);
-    // DOCX is a ZIP container starting with 'PK'
-    expect(docxBytes[0]).toBe(0x50);
-    expect(docxBytes[1]).toBe(0x4b);
-    expect(docxBytes.byteLength).toBeGreaterThan(500);
+    expect(md).toContain('Let us confirm the cross-platform release progress today.');
   });
 
   it('includes the 3 builtin templates (通用会议, 技术支持 & Eli5) with exact required sections', () => {

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { motion } from 'motion/react';
 import {
   ArrowDown,
@@ -24,6 +25,7 @@ import {
 import { getPlatformBridge } from '../../services/platform';
 import { LLM_NATIVE_SEARCH_ID } from '../../services/ai/web-search';
 import { useAppStore, type SettingsSubTab } from '../../store/app-store';
+import { useRuntimeStore } from '../../store/runtime-store';
 import { useProviderSlice } from '../../store/useProviderSlice';
 import {
   APPLE_SPRING_CRISP,
@@ -240,6 +242,47 @@ export function RoutingFailoverPanel(props: {
   const setSearchFailoverChain = useAppStore((s) => s.setSearchFailoverChain);
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
+  const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
+  const [liveChangeNotice, setLiveChangeNotice] = useState<string | null>(null);
+
+  const isBusyRecording = recordingStatus !== 'idle';
+  const isBusySummarizing = Boolean(summarizingSessionId);
+
+  const notifyIfBusy = (scope: 'stt' | 'ai' | 'search') => {
+    if (isBusyRecording && isBusySummarizing) {
+      setLiveChangeNotice('当前正在录音或总结，新的 Fallback 配置将在下一次录音/总结时生效。');
+    } else if (isBusyRecording) {
+      setLiveChangeNotice(
+        scope === 'stt'
+          ? '当前正在录音，新的 STT Fallback 链路将在下一次录音时生效。'
+          : '当前正在录音，新的 Fallback 配置将在下一次录音/总结时生效。',
+      );
+    } else if (isBusySummarizing && scope !== 'stt') {
+      setLiveChangeNotice('当前正在生成总结，新的 Fallback 配置将在下一次总结时生效。');
+    }
+  };
+
+  const handleReorderStt = (next: string[]) => {
+    setSttFailoverChain(next);
+    notifyIfBusy('stt');
+  };
+  const handleToggleStt = (val: boolean) => {
+    setSttEnabled(val);
+    notifyIfBusy('stt');
+  };
+  const handleReorderAi = (next: string[]) => {
+    setAiFailoverChain(next);
+    notifyIfBusy('ai');
+  };
+  const handleToggleAi = (val: boolean) => {
+    setAiEnabled(val);
+    notifyIfBusy('ai');
+  };
+  const handleReorderSearch = (next: string[]) => {
+    setSearchFailoverChain(next);
+    notifyIfBusy('search');
+  };
 
   // STT chain & pool
   const sttChainItems: ChainItemView[] = sttFailoverChain
@@ -332,6 +375,30 @@ export function RoutingFailoverPanel(props: {
       transition={APPLE_SPRING_CRISP}
       className="space-y-4"
     >
+      {liveChangeNotice && (
+        <div
+          className="px-3.5 py-2.5 rounded-2xl border text-xs font-medium flex items-center justify-between gap-2"
+          style={{
+            borderColor: 'color-mix(in srgb, var(--vk-orange) 35%, transparent)',
+            background: 'var(--vk-orange-soft)',
+            color: 'var(--vk-orange)',
+          }}
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            {liveChangeNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setLiveChangeNotice(null)}
+            aria-label="关闭提示"
+            className="vk-pressable p-1 rounded-lg hover:opacity-75"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       <FailoverLane
         title="STT Fallback"
         icon={Cpu}
@@ -339,19 +406,19 @@ export function RoutingFailoverPanel(props: {
         softBg="var(--vk-accent-soft)"
         chain={sttChainItems}
         pool={sttPoolItems}
-        onReorder={setSttFailoverChain}
+        onReorder={handleReorderStt}
         onGoConfigure={() => onNavigateTab('stt')}
         disabled={!sttEnabled}
         headerRight={
           <div
-            onClick={() => setSttEnabled(!sttEnabled)}
+            onClick={() => handleToggleStt(!sttEnabled)}
             className="inline-flex items-center gap-2 text-xs cursor-pointer select-none"
           >
             <AppleSwitch
               size="sm"
               ariaLabel="启用 STT Fallback"
               checked={sttEnabled}
-              onChange={setSttEnabled}
+              onChange={handleToggleStt}
             />
             <span>启用</span>
           </div>
@@ -375,7 +442,7 @@ export function RoutingFailoverPanel(props: {
                 checked={settings.liveStreamingSttEnabled ?? true}
                 onChange={(val) => updateSettings({ liveStreamingSttEnabled: val })}
               />
-              <span>流式 STT（Azure / 本地 Whisper）</span>
+              <span>流式 STT（Azure / Qwen-ASR / 本地 Whisper）</span>
             </div>
             <div
               onClick={() =>
@@ -404,19 +471,19 @@ export function RoutingFailoverPanel(props: {
         softBg="var(--vk-indigo-soft)"
         chain={aiChainItems}
         pool={aiPoolItems}
-        onReorder={setAiFailoverChain}
+        onReorder={handleReorderAi}
         onGoConfigure={() => onNavigateTab('ai')}
         disabled={!aiEnabled}
         headerRight={
           <div
-            onClick={() => setAiEnabled(!aiEnabled)}
+            onClick={() => handleToggleAi(!aiEnabled)}
             className="inline-flex items-center gap-2 text-xs cursor-pointer select-none"
           >
             <AppleSwitch
               size="sm"
               ariaLabel="启用 AI Fallback"
               checked={aiEnabled}
-              onChange={setAiEnabled}
+              onChange={handleToggleAi}
             />
             <span>启用</span>
           </div>
@@ -430,7 +497,7 @@ export function RoutingFailoverPanel(props: {
         softBg="var(--vk-green-soft)"
         chain={searchChainItems}
         pool={searchPoolItems}
-        onReorder={setSearchFailoverChain}
+        onReorder={handleReorderSearch}
         onGoConfigure={() => onNavigateTab('search')}
       />
     </motion.div>

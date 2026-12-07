@@ -50,6 +50,7 @@ export interface ResolvedSttProvider {
   key: string;
   baseId: SttProviderId;
   name: string;
+  rawName?: string;
   isCustom: boolean;
   config: SttProviderConfig;
 }
@@ -58,6 +59,7 @@ export interface ResolvedAiProvider {
   key: string;
   baseId: AiProviderId;
   name: string;
+  rawName?: string;
   isCustom: boolean;
   config: AiProviderConfig;
   aiMultimodal: boolean;
@@ -67,6 +69,7 @@ export interface ResolvedSearchProvider {
   key: string;
   baseType: BuiltinSearchProviderId;
   name: string;
+  rawName?: string;
   isCustom: boolean;
   isNative?: boolean;
   config: SearchProviderConfig;
@@ -140,7 +143,35 @@ export function isSttConfigComplete(
   if (baseId === 'doubao') {
     return Boolean(config.appId.trim() && config.apiKey.trim());
   }
+  if (baseId === 'qwen3-asr') {
+    const ep = config.endpoint.trim();
+    const isCustomSelfHosted =
+      Boolean(ep) && !ep.includes('dashscope.aliyuncs.com');
+    return (isCustomSelfHosted || Boolean(config.apiKey.trim())) && hasModel;
+  }
   return Boolean(config.apiKey.trim()) && (!meta.requiresModel || hasModel);
+}
+
+function isPrivateOrLocalEndpoint(endpoint: string): boolean {
+  const raw = endpoint.trim();
+  if (!raw) return false;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return (
+      host === 'localhost' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.local') ||
+      host.endsWith('.lan') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      /^100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\./.test(host)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function isAiConfigComplete(
@@ -157,7 +188,9 @@ export function isAiConfigComplete(
     return Boolean(config.endpoint.trim() && hasModel);
   }
   if (baseId === 'custom-openai' || baseId === 'custom-claude') {
-    return Boolean(config.endpoint.trim() && config.apiKey.trim() && hasModel);
+    const ep = config.endpoint.trim();
+    const allowNoKey = isPrivateOrLocalEndpoint(ep);
+    return Boolean(ep && (allowNoKey || config.apiKey.trim()) && hasModel);
   }
   return Boolean(config.apiKey.trim() && hasModel);
 }
@@ -227,6 +260,7 @@ export function resolveSttProvider(
       key: custom.id,
       baseId: 'custom-api',
       name: custom.name.trim() || '自定义 STT',
+      rawName: custom.name,
       isCustom: true,
       config: custom.config,
     };
@@ -257,7 +291,8 @@ export function resolveAiProvider(
     return {
       key: custom.id,
       baseId,
-      name: custom.name.trim() || '自定义大模型',
+      name: custom.name.trim() || '自定义 AI',
+      rawName: custom.name,
       isCustom: true,
       config: { ...custom.config, customFormat: effectiveFormat },
       aiMultimodal: resolveAiAudioMultimodal(baseId, custom.config),
@@ -307,6 +342,7 @@ export function resolveSearchProvider(
       key: custom.id,
       baseType: custom.baseType,
       name: custom.name.trim() || `${getExternalSearchProviderMeta(custom.baseType).name} (自定义)`,
+      rawName: custom.name,
       isCustom: true,
       config: custom.config,
     };
