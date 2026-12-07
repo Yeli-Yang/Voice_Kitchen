@@ -14,9 +14,13 @@ export function UpdateBanner() {
   const updating = useRuntimeStore((s) => s.updateApplying);
   const progress = useRuntimeStore((s) => s.updateProgress);
   const error = useRuntimeStore((s) => s.updateError);
-  const [dismissed, setDismissed] = useState(false);
+  const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
 
-  if (!info?.hasUpdate || dismissed || isUpdateDismissed(info.latestVersion)) {
+  if (
+    !info?.hasUpdate ||
+    dismissedVersion === info.latestVersion ||
+    isUpdateDismissed(info.latestVersion)
+  ) {
     return null;
   }
 
@@ -130,7 +134,7 @@ export function UpdateBanner() {
           aria-label="稍后提醒"
           onClick={() => {
             dismissUpdate(info.latestVersion);
-            setDismissed(true);
+            setDismissedVersion(info.latestVersion);
           }}
           className="p-1.5 rounded-lg opacity-70 hover:opacity-100"
         >

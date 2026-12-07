@@ -33,6 +33,8 @@ export function SettingsView() {
       {/* Apple 半透明分段标签栏 */}
       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
         <div
+          role="tablist"
+          aria-label="服务与配置分页"
           className="inline-flex flex-wrap items-center p-1 rounded-2xl border gap-1"
           style={{
             background: 'var(--vk-surface-subtle)',
@@ -46,6 +48,8 @@ export function SettingsView() {
               <button
                 key={tab.id}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 data-tour={`settings-tab-${tab.id}`}
                 onClick={() => setSettingsSubTab(tab.id)}
                 className="relative vk-pressable px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"

@@ -112,7 +112,9 @@ export function WaveformVisualizer({
 
     if (!active) {
       draw();
-      return;
+      return () => {
+        themeObserver?.disconnect();
+      };
     }
 
     const tick = (now: number) => {

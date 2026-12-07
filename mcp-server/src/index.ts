@@ -64,10 +64,15 @@ interface SessionJson {
   summaryTemplateId?: string;
 }
 
-function validateSessionId(sessionId: string): void {
-  if (!/^[a-zA-Z0-9_-]{3,64}$/.test(sessionId)) {
-    throw new Error(`无效的会话 ID: ${sessionId}`);
-  }
+function isValidSessionId(sessionId: string): boolean {
+  return /^[a-zA-Z0-9_-]{3,64}$/.test(sessionId);
+}
+
+function invalidSessionResponse(sessionId: string) {
+  return {
+    content: [{ type: 'text' as const, text: `无效的会话 ID: ${sessionId}` }],
+    isError: true,
+  };
 }
 
 let writeSeq = 0;
@@ -116,14 +121,36 @@ interface LiveQueueEntry {
 }
 
 function readLiveQueue(sessionId: string): LiveQueueEntry[] {
-  const queueFile = join(SESSIONS_DIR, sessionId, 'live_queue.json');
-  if (!existsSync(queueFile)) return [];
+  const sessionDir = join(SESSIONS_DIR, sessionId);
+  if (!existsSync(sessionDir)) return [];
+  const merged = new Map<string, LiveQueueEntry>();
+  const ingestFile = (filePath: string) => {
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+      if (Array.isArray(parsed)) {
+        for (const item of parsed as LiveQueueEntry[]) {
+          if (item && typeof item.segmentId === 'string') {
+            merged.set(item.segmentId, item);
+          }
+        }
+      }
+    } catch {
+      // ignore corrupted or concurrently consumed file
+    }
+  };
+  const legacyFile = join(sessionDir, 'live_queue.json');
+  if (existsSync(legacyFile)) ingestFile(legacyFile);
   try {
-    const parsed = JSON.parse(readFileSync(queueFile, 'utf8'));
-    return Array.isArray(parsed) ? (parsed as LiveQueueEntry[]) : [];
+    const batchFiles = readdirSync(sessionDir)
+      .filter((name) => name.startsWith('live_queue.batch.') && name.endsWith('.json'))
+      .sort();
+    for (const name of batchFiles) {
+      ingestFile(join(sessionDir, name));
+    }
   } catch {
-    return [];
+    // ignore concurrent directory deletion
   }
+  return Array.from(merged.values());
 }
 
 function readSession(sessionId: string): SessionJson | null {
@@ -139,7 +166,7 @@ function readSession(sessionId: string): SessionJson | null {
 
 const server = new McpServer({
   name: 'voice-kitchen-mcp',
-  version: '1.3.2',
+  version: '1.3.3',
 });
 
 server.tool(
@@ -162,7 +189,12 @@ server.tool(
           text: JSON.stringify(
             dirs.map((s) => {
               const sessionFile = join(SESSIONS_DIR, s.id, 'session.json');
-              const mtimeMs = existsSync(sessionFile) ? statSync(sessionFile).mtimeMs : s.createdAt;
+              let mtimeMs = s.createdAt;
+              try {
+                if (existsSync(sessionFile)) mtimeMs = statSync(sessionFile).mtimeMs;
+              } catch {
+                // session may have been deleted concurrently
+              }
               const queueMap = new Map(readLiveQueue(s.id).map((q) => [q.segmentId, q]));
               const pendingSegmentCount = (s.segments || []).filter((seg) => {
                 if (seg.translation) return false;
@@ -205,7 +237,7 @@ server.tool(
   '读取指定录音会话的带发言人与时间戳转写文本',
   { sessionId: z.string().min(1) },
   async ({ sessionId }) => {
-    validateSessionId(sessionId);
+    if (!isValidSessionId(sessionId)) return invalidSessionResponse(sessionId);
     const session = readSession(sessionId);
     if (!session) {
       return { content: [{ type: 'text', text: `未找到会话: ${sessionId}` }], isError: true };
@@ -238,7 +270,7 @@ server.tool(
   '获取指定录音会话的无损 WAV 音频本地路径',
   { sessionId: z.string().min(1) },
   async ({ sessionId }) => {
-    validateSessionId(sessionId);
+    if (!isValidSessionId(sessionId)) return invalidSessionResponse(sessionId);
     const wavPath = join(SESSIONS_DIR, sessionId, 'audio.wav');
     return {
       content: [
@@ -314,7 +346,7 @@ server.tool(
     targetLanguage: z.string().optional(),
   },
   async ({ sessionId, templateId, summaryMarkdown, targetLanguage }) => {
-    validateSessionId(sessionId);
+    if (!isValidSessionId(sessionId)) return invalidSessionResponse(sessionId);
     const sessionDir = join(SESSIONS_DIR, sessionId);
     const session = readSession(sessionId);
     if (!session) {
@@ -340,7 +372,7 @@ server.tool(
   '增量拉取指定会话中尚未翻译（或已拼接更新）的最新 STT 片段，并附带最近 4 条已译上文参考',
   { sessionId: z.string().min(1) },
   async ({ sessionId }) => {
-    validateSessionId(sessionId);
+    if (!isValidSessionId(sessionId)) return invalidSessionResponse(sessionId);
     const session = readSession(sessionId);
     if (!session) {
       return { content: [{ type: 'text', text: `未找到会话: ${sessionId}` }], isError: true };
@@ -400,25 +432,24 @@ server.tool(
     ),
   },
   async ({ sessionId, translations }) => {
-    validateSessionId(sessionId);
+    if (!isValidSessionId(sessionId)) return invalidSessionResponse(sessionId);
     const sessionDir = join(SESSIONS_DIR, sessionId);
     if (!existsSync(sessionDir)) {
       return { content: [{ type: 'text', text: `会话目录不存在: ${sessionId}` }], isError: true };
     }
     const session = readSession(sessionId);
     const segTextMap = new Map((session?.segments || []).map((s) => [s.id, s.text]));
-    const queueFile = join(sessionDir, 'live_queue.json');
-    const current = readLiveQueue(sessionId);
-    const map = new Map<string, LiveQueueEntry>(current.map((item) => [item.segmentId, item]));
-    for (const item of translations) {
-      map.set(item.segmentId, {
-        segmentId: item.segmentId,
-        translation: item.translation,
-        sourceText: item.sourceText ?? segTextMap.get(item.segmentId),
-      });
-    }
-    const merged = Array.from(map.values());
-    atomicWriteFileSync(queueFile, JSON.stringify(merged, null, 2));
+    const batchItems: LiveQueueEntry[] = translations.map((item) => ({
+      segmentId: item.segmentId,
+      translation: item.translation,
+      sourceText: item.sourceText ?? segTextMap.get(item.segmentId),
+    }));
+    const batchSeq = String(++writeSeq).padStart(6, '0');
+    const batchFile = join(
+      sessionDir,
+      `live_queue.batch.${Date.now()}.${process.pid}.${batchSeq}.json`,
+    );
+    atomicWriteFileSync(batchFile, JSON.stringify(batchItems, null, 2));
     return {
       content: [{ type: 'text', text: `已写回 ${translations.length} 条实时译文` }],
     };

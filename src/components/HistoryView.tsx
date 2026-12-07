@@ -186,8 +186,8 @@ export function HistoryView() {
   };
 
   const handleDeleteSession = async (session: RecordingSession) => {
-    if (session.id === recordingSessionId && recordingStatus !== 'idle') {
-      setNotice('当前录音正在进行中，无法删除；请先结束录音');
+    if (protectedIds.has(session.id)) {
+      setNotice('当前录音正在录制、转写或生成总结中，暂时无法删除');
       return;
     }
     if (pendingDelete) {
@@ -361,10 +361,23 @@ export function HistoryView() {
 
       {audioUrl && (
         <div className="vk-glass-chrome rounded-2xl px-4 py-2.5 flex items-center gap-3">
-          <span className="text-xs font-medium shrink-0">
+          <span className="text-xs font-medium shrink-0 max-w-[180px] truncate">
             正在回放：{sessions.find((s) => s.id === playingId)?.title}
           </span>
           <audio controls autoPlay src={audioUrl} className="w-full h-8" />
+          <button
+            type="button"
+            onClick={() => {
+              if (audioUrl.startsWith('blob:')) URL.revokeObjectURL(audioUrl);
+              setAudioUrl(null);
+              setPlayingId(null);
+            }}
+            className="vk-pressable px-2 py-1 rounded-lg text-xs shrink-0 hover:bg-black/5 dark:hover:bg-white/10"
+            style={{ color: 'var(--vk-text-secondary)' }}
+            aria-label="关闭回放栏"
+          >
+            关闭
+          </button>
         </div>
       )}
 
@@ -555,12 +568,16 @@ export function HistoryView() {
                   )}
                   <button
                     type="button"
-                    disabled={isRecordingThis}
+                    disabled={protectedIds.has(session.id)}
                     onClick={() => void handleDeleteSession(session)}
                     className="vk-pressable p-1.5 rounded-xl hover:bg-red-500/10 disabled:opacity-30"
                     style={{ color: 'var(--vk-red)' }}
                     aria-label={`删除 ${session.title}`}
-                    title={isRecordingThis ? '录制中禁止删除' : '删除记录（需确认）'}
+                    title={
+                      protectedIds.has(session.id)
+                        ? '录制/转写/总结进行中禁止删除'
+                        : '删除记录（5 秒内可撤销）'
+                    }
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>

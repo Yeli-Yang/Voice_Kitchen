@@ -309,7 +309,12 @@ export async function runAiTextCompletionStream(
       signal: controller.signal,
     });
     if (!resp.ok || !resp.body) {
-      throw new Error(`SSE HTTP ${resp.status}`);
+      const errText = await resp.text().catch(() => '');
+      const httpErr = new Error(
+        `SSE HTTP ${resp.status}${errText ? `: ${errText.slice(0, 180)}` : ''}`,
+      );
+      (httpErr as Error & { status?: number }).status = resp.status;
+      throw httpErr;
     }
 
     const reader = resp.body.getReader();
@@ -318,52 +323,57 @@ export async function runAiTextCompletionStream(
     let accumulated = '';
     let lastEmitAt = 0;
 
+    const processLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) return;
+      const payload = trimmed.slice(5).trim();
+      if (!payload || payload === '[DONE]') return;
+      try {
+        const parsed = JSON.parse(payload) as Record<string, unknown>;
+        let delta = '';
+        if (format === 'gemini') {
+          const cands = parsed.candidates as
+            | Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
+            | undefined;
+          delta =
+            cands?.[0]?.content?.parts
+              ?.filter((p) => !p.thought)
+              .map((p) => p.text ?? '')
+              .join('') ?? '';
+        } else if (format === 'claude') {
+          const d = parsed.delta as { type?: string; text?: string } | undefined;
+          if (d?.type === 'text_delta' && d.text) delta = d.text;
+        } else {
+          const choices = parsed.choices as
+            | Array<{ delta?: { content?: string } }>
+            | undefined;
+          delta = choices?.[0]?.delta?.content ?? '';
+        }
+        if (delta) {
+          accumulated += delta;
+          const now = Date.now();
+          if (onPartial && now - lastEmitAt >= 60) {
+            lastEmitAt = now;
+            const clean = stripThinkingTags(accumulated);
+            if (clean) onPartial(clean);
+          }
+        }
+      } catch {
+        // 忽略非 JSON SSE 心跳行
+      }
+    };
+
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? '';
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) continue;
-        const payload = trimmed.slice(5).trim();
-        if (!payload || payload === '[DONE]') continue;
-        try {
-          const parsed = JSON.parse(payload) as Record<string, unknown>;
-          let delta = '';
-          if (format === 'gemini') {
-            const cands = parsed.candidates as
-              | Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
-              | undefined;
-            delta =
-              cands?.[0]?.content?.parts
-                ?.filter((p) => !p.thought)
-                .map((p) => p.text ?? '')
-                .join('') ?? '';
-          } else if (format === 'claude') {
-            const d = parsed.delta as { type?: string; text?: string } | undefined;
-            if (d?.type === 'text_delta' && d.text) delta = d.text;
-          } else {
-            const choices = parsed.choices as
-              | Array<{ delta?: { content?: string } }>
-              | undefined;
-            delta = choices?.[0]?.delta?.content ?? '';
-          }
-          if (delta) {
-            accumulated += delta;
-            const now = Date.now();
-            if (onPartial && now - lastEmitAt >= 60) {
-              lastEmitAt = now;
-              const clean = stripThinkingTags(accumulated);
-              if (clean) onPartial(clean);
-            }
-          }
-        } catch {
-          // 忽略非 JSON SSE 心跳行
-        }
-      }
+      for (const line of lines) processLine(line);
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      for (const line of buffer.split(/\r?\n/)) processLine(line);
     }
 
     const finalClean = stripThinkingTags(accumulated);
@@ -372,7 +382,12 @@ export async function runAiTextCompletionStream(
     }
     onPartial?.(finalClean);
     return finalClean;
-  } catch {
+  } catch (err) {
+    // HTTP 4xx/5xx（鉴权/限流/模型不存在等）直接抛给上层 Fallback，避免重复计费
+    const status = (err as { status?: number } | null)?.status;
+    if (typeof status === 'number' && status >= 400 && status !== 404 && status !== 405) {
+      throw err;
+    }
     // 浏览器 CORS 拦截或网关不支持 SSE 时，静默无缝回落至常规代理请求
     const fallback = await runAiTextCompletion(opts, systemPrompt, userPrompt);
     if (fallback) onPartial?.(fallback);
@@ -579,7 +594,11 @@ export async function translateTextWithAi(
     recentContext,
     glossaryEntries,
   );
-  return await runAiTextCompletion({ ...opts, allowThinking: false }, systemPrompt, userPrompt);
+  return await runAiTextCompletion(
+    { ...opts, allowThinking: opts.allowThinking ?? false },
+    systemPrompt,
+    userPrompt,
+  );
 }
 
 export async function translateTextStreamWithAi(
@@ -599,7 +618,7 @@ export async function translateTextStreamWithAi(
     glossaryEntries,
   );
   return await runAiTextCompletionStream(
-    { ...opts, allowThinking: false },
+    { ...opts, allowThinking: opts.allowThinking ?? false },
     systemPrompt,
     userPrompt,
     onPartial,

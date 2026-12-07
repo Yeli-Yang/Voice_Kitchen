@@ -153,6 +153,8 @@ export function useSttAutoVerify(params: {
 
   useEffect(() => {
     setDiscoverNote(null);
+    setChecking(false);
+    setDiscovering(false);
     if (!sttAttemptedFingerprints.has(providerKey) && typeof config.verified === 'boolean') {
       sttAttemptedFingerprints.set(providerKey, fp);
     }
@@ -163,6 +165,10 @@ export function useSttAutoVerify(params: {
     ) {
       sttDiscoveryFingerprints.set(providerKey, credFp);
     }
+    return () => {
+      reqSeqRef.current += 1;
+      discoverSeqRef.current += 1;
+    };
   }, [providerKey]);
 
   // 自动拉取可用语音模型列表
@@ -326,6 +332,8 @@ export function useAiAutoVerify(params: {
 
   useEffect(() => {
     setDiscoverNote(null);
+    setChecking(false);
+    setDiscovering(false);
     if (!aiAttemptedFingerprints.has(providerKey) && typeof config.verified === 'boolean') {
       aiAttemptedFingerprints.set(providerKey, fp);
     }
@@ -336,6 +344,10 @@ export function useAiAutoVerify(params: {
     ) {
       aiDiscoveryFingerprints.set(providerKey, credFp);
     }
+    return () => {
+      reqSeqRef.current += 1;
+      discoverSeqRef.current += 1;
+    };
   }, [providerKey]);
 
   const runDiscovery = useCallback(async (): Promise<string | null> => {
@@ -561,10 +573,14 @@ export function useSearchAutoVerify(params: {
   const fp = searchFingerprint(baseType, config);
 
   useEffect(() => {
+    setChecking(false);
     if (baseType === LLM_NATIVE_SEARCH_ID) return;
     if (!searchAttemptedFingerprints.has(providerKey) && typeof config.verified === 'boolean') {
       searchAttemptedFingerprints.set(providerKey, fp);
     }
+    return () => {
+      reqSeqRef.current += 1;
+    };
   }, [providerKey, baseType]);
 
   const runCheck = useCallback(async () => {

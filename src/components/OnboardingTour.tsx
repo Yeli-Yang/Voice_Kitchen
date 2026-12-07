@@ -234,7 +234,7 @@ export function OnboardingTour() {
         summary: '录音结束后进入「总结工坊」生成纪要，或在「历史记录」统一管理全部录音。',
         bullets: [
           {
-            label: '支持 4 种成品导出',
+            label: '支持 3 种成品导出',
             text: '可导出无损音频 WAV、转写 Markdown (.md) 与排版精美的总结 PDF 文件。',
           },
           {

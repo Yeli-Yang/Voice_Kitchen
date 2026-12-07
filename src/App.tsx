@@ -27,6 +27,7 @@ import { useAppStore, type ActiveNavTab } from './store/app-store';
 import { useRuntimeStore } from './store/runtime-store';
 import { DraggablePillShell } from './components/SpringPrimitives';
 import { FloatingPill } from './components/FloatingPill';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { OnboardingTour } from './components/OnboardingTour';
 import { StudioView } from './components/StudioView';
 import { UpdateBanner } from './components/UpdateBanner';
@@ -284,9 +285,11 @@ export function App() {
     }
   };
 
-  // 启动时将系统设置（托盘/快捷键）同步至桌面原生后端（已与模板变更解耦）
+  // 仅在启动时同步一次系统设置（托盘/快捷键）至桌面原生后端，避免设置面板变更时重复 IPC 调用
+  const desktopInitSyncedRef = useRef(false);
   useEffect(() => {
-    if (!isDesktop) return;
+    if (!isDesktop || desktopInitSyncedRef.current) return;
+    desktopInitSyncedRef.current = true;
     const bridge = getPlatformBridge();
     void bridge.setMinimizeToTray(minimizeToTray);
     if (globalShortcut.trim()) {
@@ -409,7 +412,7 @@ export function App() {
   return (
     <MotionConfig reducedMotion="user">
       {isDesktop && <DesktopOverlaySync />}
-      <div className="h-screen w-screen flex flex-col md:flex-row overflow-hidden" style={{ background: 'var(--vk-bg)' }}>
+      <div className="h-dvh w-dvw flex flex-col md:flex-row overflow-hidden" style={{ background: 'var(--vk-bg)' }}>
         {/* 左侧/移动端顶部 导航栏 */}
         <aside className="vk-sidebar-material w-full md:w-56 shrink-0 flex flex-col justify-between p-3 md:p-4 border-b md:border-b-0">
           <div className="space-y-3 md:space-y-6">
@@ -540,24 +543,26 @@ export function App() {
           <UpdateBanner />
           {activeTab !== 'studio' && <NonStudioPipelineAlert />}
           <div className="flex-1 min-h-0">
-            <Suspense
-              fallback={
-                <div
-                  className="h-full flex items-center justify-center text-xs"
-                  style={{ color: 'var(--vk-text-tertiary)' }}
-                >
-                  正在加载视图…
-                </div>
-              }
-            >
-              {activeTab === 'studio' && <StudioView onOpenPip={handleOpenPipWindow} />}
-              {activeTab === 'summary' && <SummaryView />}
-              {activeTab === 'templates' && <TemplatesView />}
-              {activeTab === 'history' && <HistoryView />}
-              {activeTab === 'settings' && <SettingsView />}
-              {isDesktop && activeTab === 'mcp' && <McpConnectView />}
-              {activeTab === 'about' && <AboutView />}
-            </Suspense>
+            <ErrorBoundary resetKey={activeTab}>
+              <Suspense
+                fallback={
+                  <div
+                    className="h-full flex items-center justify-center text-xs"
+                    style={{ color: 'var(--vk-text-tertiary)' }}
+                  >
+                    正在加载视图…
+                  </div>
+                }
+              >
+                {activeTab === 'studio' && <StudioView onOpenPip={handleOpenPipWindow} />}
+                {activeTab === 'summary' && <SummaryView />}
+                {activeTab === 'templates' && <TemplatesView />}
+                {activeTab === 'history' && <HistoryView />}
+                {activeTab === 'settings' && <SettingsView />}
+                {isDesktop && activeTab === 'mcp' && <McpConnectView />}
+                {activeTab === 'about' && <AboutView />}
+              </Suspense>
+            </ErrorBoundary>
           </div>
 
           {/* Web 端录音时若未弹出系统 PiP 窗，自动显示页内可拖拽悬浮胶囊 */}

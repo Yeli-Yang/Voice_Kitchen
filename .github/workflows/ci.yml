@@ -20,6 +20,10 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
       - name: Install Linux Tauri system deps
         run: |
           sudo apt-get update
@@ -37,6 +41,6 @@ jobs:
           npm test
           npm run build:web
 
-      - name: Run Rust cargo check
+      - name: Run Rust cargo test
         working-directory: src-tauri
-        run: cargo check --locked
+        run: cargo test --lib --locked

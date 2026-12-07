@@ -241,23 +241,56 @@ pub struct LiveQueueItem {
 pub async fn read_session_live_queue(session_id: String) -> Result<Vec<LiveQueueItem>, String> {
     tokio::task::spawn_blocking(move || {
         let dir = session_dir_checked(&session_id)?;
-        let queue_file = dir.join("live_queue.json");
-        if !queue_file.exists() {
+        if !dir.exists() {
             return Ok(Vec::new());
         }
-        let seq = STORAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let consuming_file =
-            dir.join(format!("live_queue.consuming.{}.{seq}.json", std::process::id()));
-        if consuming_file.exists() {
-            let _ = fs::remove_file(&consuming_file);
+
+        let mut all_items: Vec<LiveQueueItem> = Vec::new();
+        let pid = std::process::id();
+
+        // 1. 兼容旧版单一 live_queue.json
+        let legacy_file = dir.join("live_queue.json");
+        if legacy_file.exists() {
+            let seq = STORAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let consuming = dir.join(format!("live_queue.consuming.{pid}.{seq}.json"));
+            if fs::rename(&legacy_file, &consuming).is_ok() {
+                let raw = fs::read_to_string(&consuming).unwrap_or_default();
+                let _ = fs::remove_file(&consuming);
+                if let Ok(items) = serde_json::from_str::<Vec<LiveQueueItem>>(&raw) {
+                    all_items.extend(items);
+                }
+            }
         }
-        if fs::rename(&queue_file, &consuming_file).is_err() {
-            return Ok(Vec::new());
+
+        // 2. 按文件名时序消费 MCP 写入的独立批次文件 live_queue.batch.<ts>.<pid>.<seq>.json
+        let mut batch_files: Vec<PathBuf> = fs::read_dir(&dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|name| name.starts_with("live_queue.batch.") && name.ends_with(".json"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        batch_files.sort();
+
+        for batch_path in batch_files {
+            let seq = STORAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let consuming = dir.join(format!("live_queue.consuming.{pid}.{seq}.json"));
+            if fs::rename(&batch_path, &consuming).is_ok() {
+                let raw = fs::read_to_string(&consuming).unwrap_or_default();
+                let _ = fs::remove_file(&consuming);
+                if let Ok(items) = serde_json::from_str::<Vec<LiveQueueItem>>(&raw) {
+                    all_items.extend(items);
+                }
+            }
         }
-        let raw = fs::read_to_string(&consuming_file).unwrap_or_default();
-        let _ = fs::remove_file(&consuming_file);
-        let items = serde_json::from_str::<Vec<LiveQueueItem>>(&raw).unwrap_or_default();
-        Ok(items)
+
+        Ok(all_items)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -412,21 +445,55 @@ pub struct McpInstallPaths {
     pub default_mcp_entry: String,
 }
 
-fn resample_channel_linear(input: &[f32], src_rate: u32, target_rate: u32) -> Vec<f32> {
-    if src_rate == target_rate || input.is_empty() {
-        return input.to_vec();
+/// 跨分块保持小数相位与尾样本的有状态线性重采样器，消除 44.1kHz -> 16kHz 块边界爆音
+struct StatefulLinearResampler {
+    ratio: f64,
+    phase: f64,
+    prev_sample: Option<f32>,
+}
+
+impl StatefulLinearResampler {
+    fn new(src_rate: u32, target_rate: u32) -> Self {
+        let ratio = if src_rate == 0 || target_rate == 0 || src_rate == target_rate {
+            1.0
+        } else {
+            src_rate as f64 / target_rate as f64
+        };
+        Self {
+            ratio,
+            phase: 0.0,
+            prev_sample: None,
+        }
     }
-    let ratio = src_rate as f64 / target_rate as f64;
-    let out_len = ((input.len() as f64) / ratio).max(1.0) as usize;
-    let mut out = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        let pos = i as f64 * ratio;
-        let idx = (pos.floor() as usize).min(input.len() - 1);
-        let next = (idx + 1).min(input.len() - 1);
-        let frac = (pos - idx as f64) as f32;
-        out.push(input[idx] * (1.0 - frac) + input[next] * frac);
+
+    fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        if input.is_empty() {
+            return;
+        }
+        if (self.ratio - 1.0).abs() < 1e-9 {
+            out.extend_from_slice(input);
+            self.prev_sample = input.last().copied();
+            return;
+        }
+        let len = input.len();
+        let mut pos = self.phase;
+        while pos < len as f64 {
+            if pos < 0.0 {
+                let s0 = self.prev_sample.unwrap_or(input[0]);
+                let s1 = input[0];
+                let frac = (pos + 1.0) as f32;
+                out.push(s0 * (1.0 - frac) + s1 * frac);
+            } else {
+                let idx = (pos.floor() as usize).min(len - 1);
+                let next = (idx + 1).min(len - 1);
+                let frac = (pos - idx as f64) as f32;
+                out.push(input[idx] * (1.0 - frac) + input[next] * frac);
+            }
+            pos += self.ratio;
+        }
+        self.phase = pos - len as f64;
+        self.prev_sample = input.last().copied();
     }
-    out
 }
 
 fn encode_f32_to_i16_base64(samples: &[f32]) -> String {
@@ -536,6 +603,8 @@ pub async fn read_session_wav_16k_stereo_base64(
         let block_frames = spec.sample_rate.max(1600) as usize;
         let mut mic_block = Vec::with_capacity(block_frames);
         let mut sys_block = Vec::with_capacity(block_frames);
+        let mut mic_resampler = StatefulLinearResampler::new(spec.sample_rate, 16000);
+        let mut sys_resampler = StatefulLinearResampler::new(spec.sample_rate, 16000);
 
         drain_wav_sample_blocks(&mut reader, spec, block_frames, |interleaved| {
             mic_block.clear();
@@ -546,9 +615,9 @@ pub async fn read_session_wav_16k_stereo_base64(
                     sys_block.push(frame[1]);
                 }
             }
-            mic_16k.extend_from_slice(&resample_channel_linear(&mic_block, spec.sample_rate, 16000));
+            mic_resampler.process(&mic_block, &mut mic_16k);
             if channels >= 2 {
-                sys_16k.extend_from_slice(&resample_channel_linear(&sys_block, spec.sample_rate, 16000));
+                sys_resampler.process(&sys_block, &mut sys_16k);
             }
             Ok(())
         })?;
@@ -587,6 +656,8 @@ pub async fn read_session_wav_16k_base64(session_id: String) -> Result<String, S
             let mut writer = WavWriter::new(&mut cursor, out_spec).map_err(|e| e.to_string())?;
             let block_frames = spec.sample_rate.max(1600) as usize;
             let mut mono_block = Vec::with_capacity(block_frames);
+            let mut mono_resampler = StatefulLinearResampler::new(spec.sample_rate, target_rate);
+            let mut downsampled = Vec::with_capacity(16000);
 
             drain_wav_sample_blocks(&mut reader, spec, block_frames, |interleaved| {
                 mono_block.clear();
@@ -594,8 +665,9 @@ pub async fn read_session_wav_16k_base64(session_id: String) -> Result<String, S
                     let sum: f32 = frame.iter().copied().sum();
                     mono_block.push(sum / frame.len() as f32);
                 }
-                let downsampled = resample_channel_linear(&mono_block, spec.sample_rate, target_rate);
-                for s in downsampled {
+                downsampled.clear();
+                mono_resampler.process(&mono_block, &mut downsampled);
+                for &s in &downsampled {
                     let clamped = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
                     writer.write_sample(clamped).map_err(|e| e.to_string())?;
                 }

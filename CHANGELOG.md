@@ -2,6 +2,24 @@
 
 所有正式版本的变更记录均按发布标签倒序维护于此，GitHub Releases 页面会自动同步对应版本的更新内容。
 
+## v1.3.3 (2026-12-07)
+
+### 本版更新内容
+- **音频 / STT / AI 管线稳定性修复**：
+  - 修复 Qwen-ASR WebSocket 流式时间戳混用 Unix 毫秒、HTTP 流式停录丢尾句及握手期断开边界问题；
+  - 修复停止录音竞态与最后一句防抖译文遗漏，补齐 Qwen-ASR 流式状态提示文案；
+  - 修复单供应商「实时翻译思考模式」被覆盖的问题，优化 SSE 流式收尾与错误回退；
+  - 修复外部联网搜索全败时未触发 Fallback 链切换的问题；加固 Azure 双轨流式资源回收与 Token 刷新。
+- **桌面端 Rust、安全校验与 MCP Server 加固**：
+  - CSP 放行局域网自建 `ws://`（Web 端同步放行 `http:`），解除自建 Qwen-ASR WebSocket 拦截；
+  - 修复 Windows `perMachine` 安装包 NSIS 钩子目录上下文错位，确保旧版快捷方式与卸载缓存彻底清理；
+  - 应用内更新器改为强制 `SHA256SUMS.txt` 指纹校验（Fail-Closed）；HTTP 代理增加 Base64 预检防内存暴涨与 DNS 失败拦截；
+  - `whisper-server` 复用 HTTP 客户端并提升冷启动容忍；桌面端 WAV 16k 重采样改为跨块有状态线性重采样；MCP `push_live_translations` 改为独立批次文件消除并发覆写。
+- **UI 体验、热路径性能与模板更新**：
+  - 新增全局与视图级 `ErrorBoundary`；修复 `WaveformVisualizer` 空闲泄漏、改发言人名未落盘、历史页删防缺口、设置页并发重检串台及全局快捷键重复 IPC；
+  - 系统音缓冲改为定长环形缓冲消除 ~33MB/s GC 抖动，AudioWorklet 聚合降频至 ~33 次/秒，持久化写入去重，补齐 Firefox 滚动条与深色 `color-scheme`；
+  - 更新内置「技术支持」模板排查过程措辞与敬称规范（“由我方提出”、称呼“您、您们”）。
+
 ## v1.3.2 (2026-12-07)
 
 ### 本版更新内容

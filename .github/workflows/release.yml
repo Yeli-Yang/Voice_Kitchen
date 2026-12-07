@@ -25,12 +25,12 @@ jobs:
           - os: macos-latest
             label: macOS Apple Silicon (DMG)
             args: "--target aarch64-apple-darwin --bundles dmg"
-            rust_targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+            rust_targets: "aarch64-apple-darwin"
             whisper_arch: "macos-arm64"
           - os: macos-latest
             label: macOS Intel (DMG)
             args: "--target x86_64-apple-darwin --bundles dmg"
-            rust_targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+            rust_targets: "x86_64-apple-darwin"
             whisper_arch: "macos-x64"
 
     steps:
@@ -44,6 +44,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust_targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
 
       - name: Install frontend & MCP dependencies
         run: |
@@ -158,7 +162,7 @@ jobs:
 
           mkdir -p checksum-staging
           cp "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" checksum-staging/
-          gh release download "$TAG" -p "*.exe" -p "*.dmg" --dir checksum-staging || true
+          gh release download "$TAG" -p "*.exe" -p "*.dmg" --dir checksum-staging
           (cd checksum-staging && sha256sum * > ../SHA256SUMS.txt)
 
       - name: Upload Web, MCP & checksums and publish Release notes

@@ -281,9 +281,24 @@ export async function summarizeSessionWithAi(params: {
       const searchRunner =
         params.webSearch?.externalSearchRunner ??
         ((q: string) => executeExternalWebSearch(q, webSettings, params.opts.bridge));
+      let firstError: unknown = null;
+      let successCount = 0;
       const batches = await Promise.all(
-        queries.map((q) => searchRunner(q).catch(() => [])),
+        queries.map(async (q) => {
+          try {
+            const res = await searchRunner(q);
+            successCount += 1;
+            return res;
+          } catch (err) {
+            if (!firstError) firstError = err;
+            return [] as WebSearchCitation[];
+          }
+        }),
       );
+      // 全部检索词都请求失败时抛错，交由上层搜索 Fallback 链自动切换备用搜索引擎
+      if (successCount === 0 && firstError) {
+        throw firstError;
+      }
       citations = deduplicateCitations(batches.flat(), Math.max(5, webSettings.maxResults * 2));
     }
 

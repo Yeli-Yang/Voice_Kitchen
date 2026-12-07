@@ -267,7 +267,9 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(support.userPromptTemplate).toContain('排查结论：');
     expect(support.userPromptTemplate).toContain('下一步：');
     expect(support.userPromptTemplate).toContain('===========');
+    expect(support.userPromptTemplate).toContain('由我方提出的排查/讨论过程');
     expect(support.userPromptTemplate).toContain('避免使用“确认/确定”');
+    expect(support.userPromptTemplate).toContain('对对方的称号为您、您们');
     expect(support.userPromptTemplate).toContain('官方文档');
     expect(support.userPromptTemplate).toContain('提醒删除或提醒收费');
 

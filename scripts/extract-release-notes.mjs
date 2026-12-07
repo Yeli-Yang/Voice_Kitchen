@@ -3,11 +3,11 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const ASSETS_FOOTER = `### 下载资产说明
-- **Windows 安装包 (\`VoiceKitchen_*_x64-setup.exe\`)**：已内嵌静态编译 \`whisper-cli.exe\` 与 \`ggml-base-q5_1.bin\` (~57MB) 模型，开箱支持离线转写。
-- **macOS 安装包 (\`VoiceKitchen_*.dmg\`)**：分别提供 Apple Silicon (\`aarch64\` + Metal 加速) 与 Intel (\`x86_64\`) 原生安装包。系统内录需安装 BlackHole 等虚拟回环声卡。
+- **Windows 安装包 (\`VoiceKitchen_*_x64-setup.exe\`)**：默认以管理员权限安装至 \`C:\\Program Files\\VoiceKitchen\`，已内嵌静态编译 \`whisper-cli.exe\` / \`whisper-server.exe\` 与 \`ggml-base-q5_1.bin\` (~57MB) 模型，开箱支持离线转写与系统内录。
+- **macOS 安装包 (\`VoiceKitchen_*.dmg\`)**：支持 macOS 14.2+（分别提供 Apple Silicon \`aarch64\` + Metal 加速与 Intel \`x86_64\` 原生安装包），内置原生 CoreAudio Process Tap 系统内录，无需安装第三方虚拟声卡。
 - **Web PWA 静态发布包 (\`voice-kitchen-web-*.zip\`)**：可部署至 Cloudflare Workers 或任意静态站点。
 - **本地 MCP Server (\`voice-kitchen-mcp-*.zip\`)**：兼容官方 Claude Code、Cursor、Codex CLI、Gemini CLI、Hermes、OpenClaw（零 OAuth / 零反代）。
-- **校验文件 (\`SHA256SUMS.txt\`)**：包含 Web 与 MCP 归档校验摘要。`;
+- **校验文件 (\`SHA256SUMS.txt\`)**：包含全部桌面安装包、Web 与 MCP 归档的 SHA-256 校验摘要。`;
 
 function parseChangelogSections(raw) {
   const lines = raw.split(/\r?\n/);

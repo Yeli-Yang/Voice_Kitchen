@@ -51,11 +51,13 @@ export function SystemSettingsPanel() {
   };
 
   const applyShortcut = async () => {
+    const trimmed = shortcutInput.trim();
+    if (!trimmed || trimmed === settings.globalShortcut) return;
     setErrMsg(null);
     setStatusMsg(null);
-    updateSettings({ globalShortcut: shortcutInput });
     try {
-      await bridge.updateGlobalShortcut(shortcutInput);
+      await bridge.updateGlobalShortcut(trimmed);
+      updateSettings({ globalShortcut: trimmed });
       setStatusMsg('快捷键已更新');
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : String(err));
@@ -171,9 +173,10 @@ export function SystemSettingsPanel() {
             >
               <div className="flex items-center justify-between">
                 <span className="font-semibold">全局开始/停止录音快捷键</span>
-                {shortcutInput !== settings.globalShortcut && (
+                {shortcutInput.trim() !== settings.globalShortcut && (
                   <button
                     type="button"
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => void applyShortcut()}
                     className="text-[11px] font-semibold"
                     style={{ color: 'var(--vk-accent)' }}

@@ -19,9 +19,19 @@ struct ResidentWhisperServer {
 }
 
 static WHISPER_SERVER_STATE: OnceLock<Mutex<Option<ResidentWhisperServer>>> = OnceLock::new();
+static WHISPER_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 fn whisper_server_lock() -> &'static Mutex<Option<ResidentWhisperServer>> {
     WHISPER_SERVER_STATE.get_or_init(|| Mutex::new(None))
+}
+
+fn whisper_http_client() -> &'static reqwest::Client {
+    WHISPER_HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
 }
 
 /// 应用退出时清理常驻本地 whisper-server 子进程，确保零残留。
@@ -130,19 +140,26 @@ async fn try_infer_via_whisper_server(
     language: &str,
     prompt_hint: &str,
 ) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = whisper_http_client();
 
-    // 首次冷启动时轮询等待本地 127.0.0.1 HTTP 端口就绪（最多 4 秒）
+    // 首次冷启动时轮询等待本地 127.0.0.1 HTTP 端口就绪（最多 12 秒，进程提前退出则立即失败）
     let health_url = format!("http://127.0.0.1:{port}/");
     let start = Instant::now();
     loop {
         if client.get(&health_url).send().await.is_ok() {
             break;
         }
-        if start.elapsed() > Duration::from_secs(4) {
+        if let Ok(mut guard) = whisper_server_lock().lock() {
+            if let Some(srv) = guard.as_mut() {
+                if srv.port == port {
+                    if let Ok(Some(status)) = srv.child.try_wait() {
+                        *guard = None;
+                        return Err(format!("常驻 whisper-server 启动失败并提前退出 ({status})"));
+                    }
+                }
+            }
+        }
+        if start.elapsed() > Duration::from_secs(12) {
             return Err("常驻 whisper-server 启动超时".into());
         }
         tokio::time::sleep(Duration::from_millis(80)).await;

@@ -429,10 +429,13 @@ export function SummaryView() {
                 disabled={!activeSession?.summaryMarkdown}
                 onClick={() => {
                   if (!activeSession?.summaryMarkdown) return;
-                  void navigator.clipboard.writeText(activeSession.summaryMarkdown).then(() => {
-                    setCopiedSummary(true);
-                    setTimeout(() => setCopiedSummary(false), 1800);
-                  });
+                  void navigator.clipboard
+                    .writeText(activeSession.summaryMarkdown)
+                    .then(() => {
+                      setCopiedSummary(true);
+                      setTimeout(() => setCopiedSummary(false), 1800);
+                    })
+                    .catch(() => {});
                 }}
                 className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1.5 disabled:opacity-40"
                 style={{ borderColor: 'var(--vk-border)' }}

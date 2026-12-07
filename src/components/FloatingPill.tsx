@@ -35,8 +35,10 @@ interface FloatingPillProps {
   defaultExpanded?: boolean;
 }
 
+const EMPTY_INTERIMS: Partial<Record<'mic' | 'sys', InterimSegment>> = {};
+
 interface OverlaySyncedState {
-  recordingStatus: 'idle' | 'recording' | 'paused';
+  recordingStatus: 'idle' | 'starting' | 'recording' | 'paused';
   recordingDurationMs: number;
   micLevel: number;
   sysLevel: number;
@@ -63,17 +65,20 @@ export function FloatingPill({
   const liveSttEnabledSetting = useAppStore((s) => s.settings.liveSttEnabled);
   const liveTranslateEnabledSetting = useAppStore((s) => s.settings.liveTranslateEnabled);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const isRemoteOverlay = isStandaloneWindow && isTauriEnvironment();
   const localRecentKey = useAppStore((s) => {
+    if (isRemoteOverlay) return '';
     const active = s.sessions.find((item) => item.id === s.activeSessionId);
     return (active?.segments.slice(-25) ?? [])
       .map((seg) => `${seg.id}:${seg.text}:${seg.translation ?? ''}`)
       .join('|');
   });
-  const localRecentSegments =
-    useAppStore
-      .getState()
-      .sessions.find((s) => s.id === useAppStore.getState().activeSessionId)
-      ?.segments.slice(-25) ?? [];
+  const localRecentSegments = isRemoteOverlay
+    ? []
+    : (useAppStore
+        .getState()
+        .sessions.find((s) => s.id === useAppStore.getState().activeSessionId)
+        ?.segments.slice(-25) ?? []);
   void localRecentKey;
 
   const pillListRef = useRef<HTMLDivElement | null>(null);
@@ -82,11 +87,12 @@ export function FloatingPill({
   const pillAutoReturnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [pillShowScrollBottom, setPillShowScrollBottom] = useState(false);
 
-  const localStatus = useRuntimeStore((s) => s.recordingStatus);
-  const localDurationMs = useRuntimeStore((s) => Math.floor(s.recordingDurationMs / 500) * 500);
-  const localPipelineError = useRuntimeStore((s) => s.pipelineError);
-  const localInterimsMap = useRuntimeStore((s) => s.interimSegments);
-  const isRemoteOverlay = isStandaloneWindow && isTauriEnvironment();
+  const localStatus = useRuntimeStore((s) => (isRemoteOverlay ? 'idle' : s.recordingStatus));
+  const localDurationMs = useRuntimeStore((s) =>
+    isRemoteOverlay ? 0 : Math.floor(s.recordingDurationMs / 500) * 500,
+  );
+  const localPipelineError = useRuntimeStore((s) => (isRemoteOverlay ? null : s.pipelineError));
+  const localInterimsMap = useRuntimeStore((s) => (isRemoteOverlay ? EMPTY_INTERIMS : s.interimSegments));
 
   useEffect(() => {
     if (!isRemoteOverlay) return;
@@ -408,6 +414,7 @@ export function FloatingPill({
               onClick={() => void dispatchAction('pause')}
               className="vk-pressable p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10"
               title="暂停"
+              aria-label="暂停录音"
             >
               <Pause className="w-3.5 h-3.5" />
             </button>

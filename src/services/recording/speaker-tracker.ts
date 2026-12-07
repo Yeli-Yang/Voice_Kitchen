@@ -27,14 +27,17 @@ export function createSpeakerTracker(): SpeakerTracker {
     labelPrefix: '对方',
   });
   const cloudSpeakerMap = new Map<string, { speakerId: string; speakerLabel: string }>();
-  let sysStreamingRing = new Float32Array(0);
+  const ringBuf = new Float32Array(SYS_RING_MAX_SAMPLES);
+  let ringWritePos = 0;
+  let ringCount = 0;
   let sysStreamingRingEndMs = 0;
 
   return {
     reset() {
       remoteVoiceprintClusterer.reset();
       cloudSpeakerMap.clear();
-      sysStreamingRing = new Float32Array(0);
+      ringWritePos = 0;
+      ringCount = 0;
       sysStreamingRingEndMs = 0;
     },
 
@@ -42,31 +45,36 @@ export function createSpeakerTracker(): SpeakerTracker {
       if (samples.length === 0) return;
       sysStreamingRingEndMs = Math.max(sysStreamingRingEndMs, timestampMs);
       if (samples.length >= SYS_RING_MAX_SAMPLES) {
-        sysStreamingRing = samples.slice(samples.length - SYS_RING_MAX_SAMPLES);
+        ringBuf.set(samples.subarray(samples.length - SYS_RING_MAX_SAMPLES), 0);
+        ringWritePos = 0;
+        ringCount = SYS_RING_MAX_SAMPLES;
         return;
       }
-      const combinedLen = sysStreamingRing.length + samples.length;
-      if (combinedLen <= SYS_RING_MAX_SAMPLES) {
-        const next = new Float32Array(combinedLen);
-        next.set(sysStreamingRing, 0);
-        next.set(samples, sysStreamingRing.length);
-        sysStreamingRing = next;
-      } else {
-        const overflow = combinedLen - SYS_RING_MAX_SAMPLES;
-        const next = new Float32Array(SYS_RING_MAX_SAMPLES);
-        next.set(sysStreamingRing.subarray(overflow), 0);
-        next.set(samples, sysStreamingRing.length - overflow);
-        sysStreamingRing = next;
+      const firstPart = Math.min(samples.length, SYS_RING_MAX_SAMPLES - ringWritePos);
+      ringBuf.set(samples.subarray(0, firstPart), ringWritePos);
+      const remain = samples.length - firstPart;
+      if (remain > 0) {
+        ringBuf.set(samples.subarray(firstPart), 0);
       }
+      ringWritePos = (ringWritePos + samples.length) % SYS_RING_MAX_SAMPLES;
+      ringCount = Math.min(SYS_RING_MAX_SAMPLES, ringCount + samples.length);
     },
 
     sliceRecentSys(durationMs: number): Float32Array {
-      if (sysStreamingRing.length === 0) return sysStreamingRing;
+      if (ringCount === 0) return new Float32Array(0);
       const wantSamples = Math.min(
-        sysStreamingRing.length,
+        ringCount,
         Math.max(16000, Math.round((Math.max(1000, durationMs) / 1000) * 16000)),
       );
-      return sysStreamingRing.subarray(sysStreamingRing.length - wantSamples);
+      const out = new Float32Array(wantSamples);
+      const startPos = (ringWritePos - wantSamples + SYS_RING_MAX_SAMPLES) % SYS_RING_MAX_SAMPLES;
+      const firstPart = Math.min(wantSamples, SYS_RING_MAX_SAMPLES - startPos);
+      out.set(ringBuf.subarray(startPos, startPos + firstPart), 0);
+      const remain = wantSamples - firstPart;
+      if (remain > 0) {
+        out.set(ringBuf.subarray(0, remain), firstPart);
+      }
+      return out;
     },
 
     resolveRemoteSpeakerIdentity(params) {

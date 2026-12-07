@@ -472,15 +472,23 @@ pub async fn download_and_install_update(
     drop(file);
 
     let computed_sha256 = hasher.finalize_hex();
-    if let Some(expected) = expected_sha256 {
-        if computed_sha256 != expected {
+    let expected = match expected_sha256 {
+        Some(hash) => hash,
+        None => {
             let _ = fs::remove_file(&part_path);
-            return Err(format!(
-                "安装包 SHA-256 指纹校验失败（预期 {}…，实际 {}…），已终止安装",
-                &expected[..12],
-                &computed_sha256[..12]
-            ));
+            return Err(
+                "未获取到可信的 SHA256SUMS.txt 校验指纹，出于安全策略已中止自动安装，请前往 GitHub Releases 手动核验后下载"
+                    .into(),
+            );
         }
+    };
+    if computed_sha256 != expected {
+        let _ = fs::remove_file(&part_path);
+        return Err(format!(
+            "安装包 SHA-256 指纹校验失败（预期 {}…，实际 {}…），已终止安装",
+            &expected[..12],
+            &computed_sha256[..12]
+        ));
     }
 
     if final_path.exists() {

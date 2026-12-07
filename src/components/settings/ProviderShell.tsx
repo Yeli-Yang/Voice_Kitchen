@@ -201,6 +201,7 @@ export function ProviderDetailHeader(props: {
             onClick={onRecheck}
             disabled={checking}
             title={recheckTitle}
+            aria-label={recheckTitle}
             className="vk-pressable p-1.5 rounded-lg border disabled:opacity-50"
             style={{ borderColor: 'var(--vk-border)' }}
           >

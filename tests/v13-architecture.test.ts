@@ -13,7 +13,9 @@ import {
   formatSummaryTranscript,
   stripThinkingTags,
   summarizeSessionWithAi,
+  translateTextWithAi,
 } from '../src/services/ai/ai-client';
+import { createSpeakerTracker } from '../src/services/recording/speaker-tracker';
 import { BUILTIN_TEMPLATES } from '../src/config/templates';
 import { detectTextLanguage, shouldSkipTranslation } from '../src/config/languages';
 import { isLikelyCompleteEndpointUrl } from '../src/components/settings/useAutoVerify';
@@ -838,5 +840,102 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
         false,
       ),
     ).toBe(false);
+  });
+
+  it('preserves allowThinking in translateTextWithAi, propagates external search failures, and wraps speaker-tracker ring accurately', async () => {
+    // 1. translateTextWithAi respects allowThinking: true (does not inject enable_thinking: false)
+    let capturedBody = '';
+    const mockBridge = {
+      isDesktop: false,
+      proxyHttp: vi.fn(async (req: { bodyText?: string }) => {
+        capturedBody = req.bodyText ?? '';
+        return {
+          ok: true,
+          status: 200,
+          bodyText: JSON.stringify({ choices: [{ message: { content: 'Hello world' } }] }),
+        };
+      }),
+    } as unknown as PlatformBridge;
+
+    const translated = await translateTextWithAi(
+      {
+        providerId: 'qwen-omni',
+        config: {
+          enabled: true,
+          apiKey: 'sk-test',
+          endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+          model: 'qwen3-32b',
+          customFormat: 'openai',
+        },
+        bridge: mockBridge,
+        allowThinking: true,
+      },
+      '你好世界',
+      'zh-CN',
+      'en-US',
+    );
+    expect(translated).toBe('Hello world');
+    expect(JSON.parse(capturedBody)).not.toHaveProperty('enable_thinking');
+
+    // 2. summarizeSessionWithAi rejects when ALL external search queries fail (so search failover triggers)
+    await expect(
+      summarizeSessionWithAi({
+        opts: {
+          providerId: 'deepseek',
+          config: {
+            enabled: true,
+            apiKey: 'sk-test',
+            endpoint: 'https://api.deepseek.com/v1/chat/completions',
+            model: 'deepseek-chat',
+            customFormat: 'openai',
+          },
+          bridge: mockBridge,
+        },
+        template: BUILTIN_TEMPLATES[0],
+        sourceLang: 'en-US',
+        targetLang: 'zh-CN',
+        segments: [
+          {
+            id: 'seg-1',
+            speakerId: 'me',
+            speakerLabel: '我方',
+            speakerRole: 'me',
+            startMs: 0,
+            endMs: 1500,
+            text: 'Check Tauri v2 docs.',
+          },
+        ],
+        preferMultimodalAudio: false,
+        webSearch: {
+          enabled: true,
+          settings: {
+            mode: 'external-only',
+            externalProvider: 'tavily',
+            apiKey: 'tvly-bad',
+            endpoint: '',
+            maxResults: 3,
+          },
+          externalSearchReadyOverride: true,
+          externalSearchRunner: async () => {
+            throw new Error('401 Unauthorized');
+          },
+          precomputedSearchQueries: ['Tauri v2'],
+        },
+      }),
+    ).rejects.toThrow('401 Unauthorized');
+
+    // 3. Circular speaker-tracker ring returns exact trailing samples after wrap-around
+    const tracker = createSpeakerTracker();
+    const chunkA = new Float32Array(16000 * 10).fill(0.1);
+    const chunkB = new Float32Array(16000 * 8).fill(0.5);
+    const chunkC = new Float32Array(16000 * 2).fill(0.9);
+    tracker.appendSysSamples(chunkA, 10_000);
+    tracker.appendSysSamples(chunkB, 18_000);
+    tracker.appendSysSamples(chunkC, 20_000);
+    const recent = tracker.sliceRecentSys(3000);
+    expect(recent.length).toBe(16000 * 3);
+    // First second of 3s slice comes from chunkB (0.5), last 2 seconds from chunkC (0.9)
+    expect(recent[0]).toBeCloseTo(0.5, 4);
+    expect(recent[16000 * 2]).toBeCloseTo(0.9, 4);
   });
 });

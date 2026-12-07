@@ -222,6 +222,8 @@ export function AppleSelect({
       if (e.key === 'Escape') {
         setOpen(false);
         triggerRef.current?.focus();
+      } else if (e.key === 'Tab') {
+        setOpen(false);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         setHighlightIdx((i) => {

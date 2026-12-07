@@ -980,7 +980,12 @@ export async function startRecordingSession(): Promise<void> {
       } catch (err) {
         await streamSession.stop().catch(() => {});
         activeSttStream = null;
-        streamFailNotice = `${isLocalWhisperPrimary ? '本地 Whisper' : 'Azure'} 流式通道初始化失败（${err instanceof Error ? err.message : String(err)}），已自动使用精准整句切片识别`;
+        const streamLabel = isLocalWhisperPrimary
+          ? '本地 Whisper'
+          : isQwenAsrPrimary
+            ? 'Qwen-ASR'
+            : 'Azure';
+        streamFailNotice = `${streamLabel} 流式通道初始化失败（${err instanceof Error ? err.message : String(err)}），已自动使用精准整句切片识别`;
       }
     }
 
@@ -988,7 +993,9 @@ export async function startRecordingSession(): Promise<void> {
       activeSttStream
         ? isLocalWhisperPrimary
           ? '本地内置 Whisper 流式逐字字幕已启用'
-          : 'Azure 真流式逐字字幕已连接'
+          : isQwenAsrPrimary
+            ? 'Qwen-ASR 流式逐字字幕已连接'
+            : 'Azure 真流式逐字字幕已连接'
         : streamFailNotice,
       null,
     );
@@ -1004,6 +1011,9 @@ export async function startRecordingSession(): Promise<void> {
     }
     useRuntimeStore.getState().clearAllInterimSegments();
     clearMcpPollTimer();
+    for (const t of translateCoalesceTimers.values()) clearTimeout(t);
+    translateCoalesceTimers.clear();
+    translateCoalesceJobs.clear();
     chunkQueue.length = 0;
     translateQueue.length = 0;
     currentRecordingSessionId = null;
@@ -1082,12 +1092,9 @@ export async function stopRecordingSession(options?: {
     } catch (err) {
       stopCaptureError = err instanceof Error ? err.message : String(err);
     } finally {
-      currentRecordingSessionId = null;
       stopRequestedDuringStart = false;
       limitWarningShown = false;
       autoStopTriggered = false;
-      runtime.setRecordingSessionId(null);
-      runtime.setRecordingStatus('idle');
       runtime.setAudioLevels(0, 0);
       if (bridge.isDesktop && !options?.keepOverlay) {
         try {
@@ -1111,12 +1118,13 @@ export async function stopRecordingSession(options?: {
     }
     clearMcpPollTimer();
 
-    // 等待已冲刷的最后一段音频及排队中的 STT / 翻译任务完成
+    // 等待已冲刷的最后一段音频及排队/防抖中的 STT 与翻译任务完成
     if (
       chunkQueue.length > 0 ||
       activeSttWorkers > 0 ||
       translateQueue.length > 0 ||
-      activeTranslateWorkers > 0
+      activeTranslateWorkers > 0 ||
+      translateCoalesceTimers.size > 0
     ) {
       runtime.setPipelineStatus('正在完成最后一段字幕识别与翻译…');
       await waitForChunkQueueDrain(30000);
@@ -1134,23 +1142,26 @@ export async function stopRecordingSession(options?: {
       runtime.setPipelineStatus(null);
     }
 
-    if (!targetSessionId) return;
-
-    const latestSession = useAppStore.getState().sessions.find((s) => s.id === targetSessionId);
-    if (latestSession) {
-      const updated: RecordingSession = {
-        ...latestSession,
-        durationMs: Math.max(captureResult.durationMs, latestSession.durationMs),
-        wavPath: captureResult.wavPath ?? latestSession.wavPath,
-        wavSizeBytes:
-          captureResult.wavSizeBytes ??
-          captureResult.wavBytes?.byteLength ??
-          latestSession.wavSizeBytes,
-      };
-      useAppStore.getState().upsertSession(updated);
-      await flushPersistSession(targetSessionId);
+    if (targetSessionId) {
+      const latestSession = useAppStore.getState().sessions.find((s) => s.id === targetSessionId);
+      if (latestSession) {
+        const updated: RecordingSession = {
+          ...latestSession,
+          durationMs: Math.max(captureResult.durationMs, latestSession.durationMs),
+          wavPath: captureResult.wavPath ?? latestSession.wavPath,
+          wavSizeBytes:
+            captureResult.wavSizeBytes ??
+            captureResult.wavBytes?.byteLength ??
+            latestSession.wavSizeBytes,
+        };
+        useAppStore.getState().upsertSession(updated);
+        await flushPersistSession(targetSessionId);
+      }
     }
   } finally {
+    currentRecordingSessionId = null;
+    runtime.setRecordingSessionId(null);
+    runtime.setRecordingStatus('idle');
     stopInFlight = false;
   }
 }

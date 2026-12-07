@@ -114,13 +114,6 @@ export function createWebBridge(): PlatformBridge {
     async saveLocalSttCommand() {
       return false;
     },
-    async exportBinaryFile(filename, bytes) {
-      return triggerBrowserDownload(
-        sanitizeFilename(filename),
-        bytes,
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      );
-    },
     async exportTextFile(filename, content) {
       return triggerBrowserDownload(sanitizeFilename(filename), content, 'text/markdown;charset=utf-8');
     },

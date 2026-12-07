@@ -118,6 +118,7 @@ interface WsTrackState {
   ready: boolean;
   accumText: string;
   utteranceStartMs: number;
+  lastTimestampMs: number;
   staging: Float32Array[];
   stagingSamples: number;
 }
@@ -205,6 +206,7 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
       ready: false,
       accumText: '',
       utteranceStartMs: 0,
+      lastTimestampMs: 0,
       staging: [],
       stagingSamples: 0,
     };
@@ -213,8 +215,10 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
     await new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(urlObj.toString());
       track.ws = ws;
+      let settled = false;
       const timer = setTimeout(() => {
-        if (!track.ready) {
+        if (!track.ready && !settled) {
+          settled = true;
           ws.close();
           reject(new Error(`Qwen-ASR WebSocket (${channel}) 连接超时`));
         }
@@ -222,6 +226,14 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
 
       ws.onopen = () => {
         clearTimeout(timer);
+        if (this.stopped) {
+          ws.close();
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+          return;
+        }
         track.ready = true;
         ws.send(
           JSON.stringify({
@@ -238,13 +250,16 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
             },
           }),
         );
-        resolve();
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
       };
 
       ws.onmessage = (ev) => {
         const parsed = parseQwenAsrWsMessage(String(ev.data));
         if (parsed.kind === 'ignore') return;
-        const nowMs = Math.max(track.utteranceStartMs + 200, Date.now());
+        const endMs = Math.max(track.utteranceStartMs + 200, track.lastTimestampMs);
         if (parsed.kind === 'interim') {
           track.accumText =
             parsed.text.length >= track.accumText.length
@@ -256,7 +271,7 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
           track.accumText = '';
           this.opts.callbacks.onInterim(channel, '');
           if (finalText) {
-            this.opts.callbacks.onFinal(channel, finalText, track.utteranceStartMs, nowMs);
+            this.opts.callbacks.onFinal(channel, finalText, track.utteranceStartMs, endMs);
           }
           track.utteranceStartMs = 0;
         }
@@ -265,7 +280,10 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
       ws.onerror = () => {
         clearTimeout(timer);
         if (!track.ready) {
-          reject(new Error(`Qwen-ASR WebSocket (${channel}) 连接失败`));
+          if (!settled) {
+            settled = true;
+            reject(new Error(`Qwen-ASR WebSocket (${channel}) 连接失败`));
+          }
         } else {
           track.ready = false;
           this.opts.callbacks.onFallback?.(
@@ -276,7 +294,18 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
       };
 
       ws.onclose = () => {
+        clearTimeout(timer);
+        const wasReady = track.ready;
         track.ready = false;
+        if (!settled) {
+          settled = true;
+          reject(new Error(`Qwen-ASR WebSocket (${channel}) 连接已关闭`));
+        } else if (wasReady && !this.stopped) {
+          this.opts.callbacks.onFallback?.(
+            channel,
+            `Qwen-ASR 流式通道 (${channel}) 意外断开，已自动回退切片识别`,
+          );
+        }
       };
     });
   }
@@ -328,6 +357,7 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
   private pushWsSamples(channel: 'mic' | 'sys', samples: Float32Array, timestampMs: number): void {
     const track = this.wsTracks[channel];
     if (!track || !track.ready || !track.ws || track.ws.readyState !== WebSocket.OPEN) return;
+    track.lastTimestampMs = Math.max(track.lastTimestampMs, timestampMs);
     if (track.utteranceStartMs === 0) {
       track.utteranceStartMs = Math.max(0, timestampMs - 100);
     }
@@ -456,7 +486,7 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
     if (this.finalRunning) return;
     this.finalRunning = true;
     try {
-      while (this.finalQueue.length > 0 && !this.stopped) {
+      while (this.finalQueue.length > 0) {
         const job = this.finalQueue.shift()!;
         try {
           const wav = encodeMono16kWav(job.samples, SAMPLE_RATE);
@@ -495,10 +525,18 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
   }
 
   async stop(): Promise<void> {
-    this.stopped = true;
+    // 先把已说出的尾句压入定稿队列，再标记 stopped 阻止新音频进入
     for (const track of Object.values(this.httpTracks)) {
       if (track && track.speaking && track.activeSamples >= MIN_FINAL_SAMPLES) {
         this.finalizeHttpTrack(track, track.lastVoiceMs + 100);
+      }
+    }
+    this.stopped = true;
+    // 等待排队的尾句转写完成（最长等待 6 秒，避免停录丢最后一句）
+    if (this.finalRunning || this.finalQueue.length > 0) {
+      const deadline = Date.now() + 6000;
+      while ((this.finalRunning || this.finalQueue.length > 0) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 40));
       }
     }
     for (const track of Object.values(this.wsTracks)) {

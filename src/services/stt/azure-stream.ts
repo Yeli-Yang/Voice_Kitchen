@@ -89,6 +89,7 @@ export class AzureDualStreamSession {
   private paused = false;
   private stopped = false;
   private tokenRefreshTimer: ReturnType<typeof setInterval> | null = null;
+  private latestAuthToken: string | null = null;
   private lastSysRms = 0;
   private lastTimestampMs = 0;
   private sysFallbackTriggered = false;
@@ -118,6 +119,7 @@ export class AzureDualStreamSession {
     } catch {
       authToken = null;
     }
+    this.latestAuthToken = authToken;
 
     const target = resolveAzureStreamingTarget(
       this.options.providerId,
@@ -128,16 +130,21 @@ export class AzureDualStreamSession {
     const isAutoLang = this.options.language === 'auto';
     const azureLang = isAutoLang ? 'auto' : getLanguageOption(this.options.language).azureCode;
 
-    if (this.options.captureMic) {
-      await this.startMicTrack(sdk, target, key, authToken, azureLang);
-    }
-    if (this.options.captureSystem) {
-      if (isAutoLang) {
-        // 自动多语检测模式下，使用 4 语连续自动检测 SpeechRecognizer + 本地离线声纹聚类
-        await this.startSystemFallbackRecognizer(sdk, target, key, authToken, azureLang);
-      } else {
-        await this.startSystemTrack(sdk, target, key, authToken, azureLang);
+    try {
+      if (this.options.captureMic) {
+        await this.startMicTrack(sdk, target, key, authToken, azureLang);
       }
+      if (this.options.captureSystem) {
+        if (isAutoLang) {
+          // 自动多语检测模式下，使用 4 语连续自动检测 SpeechRecognizer + 本地离线声纹聚类
+          await this.startSystemFallbackRecognizer(sdk, target, key, authToken, azureLang);
+        } else {
+          await this.startSystemTrack(sdk, target, key, authToken, azureLang);
+        }
+      }
+    } catch (err) {
+      await this.stop().catch(() => {});
+      throw err;
     }
 
     if (authToken) {
@@ -149,6 +156,7 @@ export class AzureDualStreamSession {
           this.options.bridge,
         )
           .then((fresh) => {
+            this.latestAuthToken = fresh;
             for (const track of Object.values(this.tracks)) {
               if (track && track.active) {
                 track.speechConfig.authorizationToken = fresh;
@@ -277,6 +285,12 @@ export class AzureDualStreamSession {
       if (this.stopped || !handle.active) return;
       if (ev.reason === sdk.CancellationReason.Error) {
         handle.active = false;
+        try {
+          pushStream.close();
+          recognizer.close();
+        } catch {
+          // ignore
+        }
         this.options.callbacks.onFallback?.(
           'mic',
           ev.errorDetails || 'Azure 麦克风流式连接中断，已自动回落到切片识别',
@@ -384,7 +398,7 @@ export class AzureDualStreamSession {
             sdk,
             this.resolvedTarget,
             key,
-            authToken,
+            this.latestAuthToken ?? authToken,
             azureLang,
           ).catch(() => {
             this.options.callbacks.onFallback?.(
@@ -473,6 +487,12 @@ export class AzureDualStreamSession {
       if (this.stopped || !handle.active) return;
       if (ev.reason === sdk.CancellationReason.Error) {
         handle.active = false;
+        try {
+          pushStream.close();
+          recognizer.close();
+        } catch {
+          // ignore
+        }
         this.options.callbacks.onFallback?.(
           'sys',
           ev.errorDetails || 'Azure 系统音流式连接中断，已自动回落到切片识别',

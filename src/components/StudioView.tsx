@@ -560,6 +560,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                             e.preventDefault();
                             if (speakerDraft.trim()) {
                               renameSpeaker(activeSession.id, seg.speakerId, speakerDraft.trim());
+                              void persistSessionById(activeSession.id, bridge).catch(() => {});
                             }
                             setEditingSegmentId(null);
                           }}

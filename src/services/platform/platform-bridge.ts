@@ -65,7 +65,6 @@ export interface PlatformBridge {
   purgeAllLocalData?: (options?: { moveAppToTrash?: boolean }) => Promise<void>;
   saveTemplatesToDisk: (templatesJson: string) => Promise<void>;
   saveLocalSttCommand: (command: string) => Promise<boolean>;
-  exportBinaryFile: (filename: string, bytes: Uint8Array, filters: Array<{ name: string; extensions: string[] }>) => Promise<boolean>;
   exportTextFile: (filename: string, content: string, filters: Array<{ name: string; extensions: string[] }>) => Promise<boolean>;
   setAutoStart: (enabled: boolean) => Promise<void>;
   setMinimizeToTray: (enabled: boolean) => Promise<void>;
@@ -269,6 +268,7 @@ export async function listOrphanWavChunkSessionIds(): Promise<string[]> {
 
 export async function recoverOrphanWavSessionFromBrowserDb(
   sessionId: string,
+  sampleRate = 48000,
 ): Promise<{ wavSizeBytes: number; durationMs: number } | null> {
   if (typeof indexedDB === 'undefined') return null;
   const chunks = await loadWavChunksFromBrowserDb(sessionId);
@@ -278,12 +278,13 @@ export async function recoverOrphanWavSessionFromBrowserDb(
     await clearWavChunksFromBrowserDb(sessionId);
     return null;
   }
-  const header = buildStereoWavHeader(totalPcmBytes, 48000);
+  const rate = sampleRate > 0 ? sampleRate : 48000;
+  const header = buildStereoWavHeader(totalPcmBytes, rate);
   const wavBlob = new Blob([header.buffer as ArrayBuffer, ...chunks], { type: 'audio/wav' });
   await saveWavBlobToBrowserDb(sessionId, wavBlob);
   await clearWavChunksFromBrowserDb(sessionId);
-  // 48kHz * 2ch * 2bytes = 192000 bytes/sec
-  const durationMs = Math.round((totalPcmBytes / 192000) * 1000);
+  const bytesPerSec = rate * 2 * 2;
+  const durationMs = Math.round((totalPcmBytes / bytesPerSec) * 1000);
   return { wavSizeBytes: wavBlob.size, durationMs };
 }
 
@@ -295,6 +296,7 @@ export async function saveWavBlobToBrowserDb(sessionId: string, wav: Blob | Uint
     tx.objectStore(STORE_WAV_BLOBS).put(wav, sessionId);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
   });
 }
 
@@ -321,14 +323,22 @@ export async function loadWavBlobFromBrowserDb(sessionId: string): Promise<Blob 
 /**
  * 统一读取 Web 录音 WAV Blob：兼容旧版整包 STORE_WAV_BLOBS，并支持零复制按分块 Blob 直接组合（避免 IndexedDB 双倍占用）。
  */
-export async function loadSessionWavBlobFromBrowserDb(sessionId: string): Promise<Blob | null> {
+export async function loadSessionWavBlobFromBrowserDb(
+  sessionId: string,
+  sampleRate?: number,
+): Promise<Blob | null> {
   const legacyBlob = await loadWavBlobFromBrowserDb(sessionId);
   if (legacyBlob) return legacyBlob;
   const chunks = await loadWavChunksFromBrowserDb(sessionId);
   if (chunks.length === 0) return null;
   const totalPcmBytes = chunks.reduce((sum, b) => sum + b.size, 0);
   if (totalPcmBytes <= 0) return null;
-  const header = buildStereoWavHeader(totalPcmBytes, 48000);
+  let rate = sampleRate && sampleRate > 0 ? sampleRate : 0;
+  if (!rate) {
+    const sessions = await loadAllSessionsFromBrowserDb().catch(() => []);
+    rate = sessions.find((s) => s.id === sessionId)?.sampleRate || 48000;
+  }
+  const header = buildStereoWavHeader(totalPcmBytes, rate);
   return new Blob([header.buffer as ArrayBuffer, ...chunks], { type: 'audio/wav' });
 }
 
@@ -342,6 +352,7 @@ export async function deleteWavFromBrowserDb(sessionId: string): Promise<void> {
     tx.objectStore(STORE_WAV_CHUNKS).delete(range);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
   });
 }
 

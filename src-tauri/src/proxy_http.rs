@@ -134,11 +134,12 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     if !is_loopback_host(&host) {
         let port = parsed_url.port_or_known_default().unwrap_or(443);
-        if let Ok(addrs) = tokio::net::lookup_host((bare, port)).await {
-            for addr in addrs {
-                if is_blocked_ip(addr.ip()) {
-                    return Err("安全策略已拦截云元数据或链路本地地址请求".into());
-                }
+        let addrs = tokio::net::lookup_host((bare, port))
+            .await
+            .map_err(|e| format!("无法解析目标域名 {bare}: {e}"))?;
+        for addr in addrs {
+            if is_blocked_ip(addr.ip()) {
+                return Err("安全策略已拦截云元数据或链路本地地址请求".into());
             }
         }
     }
@@ -156,7 +157,11 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
         }
     }
 
+    let max_b64_len = MAX_REQUEST_BYTES / 3 * 4 + 16;
     if let Some(mp) = request.multipart {
+        if mp.file_base64.len() > max_b64_len {
+            return Err("代理请求文件体积超过 25MB 安全上限".into());
+        }
         let bytes = STANDARD
             .decode(mp.file_base64)
             .map_err(|e| format!("解码文件失败: {e}"))?;
@@ -173,6 +178,9 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
         }
         builder = builder.multipart(form);
     } else if let Some(b64) = request.body_base64 {
+        if b64.len() > max_b64_len {
+            return Err("代理请求体超过 25MB 安全上限".into());
+        }
         let bytes = STANDARD
             .decode(b64)
             .map_err(|e| format!("解码 body 失败: {e}"))?;

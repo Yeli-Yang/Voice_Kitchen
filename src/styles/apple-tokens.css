@@ -16,7 +16,6 @@
   --vk-text-tertiary: #6e6e73;
 
   --vk-accent: #007aff;
-  --vk-accent-hover: #0066d6;
   --vk-accent-soft: rgba(0, 122, 255, 0.12);
 
   --vk-green: #34c759;
@@ -32,10 +31,7 @@
   --vk-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.04);
   --vk-shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.14), 0 4px 16px rgba(0, 0, 0, 0.06);
 
-  --vk-radius-sm: 10px;
   --vk-radius-md: 16px;
-  --vk-radius-lg: 22px;
-  --vk-radius-pill: 9999px;
 
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
     "PingFang SC", "Segoe UI Variable", "Microsoft YaHei UI", system-ui, sans-serif;
@@ -45,10 +41,11 @@
   background-color: var(--vk-bg);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  color-scheme: light dark;
+  color-scheme: light;
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --vk-bg: #111114;
   --vk-bg-elevated: rgba(34, 34, 38, 0.88);
   --vk-surface-glass: rgba(28, 28, 32, 0.72);
@@ -63,7 +60,6 @@
   --vk-text-tertiary: #98989d;
 
   --vk-accent: #0a84ff;
-  --vk-accent-hover: #409cff;
   --vk-accent-soft: rgba(10, 132, 255, 0.18);
 
   --vk-green: #30d158;
@@ -165,7 +161,7 @@ body.overlay-body #overlay-root {
 
 @media (prefers-reduced-motion: reduce) {
   .vk-countdown-ring {
-    animation-duration: 10s;
+    animation: none;
   }
 }
 
@@ -211,6 +207,9 @@ body,
 
 input:not([type="checkbox"]):not([type="radio"]):focus-visible,
 textarea:focus-visible,
+select:focus-visible,
+a:focus-visible,
+[role="button"]:focus-visible,
 button:focus-visible {
   outline: 2px solid var(--vk-accent);
   outline-offset: 1px;
@@ -350,11 +349,6 @@ button:focus-visible {
   color: var(--vk-red);
 }
 
-.vk-badge-orange {
-  background: var(--vk-orange-soft);
-  color: var(--vk-orange);
-}
-
 .vk-badge-indigo {
   background: var(--vk-indigo-soft);
   color: var(--vk-indigo);
@@ -377,7 +371,11 @@ button:focus-visible {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0px, black 16px, black calc(100% - 16px), transparent 100%);
 }
 
-/* Subtle Custom Scrollbar */
+/* Subtle Custom Scrollbar (Chromium / Safari + Standard Firefox) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(128, 128, 134, 0.32) transparent;
+}
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -406,6 +404,7 @@ button:focus-visible {
 @media (prefers-reduced-transparency: reduce) {
   .vk-glass-chrome,
   .vk-glass-pill,
+  .vk-overlay-surface,
   .vk-glass-popover,
   .vk-sidebar-material {
     background: var(--vk-surface-solid) !important;
@@ -427,6 +426,7 @@ button:focus-visible {
   }
   .vk-glass-chrome,
   .vk-glass-pill,
+  .vk-overlay-surface,
   .vk-glass-popover,
   .vk-sidebar-material {
     background: var(--vk-surface-solid) !important;

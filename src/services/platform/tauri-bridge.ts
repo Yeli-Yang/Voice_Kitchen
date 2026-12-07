@@ -1,7 +1,7 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { save } from '@tauri-apps/plugin-dialog';
-import { writeFile, writeTextFile } from '@tauri-apps/plugin-fs';
+import { writeTextFile } from '@tauri-apps/plugin-fs';
 import { disable as disableAutostart, enable as enableAutostart } from '@tauri-apps/plugin-autostart';
 import type { RecordingSession } from '../../types/domain';
 import { base64ToUint8Array, uint8ArrayToBase64 } from '../audio/wav-encoder';
@@ -85,48 +85,48 @@ export function createTauriBridge(): PlatformBridge {
       savedOnChunk = options.onChunk;
       savedOnPcmFrame = options.onPcmFrame ?? null;
 
-      unlistenChunk = await listen<NativeChunkPayload>('vk-audio-chunk', (ev) => {
-        options.onChunk({
-          sessionId: ev.payload.sessionId,
-          channel: ev.payload.channel,
-          micSamples: decodeI16Base64ToFloat32(ev.payload.micI16Base64),
-          sysSamples: decodeI16Base64ToFloat32(ev.payload.sysI16Base64),
-          sampleRate: ev.payload.sampleRate || 16000,
-          startMs: ev.payload.startMs,
-          endMs: ev.payload.endMs,
-        });
-      });
-
-      unlistenLevel = await listen<NativeLevelPayload>('vk-audio-levels', (ev) => {
-        options.onLevels(ev.payload.micLevel, ev.payload.sysLevel, ev.payload.durationMs);
-      });
-
-      if (savedOnPcmFrame) {
-        unlistenPcm = await listen<NativePcmFramePayload>('vk-audio-pcm', (ev) => {
-          savedOnPcmFrame?.({
+      try {
+        unlistenChunk = await listen<NativeChunkPayload>('vk-audio-chunk', (ev) => {
+          options.onChunk({
             sessionId: ev.payload.sessionId,
+            channel: ev.payload.channel,
             micSamples: decodeI16Base64ToFloat32(ev.payload.micI16Base64),
             sysSamples: decodeI16Base64ToFloat32(ev.payload.sysI16Base64),
-            timestampMs: ev.payload.timestampMs,
+            sampleRate: ev.payload.sampleRate || 16000,
+            startMs: ev.payload.startMs,
+            endMs: ev.payload.endMs,
           });
         });
-      }
 
-      unlistenStatus = await listen<string>('vk-audio-status', (ev) => {
-        options.onStatus?.(ev.payload);
-      });
-
-      unlistenError = await listen<string>('vk-audio-error', (ev) => {
-        options.onError?.(ev.payload);
-      });
-
-      if (options.onEchoGateChange) {
-        unlistenEchoGate = await listen<boolean>('vk-audio-echo-gate', (ev) => {
-          options.onEchoGateChange?.(Boolean(ev.payload));
+        unlistenLevel = await listen<NativeLevelPayload>('vk-audio-levels', (ev) => {
+          options.onLevels(ev.payload.micLevel, ev.payload.sysLevel, ev.payload.durationMs);
         });
-      }
 
-      try {
+        if (savedOnPcmFrame) {
+          unlistenPcm = await listen<NativePcmFramePayload>('vk-audio-pcm', (ev) => {
+            savedOnPcmFrame?.({
+              sessionId: ev.payload.sessionId,
+              micSamples: decodeI16Base64ToFloat32(ev.payload.micI16Base64),
+              sysSamples: decodeI16Base64ToFloat32(ev.payload.sysI16Base64),
+              timestampMs: ev.payload.timestampMs,
+            });
+          });
+        }
+
+        unlistenStatus = await listen<string>('vk-audio-status', (ev) => {
+          options.onStatus?.(ev.payload);
+        });
+
+        unlistenError = await listen<string>('vk-audio-error', (ev) => {
+          options.onError?.(ev.payload);
+        });
+
+        if (options.onEchoGateChange) {
+          unlistenEchoGate = await listen<boolean>('vk-audio-echo-gate', (ev) => {
+            options.onEchoGateChange?.(Boolean(ev.payload));
+          });
+        }
+
         await invoke('start_audio_capture', {
           sessionId: options.sessionId,
           captureMic: options.captureMic,
@@ -260,19 +260,6 @@ export function createTauriBridge(): PlatformBridge {
 
     async saveLocalSttCommand(command) {
       return await invoke<boolean>('save_local_stt_command', { command });
-    },
-
-    async exportBinaryFile(filename, bytes, filters) {
-      const exportDir = await invoke<string>('get_default_export_directory').catch(() => '');
-      const cleanName = sanitizeFilename(filename);
-      const sep = isMac ? '/' : '\\';
-      const defaultPath = exportDir
-        ? `${exportDir.replace(/[\\/]+$/, '')}${sep}${cleanName}`
-        : cleanName;
-      const target = await save({ defaultPath, filters });
-      if (!target) return false;
-      await writeFile(target, bytes);
-      return true;
     },
 
     async exportTextFile(filename, content, filters) {

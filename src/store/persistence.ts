@@ -28,19 +28,26 @@ export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
   maxResults: 5,
 };
 
+const lastPersistedValues = new Map<string, string>();
+
 export const safeLocalStorage: StateStorage = {
   getItem: (name) => {
     if (typeof window === 'undefined' || !window.localStorage) return null;
     try {
-      return window.localStorage.getItem(name);
+      const val = window.localStorage.getItem(name);
+      if (val !== null) lastPersistedValues.set(name, val);
+      return val;
     } catch {
       return null;
     }
   },
   setItem: (name, value) => {
     if (typeof window === 'undefined' || !window.localStorage) return;
+    // 流式字幕/译文高频更新不改变持久化配置切片，内容未变时直接跳过同步 localStorage 写入
+    if (lastPersistedValues.get(name) === value) return;
     try {
       window.localStorage.setItem(name, value);
+      lastPersistedValues.set(name, value);
     } catch {
       // 忽略 QuotaExceededError / 隐私模式只读异常，避免崩溃
     }
