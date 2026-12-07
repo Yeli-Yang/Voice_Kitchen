@@ -2,6 +2,23 @@
 
 所有正式版本的变更记录均按发布标签倒序维护于此，GitHub Releases 页面会自动同步对应版本的更新内容。
 
+## v1.4.0 (2026-12-07)
+
+### 本版更新内容
+- **剥离内置 STT 改一键下载安装（安装包大幅瘦身）**：
+  - 主安装包不再内嵌 ~60MB 的 `whisper-cli` / `whisper-server` 与 `ggml-base-q5_1.bin` 模型，CI 改为按系统架构单独发布 `voice-kitchen-whisper-<arch>.zip` 资产；
+  - 在「服务与配置 → STT → 本地 Whisper」新增带实时进度条的「一键下载安装」与「卸载」按钮（引擎从 GitHub Release 下载，模型支持 HuggingFace 与国内 `hf-mirror.com` 自动回退），未安装前默认不预置入 Fallback 链。
+- **桌面端安装卸载、单实例锁与更新器修复**：
+  - 修复 Windows NSIS 卸载未清空 `$INSTDIR` 安装目录的问题；
+  - 集成 `tauri-plugin-single-instance`，禁止应用多开，重复启动直接唤醒并聚焦已有主窗口；
+  - 修复 Windows `perMachine` 安装包在应用内自动更新时直接调用 `CreateProcessW` 报 `os error 740` 的问题，改用 Shell UAC 提权启动安装向导。
+- **UI、配置逻辑与 MCP 极速协同升级**：
+  - 修复 `faster-whisper` 未配置 `endpoint`/`model` 即可选入 Fallback 链的问题；
+  - AI 列表中 `Claude Code / MCP` 正式更名为 `MCP`；
+  - 「回到最新」10 秒倒计时圆环改用 `requestAnimationFrame` + `pathLength` 精确驱动，确保渐消动画流畅可见；
+  - 生成总结期间自动禁用并变灰「音频直传」「联网纠错与补充」「目标语言」与「模板」控件；
+  - MCP Server 新增基于 `fs.watch` 的 `wait_for_pending_segments` 阻塞长轮询（`<50ms` 即时唤醒），桌面端轮询周期缩至 `350ms`；新增统一一键全流程技能 `/voice-kitchen`（录音中极速协同翻译，停录后自动结合 Agent 联网搜索核查并写回总结）。
+
 ## v1.3.4 (2026-12-07)
 
 ### 本版更新内容

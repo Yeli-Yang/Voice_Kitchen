@@ -507,9 +507,20 @@ pub async fn download_and_install_update(
 
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new(&final_path)
-            .spawn()
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        // Windows perMachine 安装包要求 UAC 管理员提权，直接 Command::new 会报 os error 740；
+        // 使用 Start-Process -Verb RunAs 通过 Windows Shell 正常拉起 UAC 安装向导。
+        let escaped = final_path.to_string_lossy().replace('\'', "''");
+        let ps_cmd = format!("Start-Process -FilePath '{escaped}' -Verb RunAs");
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
             .map_err(|e| format!("启动安装程序失败: {e}"))?;
+        if !status.success() {
+            return Err("用户取消了管理员权限授权或安装程序启动失败".into());
+        }
         let app_exit = app.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(600)).await;

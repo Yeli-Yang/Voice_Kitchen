@@ -140,9 +140,11 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const programmaticScrollLockUntilRef = useRef(0);
   const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoReturnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoReturnStartAtRef = useRef<number | null>(null);
+  const ringRafRef = useRef<number | null>(null);
   const editingRef = useRef(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [autoReturnCycleKey, setAutoReturnCycleKey] = useState(0);
+  const [ringProgress, setRingProgress] = useState(0);
   editingRef.current = Boolean(editingTextSegmentId || editingSegmentId);
 
   const caps = evaluateStoreCapabilities(providerSlice, bridge.isDesktop);
@@ -162,6 +164,12 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
       clearTimeout(autoReturnTimerRef.current);
       autoReturnTimerRef.current = null;
     }
+    if (ringRafRef.current !== null) {
+      cancelAnimationFrame(ringRafRef.current);
+      ringRafRef.current = null;
+    }
+    autoReturnStartAtRef.current = null;
+    setRingProgress(0);
   };
 
   useEffect(() => {
@@ -222,7 +230,23 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
   const scheduleAutoReturn = () => {
     clearAutoReturnTimer();
-    setAutoReturnCycleKey((k) => k + 1);
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    autoReturnStartAtRef.current = startedAt;
+    setRingProgress(0);
+
+    const tickRing = () => {
+      if (autoReturnStartAtRef.current !== startedAt) return;
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const pct = Math.min(100, ((now - startedAt) / AUTO_RETURN_LATEST_MS) * 100);
+      setRingProgress(pct);
+      if (pct < 100) {
+        ringRafRef.current = requestAnimationFrame(tickRing);
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      ringRafRef.current = requestAnimationFrame(tickRing);
+    }
+
     autoReturnTimerRef.current = setTimeout(() => {
       const hasSelection =
         typeof window !== 'undefined' && Boolean(window.getSelection()?.toString().trim());
@@ -724,7 +748,6 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           >
             <span className="relative w-5 h-5 inline-flex items-center justify-center shrink-0">
               <svg
-                key={autoReturnCycleKey}
                 viewBox="0 0 20 20"
                 className="w-5 h-5 -rotate-90"
                 aria-hidden="true"
@@ -741,12 +764,13 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                   cx="10"
                   cy="10"
                   r="7"
+                  pathLength={100}
                   fill="none"
                   stroke="#ffffff"
                   strokeWidth="2"
                   strokeLinecap="round"
-                  strokeDasharray="43.98"
-                  className="vk-countdown-ring"
+                  strokeDasharray="100"
+                  strokeDashoffset={ringProgress}
                 />
               </svg>
               <ArrowDown className="w-2.5 h-2.5 absolute" />

@@ -321,6 +321,47 @@ export function createTauriBridge(): PlatformBridge {
       return await invoke<string[]>('list_local_whisper_models');
     },
 
+    async getLocalWhisperStatus() {
+      return await invoke<{
+        installed: boolean;
+        binaryReady: boolean;
+        modelReady: boolean;
+        models: string[];
+        installDir: string;
+      }>('get_local_whisper_status');
+    },
+
+    async installLocalWhisper(onProgress) {
+      let unlisten: UnlistenFn | null = null;
+      if (onProgress) {
+        unlisten = await listen<{ stage: string; percent: number; message: string }>(
+          'vk-whisper-install-progress',
+          (ev) => onProgress(ev.payload),
+        );
+      }
+      try {
+        return await invoke<{
+          installed: boolean;
+          binaryReady: boolean;
+          modelReady: boolean;
+          models: string[];
+          installDir: string;
+        }>('install_local_whisper');
+      } finally {
+        unlisten?.();
+      }
+    },
+
+    async uninstallLocalWhisper() {
+      return await invoke<{
+        installed: boolean;
+        binaryReady: boolean;
+        modelReady: boolean;
+        models: string[];
+        installDir: string;
+      }>('uninstall_local_whisper');
+    },
+
     async openExternalUrl(url) {
       await invoke('open_external_url', { url });
     },

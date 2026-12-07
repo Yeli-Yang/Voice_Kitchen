@@ -148,20 +148,31 @@ export function McpConnectView() {
         </div>
       </div>
 
-      {/* 暴露的 7 个能力与实时翻译边界说明 */}
+      {/* 暴露的 8 项能力与一键全流程技能说明 */}
       <div className="vk-card p-4 space-y-2.5">
-        <h3 className="vk-section-title text-sm">内置 7 项本地 MCP 工具与能力边界</h3>
+        <h3 className="vk-section-title text-sm">一键全流程协同（推荐）与本地 MCP 工具</h3>
+        <div
+          className="p-3 rounded-xl border text-xs space-y-1"
+          style={{ borderColor: 'var(--vk-accent)', background: 'var(--vk-accent-soft)' }}
+        >
+          <div className="font-semibold" style={{ color: 'var(--vk-accent)' }}>
+            推荐一键启动 · <code>/voice-kitchen</code>（翻译 + 联网核查 + 录后自动总结）
+          </div>
+          <p style={{ color: 'var(--vk-text-secondary)' }}>
+            无需分别启动两个技能：录音中通过 <code>wait_for_pending_segments</code> 文件监听毫秒级唤醒批量推回译文（350ms 刷新悬浮窗）；录音结束后自动结合 Agent 自带联网搜索核查术语与官方文档，生成结构化总结并通过 <code>save_summary</code> 写回导出 PDF。
+          </p>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
           <div className="p-3 rounded-xl" style={{ background: 'var(--vk-surface-subtle)' }}>
-            <div className="font-semibold mb-1">录后深度总结 · <code>/voice-summary</code></div>
+            <div className="font-semibold mb-1">单独录后总结 · <code>/voice-summary</code></div>
             <p style={{ color: 'var(--vk-text-secondary)' }}>
-              通过 <code>list_recordings</code>、<code>get_transcript</code>、<code>list_templates</code>、<code>save_summary</code> 读取转写与模板，并将 Agent 生成的总结直接写回Voice Kitchen导出 PDF。
+              通过 <code>list_recordings</code>、<code>get_transcript</code>、<code>list_templates</code>、<code>save_summary</code> 读取转写与模板并写回总结。
             </p>
           </div>
           <div className="p-3 rounded-xl" style={{ background: 'var(--vk-surface-subtle)' }}>
-            <div className="font-semibold mb-1">准实时翻译联动 · <code>/voice-live-translate</code></div>
+            <div className="font-semibold mb-1">单独实时翻译 · <code>/voice-live-translate</code></div>
             <p style={{ color: 'var(--vk-text-secondary)' }}>
-              在你的官方 Claude Code 终端运行后，Agent 通过 <code>get_pending_segments</code> 增量拉取字幕并用 <code>push_live_translations</code> 写回悬浮窗（约 2–5s 准实时）；若需无感毫秒级后台直译，请使用 AI 配置中的 API/Ollama。
+              仅需实时翻译时可单独调用；若追求无感毫秒级后台直译，也可在 AI 配置中配置直连 API 或本地 Ollama。
             </p>
           </div>
         </div>

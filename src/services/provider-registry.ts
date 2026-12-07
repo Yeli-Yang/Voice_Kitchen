@@ -118,10 +118,13 @@ export function isSttConfigComplete(
   const meta = getSttProviderMeta(baseId);
   const hasModel = Boolean(config.model.trim());
   if (baseId === 'local-whisper') {
-    return isDesktop;
+    return (
+      isDesktop &&
+      (config.verified === true || Boolean(config.cachedModels && config.cachedModels.length > 0))
+    );
   }
   if (baseId === 'faster-whisper') {
-    return isDesktop || Boolean(config.endpoint.trim() && hasModel);
+    return Boolean(config.endpoint.trim() && hasModel);
   }
   if (baseId === 'local-command') {
     return isDesktop && Boolean(config.command.trim());

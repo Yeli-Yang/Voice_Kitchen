@@ -116,6 +116,13 @@ pub fn run() {
     let audio_manager = Arc::new(audio::AudioCaptureManager::new());
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
@@ -267,6 +274,9 @@ pub fn run() {
             storage::purge_all_local_data,
             stt_local::run_local_stt,
             stt_local::list_local_whisper_models,
+            stt_local::get_local_whisper_status,
+            stt_local::install_local_whisper,
+            stt_local::uninstall_local_whisper,
             proxy_http::proxy_http_request,
             updater::check_github_release_update,
             updater::download_and_install_update,

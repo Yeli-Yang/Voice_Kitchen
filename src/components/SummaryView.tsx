@@ -473,12 +473,14 @@ export function SummaryView() {
                 <AppleSelect
                   ariaLabel="总结目标语言"
                   variant="embedded"
+                  disabled={isBusyAny}
                   value={targetLanguage}
                   options={SUPPORTED_LANGUAGES.map((lang) => ({
                     value: lang.code,
                     label: lang.name,
                   }))}
                   onChange={(val) => {
+                    if (isBusyAny) return;
                     const nextLang = val as SupportedLanguageCode;
                     setTargetLanguage(nextLang);
                     updateSettings({ summaryTargetLanguage: nextLang });
@@ -488,11 +490,17 @@ export function SummaryView() {
 
               {caps.aiMultimodal && (
                 <div
-                  onClick={() => setPreferMultimodal(!preferMultimodal)}
-                  className="inline-flex items-center gap-2 text-xs cursor-pointer select-none"
+                  onClick={() => {
+                    if (!isBusyAny) setPreferMultimodal(!preferMultimodal);
+                  }}
+                  title={isBusyAny ? '总结生成期间暂不可修改，待本次完成后可调整' : undefined}
+                  className={`inline-flex items-center gap-2 text-xs select-none ${
+                    isBusyAny ? 'opacity-45 cursor-not-allowed pointer-events-none' : 'cursor-pointer'
+                  }`}
                 >
                   <AppleSwitch
                     size="sm"
+                    disabled={isBusyAny}
                     ariaLabel="音频直传 (≤9min)"
                     checked={preferMultimodal}
                     onChange={setPreferMultimodal}
@@ -502,16 +510,25 @@ export function SummaryView() {
               )}
 
               <div
-                onClick={() => setEnableWebSearch(!enableWebSearch)}
-                className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs cursor-pointer select-none transition-colors"
+                onClick={() => {
+                  if (!isBusyAny) setEnableWebSearch(!enableWebSearch);
+                }}
+                className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs select-none transition-colors ${
+                  isBusyAny ? 'opacity-45 cursor-not-allowed pointer-events-none' : 'cursor-pointer'
+                }`}
                 style={{
                   borderColor: enableWebSearch ? 'var(--vk-accent)' : 'var(--vk-border)',
                   background: enableWebSearch ? 'var(--vk-accent-soft)' : 'transparent',
                 }}
-                title="开启后将结合网络资料纠正专有名词与错误码并补充官方文档依据"
+                title={
+                  isBusyAny
+                    ? '总结生成期间暂不可修改，待本次完成后可调整'
+                    : '开启后将结合网络资料纠正专有名词与错误码并补充官方文档依据'
+                }
               >
                 <AppleSwitch
                   size="sm"
+                  disabled={isBusyAny}
                   ariaLabel="联网纠错与补充"
                   checked={enableWebSearch}
                   onChange={setEnableWebSearch}
@@ -533,7 +550,7 @@ export function SummaryView() {
                   ariaLabel="总结模板选择"
                   variant="embedded"
                   value={activeTemplate?.id ?? ''}
-                  disabled={templates.length === 0}
+                  disabled={templates.length === 0 || isBusyAny}
                   placeholder="暂无模板"
                   options={templates.map((tpl) => ({ value: tpl.id, label: tpl.name }))}
                   onChange={setSelectedTemplateId}
@@ -638,7 +655,7 @@ export function SummaryView() {
                 {isCurrentSummarizing
                   ? `正在使用「${summarizingTemplate?.name ?? activeTemplate?.name ?? ''}」生成${getLanguageOption(summarizingTargetLanguage ?? targetLanguage).name}总结，可自由浏览其他历史会话。`
                   : caps.claudeMcpEnabled
-                    ? '当前选择的是 Claude Code / MCP 联动模式，请在「Agent 联动」页使用 /voice-summary 写回总结。'
+                    ? '当前选择的是 MCP 联动模式，请在「Agent 联动」页使用 /voice-kitchen 一键协同并写回总结。'
                     : !activeTemplate
                       ? '当前没有可用模板，请先前往「模板管理」新建或恢复默认模板。'
                       : caps.aiReady

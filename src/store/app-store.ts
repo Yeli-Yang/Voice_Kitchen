@@ -29,7 +29,6 @@ import {
   inferCustomSearchBaseType,
   type ProviderStoreSlice,
 } from '../services/provider-registry';
-import { isTauriEnvironment } from '../services/platform/platform-bridge';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import {
@@ -253,7 +252,7 @@ export const useAppStore = create<AppState>()(
           customSttProviders: state.customSttProviders.filter((item) => item.id !== id),
           sttFailoverChain: state.sttFailoverChain.filter((k) => k !== id),
         })),
-      sttFailoverChain: isTauriEnvironment() ? ['local-whisper'] : [],
+      sttFailoverChain: [],
       setSttFailoverChain: (chain) =>
         set((state) => {
           const deduped = Array.from(new Set(chain));

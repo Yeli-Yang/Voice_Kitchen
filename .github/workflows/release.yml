@@ -72,7 +72,7 @@ jobs:
             echo "name=v${VER}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build static whisper-cli (whisper.cpp v1.7.6)
+      - name: Build static whisper-cli & whisper-server archive (on-demand download asset)
         shell: bash
         run: |
           git init whisper-src
@@ -80,35 +80,38 @@ jobs:
           git remote add origin https://github.com/ggml-org/whisper.cpp.git
           git fetch --depth 1 origin a8d002cfd879315632a579e73f0148d06959de36
           git checkout FETCH_HEAD
-          mkdir -p ../src-tauri/resources/binaries
+          mkdir -p ../whisper-bundle
           if [[ "${{ matrix.whisper_arch }}" == "win-x64" ]]; then
             cmake -B build -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_AVX512=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON -DWHISPER_BUILD_EXAMPLES=ON
             cmake --build build --target whisper-cli whisper-server --config Release -j 4
             BIN=$(find build/bin -name 'whisper-cli.exe' | head -n1)
             test -s "$BIN"
-            cp "$BIN" ../src-tauri/resources/binaries/whisper-cli.exe
+            cp "$BIN" ../whisper-bundle/whisper-cli.exe
             SRV=$(find build/bin -name 'whisper-server.exe' | head -n1)
-            if [[ -s "$SRV" ]]; then cp "$SRV" ../src-tauri/resources/binaries/whisper-server.exe; fi
+            if [[ -s "$SRV" ]]; then cp "$SRV" ../whisper-bundle/whisper-server.exe; fi
+            cd ../whisper-bundle
+            powershell -NoProfile -Command "Compress-Archive -Path * -DestinationPath '../voice-kitchen-whisper-win-x64.zip' -Force"
+            cd ..
           elif [[ "${{ matrix.whisper_arch }}" == "macos-arm64" ]]; then
             cmake -B build -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON -DWHISPER_BUILD_EXAMPLES=ON
             cmake --build build --target whisper-cli whisper-server --config Release -j 4
             test -s build/bin/whisper-cli
-            cp build/bin/whisper-cli ../src-tauri/resources/binaries/whisper-cli
-            chmod +x ../src-tauri/resources/binaries/whisper-cli
-            if [[ -s build/bin/whisper-server ]]; then cp build/bin/whisper-server ../src-tauri/resources/binaries/whisper-server && chmod +x ../src-tauri/resources/binaries/whisper-server; fi
+            cp build/bin/whisper-cli ../whisper-bundle/whisper-cli
+            chmod +x ../whisper-bundle/whisper-cli
+            if [[ -s build/bin/whisper-server ]]; then cp build/bin/whisper-server ../whisper-bundle/whisper-server && chmod +x ../whisper-bundle/whisper-server; fi
+            (cd ../whisper-bundle && zip -r "../voice-kitchen-whisper-macos-arm64.zip" .)
+            cd ..
           else
             cmake -B build -DCMAKE_OSX_ARCHITECTURES=x86_64 -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF -DGGML_METAL=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON -DWHISPER_BUILD_EXAMPLES=ON
             cmake --build build --target whisper-cli whisper-server --config Release -j 4
             test -s build/bin/whisper-cli
-            cp build/bin/whisper-cli ../src-tauri/resources/binaries/whisper-cli
-            chmod +x ../src-tauri/resources/binaries/whisper-cli
-            if [[ -s build/bin/whisper-server ]]; then cp build/bin/whisper-server ../src-tauri/resources/binaries/whisper-server && chmod +x ../src-tauri/resources/binaries/whisper-server; fi
+            cp build/bin/whisper-cli ../whisper-bundle/whisper-cli
+            chmod +x ../whisper-bundle/whisper-cli
+            if [[ -s build/bin/whisper-server ]]; then cp build/bin/whisper-server ../whisper-bundle/whisper-server && chmod +x ../whisper-bundle/whisper-server; fi
+            (cd ../whisper-bundle && zip -r "../voice-kitchen-whisper-macos-x64.zip" .)
+            cd ..
           fi
-          cd ..
-          rm -rf whisper-src
-
-      - name: Fetch lightweight local Whisper model (<200MB budget)
-        run: npm run fetch:whisper
+          rm -rf whisper-src whisper-bundle
 
       - name: Build & Upload Tauri Release Assets
         uses: tauri-apps/tauri-action@v0
@@ -124,6 +127,13 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Upload on-demand Whisper engine archive to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          gh release upload "${{ steps.tag.outputs.name }}" "voice-kitchen-whisper-${{ matrix.whisper_arch }}.zip" --clobber
 
   publish-web-and-mcp:
     name: Build & Upload Web PWA + MCP Server

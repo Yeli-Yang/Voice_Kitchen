@@ -75,6 +75,29 @@ export interface PlatformBridge {
   getMcpInstallPaths: () => Promise<{ dataDir: string; defaultMcpEntry: string }>;
   recoverOrphanRecordings?: () => Promise<Array<{ sessionId: string; wavSizeBytes: number; durationMs: number }>>;
   listLocalWhisperModels?: () => Promise<string[]>;
+  getLocalWhisperStatus?: () => Promise<{
+    installed: boolean;
+    binaryReady: boolean;
+    modelReady: boolean;
+    models: string[];
+    installDir: string;
+  }>;
+  installLocalWhisper?: (
+    onProgress?: (progress: { stage: string; percent: number; message: string }) => void,
+  ) => Promise<{
+    installed: boolean;
+    binaryReady: boolean;
+    modelReady: boolean;
+    models: string[];
+    installDir: string;
+  }>;
+  uninstallLocalWhisper?: () => Promise<{
+    installed: boolean;
+    binaryReady: boolean;
+    modelReady: boolean;
+    models: string[];
+    installDir: string;
+  }>;
   runLocalStt: (params: {
     provider: 'local-whisper' | 'faster-whisper' | 'local-command';
     wavBytes: Uint8Array;

@@ -16,6 +16,7 @@ import {
   translateTextWithAi,
 } from '../src/services/ai/ai-client';
 import { BUILTIN_TEMPLATES } from '../src/config/templates';
+import { AI_PROVIDERS } from '../src/config/ai-providers';
 import { detectTextLanguage, shouldSkipTranslation } from '../src/config/languages';
 import { isLikelyCompleteEndpointUrl } from '../src/components/settings/useAutoVerify';
 import { executeFailoverChain } from '../src/services/failover';
@@ -38,6 +39,7 @@ import {
   isLocalSearchProvider,
   isLocalSttProvider,
   isSearchEntryFailoverEligible,
+  isSttConfigComplete,
   isSttEntryFailoverEligible,
   listAllAiProviders,
   listAllSearchProviders,
@@ -990,5 +992,35 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
         recent,
       ),
     ).toBe(false);
+  });
+
+  it('requires faster-whisper endpoint/model, gates un-installed local-whisper, and renames MCP provider', () => {
+    const emptyStt = {
+      enabled: true,
+      apiKey: '',
+      appId: '',
+      apiSecret: '',
+      region: '',
+      endpoint: '',
+      model: '',
+      command: '',
+    };
+    expect(isSttConfigComplete('faster-whisper', emptyStt, true)).toBe(false);
+    expect(
+      isSttConfigComplete(
+        'faster-whisper',
+        { ...emptyStt, endpoint: 'http://127.0.0.1:8000/v1/audio/transcriptions', model: 'large-v3' },
+        true,
+      ),
+    ).toBe(true);
+
+    // Un-installed local-whisper is not ready until installed (verified or cachedModels populated)
+    expect(isSttConfigComplete('local-whisper', emptyStt, true)).toBe(false);
+    expect(
+      isSttConfigComplete('local-whisper', { ...emptyStt, verified: true, model: 'ggml-base-q5_1' }, true),
+    ).toBe(true);
+
+    // MCP provider display name is simply "MCP"
+    expect(AI_PROVIDERS.find((p) => p.id === 'claude-code-mcp')?.name).toBe('MCP');
   });
 });

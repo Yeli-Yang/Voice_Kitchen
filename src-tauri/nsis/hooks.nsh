@@ -16,4 +16,6 @@
   RMDir /r "$LOCALAPPDATA\com.voicekitchen.desktop"
   RMDir /r "$APPDATA\com.voicekitchen.desktop"
   SetShellVarContext all
+  ; 3. 彻底清空安装目录（C:\Program Files\VoiceKitchen），避免卸载后残留运行时文件或空目录
+  RMDir /r "$INSTDIR"
 !macroend

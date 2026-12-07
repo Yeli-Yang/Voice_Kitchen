@@ -757,11 +757,11 @@ export async function startRecordingSession(): Promise<void> {
     const sttChain = getEffectiveSttChain(store, bridge.isDesktop);
     const primaryStt = sttChain[0];
 
-    // 桌面端录音期间轻量轮询 MCP 写入的实时翻译队列与回写总结（无论主 AI 是否为 MCP，均支持随时接入 Claude Code 协同）
+    // 桌面端录音期间高频轻量轮询 MCP 写入的实时翻译队列与回写总结（350ms 极速刷新悬浮窗）
     if (bridge.isDesktop) {
       mcpPollTimer = setInterval(() => {
         void pollMcpQueueOnce(sessionId);
-      }, 1500);
+      }, 350);
     }
 
     const isAzurePrimary = Boolean(

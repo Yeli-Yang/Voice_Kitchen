@@ -150,7 +150,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   },
   {
     id: 'claude-code-mcp',
-    name: 'Claude Code / MCP',
+    name: 'MCP',
     shortDesc: '本地标准 MCP 协同，跨 Agent 通用',
     supportsAudioMultimodal: false,
     format: 'mcp',

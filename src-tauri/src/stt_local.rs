@@ -1,14 +1,15 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use serde::Serialize;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 static STT_CHUNK_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -44,6 +45,10 @@ pub fn shutdown_whisper_server() {
     }
 }
 
+fn local_whisper_root_dir() -> PathBuf {
+    crate::storage::data_root_dir().join("local-whisper")
+}
+
 fn find_whisper_binary(app: &AppHandle, stem: &str) -> Option<PathBuf> {
     let bin_name = if cfg!(target_os = "windows") {
         format!("{stem}.exe")
@@ -51,6 +56,13 @@ fn find_whisper_binary(app: &AppHandle, stem: &str) -> Option<PathBuf> {
         stem.to_string()
     };
 
+    // 1. 优先查找一键下载安装目录（$APPDATA/VoiceKitchen/local-whisper/bin）
+    let downloaded = local_whisper_root_dir().join("bin").join(&bin_name);
+    if downloaded.exists() {
+        return Some(downloaded);
+    }
+
+    // 2. 兼容旧版或手工放入安装资源目录的二进制
     if let Ok(res_dir) = app.path().resource_dir() {
         for candidate in [
             res_dir.join("resources").join("binaries").join(&bin_name),
@@ -348,7 +360,10 @@ fn run_command_with_timeout(cmd: &mut Command, timeout: Duration, label: &str) -
 }
 
 fn whisper_model_dirs(app: &AppHandle) -> Vec<PathBuf> {
-    let mut dirs = vec![crate::storage::data_root_dir().join("models")];
+    let mut dirs = vec![
+        local_whisper_root_dir().join("models"),
+        crate::storage::data_root_dir().join("models"),
+    ];
     if let Ok(res_dir) = app.path().resource_dir() {
         dirs.push(res_dir.join("resources").join("models"));
         dirs.push(res_dir.join("models"));
@@ -360,6 +375,267 @@ fn whisper_model_dirs(app: &AppHandle) -> Vec<PathBuf> {
         }
     }
     unique
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalWhisperStatus {
+    pub installed: bool,
+    pub binary_ready: bool,
+    pub model_ready: bool,
+    pub models: Vec<String>,
+    pub install_dir: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperInstallProgress {
+    pub stage: String,
+    pub percent: u8,
+    pub message: String,
+}
+
+fn emit_whisper_progress(app: &AppHandle, stage: &str, percent: u8, message: &str) {
+    let _ = app.emit(
+        "vk-whisper-install-progress",
+        WhisperInstallProgress {
+            stage: stage.to_string(),
+            percent,
+            message: message.to_string(),
+        },
+    );
+}
+
+fn whisper_arch_asset_name() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "voice-kitchen-whisper-win-x64.zip"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "voice-kitchen-whisper-macos-arm64.zip"
+    }
+    #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+    {
+        "voice-kitchen-whisper-macos-x64.zip"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "voice-kitchen-whisper-linux-x64.zip"
+    }
+}
+
+#[tauri::command]
+pub fn get_local_whisper_status(app: AppHandle) -> LocalWhisperStatus {
+    let binary_ready = find_whisper_binary(&app, "whisper-cli").is_some();
+    let models = list_local_whisper_models(app);
+    let model_ready = !models.is_empty();
+    LocalWhisperStatus {
+        installed: binary_ready && model_ready,
+        binary_ready,
+        model_ready,
+        models,
+        install_dir: local_whisper_root_dir().to_string_lossy().to_string(),
+    }
+}
+
+async fn download_to_file_with_progress(
+    app: &AppHandle,
+    client: &reqwest::Client,
+    urls: &[String],
+    dest_path: &PathBuf,
+    stage: &str,
+    pct_start: u8,
+    pct_end: u8,
+    label: &str,
+) -> Result<(), String> {
+    let mut last_err = String::new();
+    for url in urls {
+        emit_whisper_progress(app, stage, pct_start, &format!("正在连接下载 {label}…"));
+        let resp_res = client.get(url).send().await;
+        let mut resp = match resp_res {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                last_err = format!("{url} 返回 HTTP {}", r.status().as_u16());
+                continue;
+            }
+            Err(e) => {
+                last_err = format!("{url} 连接失败: {e}");
+                continue;
+            }
+        };
+
+        let total = resp.content_length().unwrap_or(0);
+        let part_path = dest_path.with_extension("part");
+        let mut file = fs::File::create(&part_path).map_err(|e| format!("创建临时文件失败: {e}"))?;
+        let mut downloaded: u64 = 0;
+        let mut last_emit = Instant::now();
+        let mut stream_ok = true;
+
+        while let Some(chunk_res) = resp.chunk().await.transpose() {
+            match chunk_res {
+                Ok(chunk) => {
+                    if let Err(e) = file.write_all(&chunk) {
+                        last_err = format!("写入文件失败: {e}");
+                        stream_ok = false;
+                        break;
+                    }
+                    downloaded = downloaded.saturating_add(chunk.len() as u64);
+                    if last_emit.elapsed() >= Duration::from_millis(180) {
+                        let span = pct_end.saturating_sub(pct_start) as u64;
+                        let pct = if total > 0 {
+                            pct_start + ((downloaded.saturating_mul(span)) / total).min(span) as u8
+                        } else {
+                            pct_start
+                        };
+                        let mb = downloaded as f64 / (1024.0 * 1024.0);
+                        let msg = if total > 0 {
+                            let total_mb = total as f64 / (1024.0 * 1024.0);
+                            format!("正在下载 {label} ({mb:.1} / {total_mb:.1} MB)…")
+                        } else {
+                            format!("正在下载 {label} ({mb:.1} MB)…")
+                        };
+                        emit_whisper_progress(app, stage, pct, &msg);
+                        last_emit = Instant::now();
+                    }
+                }
+                Err(e) => {
+                    last_err = format!("下载流中断: {e}");
+                    stream_ok = false;
+                    break;
+                }
+            }
+        }
+        let _ = file.flush();
+        drop(file);
+
+        if stream_ok && downloaded > 1024 {
+            if dest_path.exists() {
+                let _ = fs::remove_file(dest_path);
+            }
+            fs::rename(&part_path, dest_path).map_err(|e| format!("保存文件失败: {e}"))?;
+            emit_whisper_progress(app, stage, pct_end, &format!("{label} 下载完成"));
+            return Ok(());
+        } else {
+            let _ = fs::remove_file(&part_path);
+        }
+    }
+    Err(format!("下载 {label} 失败: {last_err}"))
+}
+
+#[tauri::command]
+pub async fn install_local_whisper(app: AppHandle) -> Result<LocalWhisperStatus, String> {
+    let root = local_whisper_root_dir();
+    let bin_dir = root.join("bin");
+    let model_dir = root.join("models");
+    fs::create_dir_all(&bin_dir).map_err(|e| format!("创建 Whisper 目录失败: {e}"))?;
+    fs::create_dir_all(&model_dir).map_err(|e| format!("创建模型目录失败: {e}"))?;
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .user_agent("VoiceKitchen-WhisperInstaller")
+        .build()
+        .map_err(|e| format!("创建下载客户端失败: {e}"))?;
+
+    // 1. 若缺少 whisper-cli 引擎，从 GitHub Latest Release 下载对应架构压缩包并解压
+    if find_whisper_binary(&app, "whisper-cli").is_none() {
+        let asset = whisper_arch_asset_name();
+        let zip_path = root.join(asset);
+        let urls = vec![format!(
+            "https://github.com/Yeli-Yang/Voice_Kitchen/releases/latest/download/{asset}"
+        )];
+        download_to_file_with_progress(
+            &app,
+            &client,
+            &urls,
+            &zip_path,
+            "engine",
+            5,
+            35,
+            "Whisper 推理引擎",
+        )
+        .await?;
+
+        emit_whisper_progress(&app, "engine", 38, "正在解压 Whisper 推理引擎…");
+        let zip_str = zip_path.to_string_lossy().to_string();
+        let bin_str = bin_dir.to_string_lossy().to_string();
+        let extract_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            #[cfg(target_os = "windows")]
+            {
+                let z = zip_str.replace('\'', "''");
+                let d = bin_str.replace('\'', "''");
+                let mut cmd = Command::new("powershell");
+                cmd.args([
+                    "-NoProfile",
+                    "-Command",
+                    &format!("Expand-Archive -Path '{z}' -DestinationPath '{d}' -Force"),
+                ]);
+                let out = run_command_with_timeout(&mut cmd, Duration::from_secs(60), "解压 Whisper 引擎")?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "解压 Whisper 引擎失败: {}",
+                        String::from_utf8_lossy(&out.stderr)
+                    ));
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let mut cmd = Command::new("unzip");
+                cmd.args(["-o", "-q", &zip_str, "-d", &bin_str]);
+                let out = run_command_with_timeout(&mut cmd, Duration::from_secs(60), "解压 Whisper 引擎")?;
+                if !out.status.success() {
+                    return Err(format!(
+                        "解压 Whisper 引擎失败: {}",
+                        String::from_utf8_lossy(&out.stderr)
+                    ));
+                }
+                for name in ["whisper-cli", "whisper-server"] {
+                    let p = PathBuf::from(&bin_str).join(name);
+                    if p.exists() {
+                        let _ = Command::new("chmod").args(["+x", &p.to_string_lossy()]).status();
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(&zip_path);
+        extract_res?;
+    }
+
+    // 2. 若缺少 ggml-base-q5_1.bin，优先 HuggingFace 并自动回退国内镜像 hf-mirror.com
+    let model_path = model_dir.join("ggml-base-q5_1.bin");
+    if !model_path.exists() {
+        let model_urls = vec![
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin".to_string(),
+            "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin".to_string(),
+        ];
+        download_to_file_with_progress(
+            &app,
+            &client,
+            &model_urls,
+            &model_path,
+            "model",
+            40,
+            98,
+            "Whisper Base 模型 (~57MB)",
+        )
+        .await?;
+    }
+
+    emit_whisper_progress(&app, "done", 100, "本地 Whisper 安装完成，可直接使用");
+    Ok(get_local_whisper_status(app))
+}
+
+#[tauri::command]
+pub fn uninstall_local_whisper(app: AppHandle) -> Result<LocalWhisperStatus, String> {
+    shutdown_whisper_server();
+    let root = local_whisper_root_dir();
+    if root.exists() {
+        fs::remove_dir_all(&root).map_err(|e| format!("清理本地 Whisper 目录失败: {e}"))?;
+    }
+    Ok(get_local_whisper_status(app))
 }
 
 #[tauri::command]

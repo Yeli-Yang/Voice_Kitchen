@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { Plus, ShieldCheck } from 'lucide-react';
+import { DownloadCloud, Loader2, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { getSttProviderMeta } from '../../config/stt-providers';
 import { getPlatformBridge } from '../../services/platform';
 import {
@@ -35,6 +35,29 @@ export function SttProvidersPanel() {
   const [selectedKey, setSelectedKey] = useState<string>(sttFailoverChain[0] ?? activeSttId);
   const [cmdMsg, setCmdMsg] = useState<string | null>(null);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [whisperStatus, setWhisperStatus] = useState<{
+    installed: boolean;
+    binaryReady: boolean;
+    modelReady: boolean;
+    models: string[];
+    installDir: string;
+  } | null>(null);
+  const [whisperInstalling, setWhisperInstalling] = useState(false);
+  const [whisperProgress, setWhisperProgress] = useState<{ percent: number; message: string } | null>(null);
+
+  useEffect(() => {
+    if (!bridge.isDesktop || !bridge.getLocalWhisperStatus) return;
+    void bridge.getLocalWhisperStatus().then((st) => {
+      setWhisperStatus(st);
+      if (st.installed && st.models.length > 0) {
+        updateSttConfig('local-whisper', {
+          cachedModels: st.models.map((m) => ({ id: m, source: 'local', isSpeechModel: true })),
+          model: st.models[0],
+          verified: true,
+        });
+      }
+    }).catch(() => {});
+  }, [bridge]);
 
   useEffect(() => {
     if (!allProviders.some((p) => p.key === selectedKey)) {
@@ -275,6 +298,127 @@ export function SttProvidersPanel() {
             );
           })}
         </div>
+
+        {current.baseId === 'local-whisper' && bridge.isDesktop && (
+          <div
+            className="p-3.5 rounded-xl border text-xs space-y-2.5"
+            style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="font-semibold">
+                  {whisperStatus?.installed
+                    ? '本地 Whisper 已就绪（离线可用）'
+                    : '本地 Whisper 尚未安装（按需一键下载，安装包免捆绑）'}
+                </div>
+                <div style={{ color: 'var(--vk-text-secondary)' }}>
+                  {whisperStatus?.installed
+                    ? `已检测模型：${whisperStatus.models.join('、') || 'ggml-base-q5_1'}`
+                    : '将自动下载对应架构的 Whisper 推理引擎与 Base 模型 (~57MB，支持 HuggingFace / 国内镜像回退)。'}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {whisperStatus?.installed ? (
+                  <button
+                    type="button"
+                    disabled={whisperInstalling}
+                    onClick={() => {
+                      if (!bridge.uninstallLocalWhisper) return;
+                      if (!window.confirm('确定卸载并清理本地 Whisper 引擎与模型文件吗？')) return;
+                      void bridge
+                        .uninstallLocalWhisper()
+                        .then((st) => {
+                          setWhisperStatus(st);
+                          updateSttConfig('local-whisper', {
+                            cachedModels: undefined,
+                            verified: undefined,
+                            lastCheckMessage: undefined,
+                            lastCheckError: undefined,
+                          });
+                          setSttFailoverChain(sttFailoverChain.filter((k) => k !== 'local-whisper'));
+                          setCmdMsg('已卸载本地 Whisper 引擎与模型。');
+                        })
+                        .catch((err) => setCmdMsg(err instanceof Error ? err.message : String(err)));
+                    }}
+                    className="vk-pressable inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border font-medium"
+                    style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-red)' }}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    卸载
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={whisperInstalling}
+                    onClick={() => {
+                      if (!bridge.installLocalWhisper) return;
+                      setWhisperInstalling(true);
+                      setCmdMsg(null);
+                      setWhisperProgress({ percent: 2, message: '准备下载本地 Whisper…' });
+                      void bridge
+                        .installLocalWhisper((prog) => {
+                          setWhisperProgress({ percent: prog.percent, message: prog.message });
+                        })
+                        .then((st) => {
+                          setWhisperStatus(st);
+                          if (st.installed) {
+                            updateSttConfig('local-whisper', {
+                              model: st.models[0] || 'ggml-base-q5_1',
+                              cachedModels: st.models.map((m) => ({
+                                id: m,
+                                source: 'local',
+                                isSpeechModel: true,
+                              })),
+                              verified: true,
+                              lastCheckMessage: '本地 Whisper 安装完成并已就绪',
+                              lastCheckError: undefined,
+                            });
+                            if (!sttFailoverChain.includes('local-whisper')) {
+                              setSttFailoverChain([...sttFailoverChain, 'local-whisper']);
+                            }
+                            setCmdMsg('本地 Whisper 安装成功，已自动加入 Fallback 链。');
+                          }
+                        })
+                        .catch((err) =>
+                          setCmdMsg(`安装失败：${err instanceof Error ? err.message : String(err)}`),
+                        )
+                        .finally(() => {
+                          setWhisperInstalling(false);
+                          setWhisperProgress(null);
+                        });
+                    }}
+                    className="vk-pressable inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl font-semibold text-white disabled:opacity-50"
+                    style={{ background: 'var(--vk-accent)' }}
+                  >
+                    {whisperInstalling ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <DownloadCloud className="w-3.5 h-3.5" />
+                    )}
+                    {whisperInstalling ? '正在下载安装…' : '一键下载安装'}
+                  </button>
+                )}
+              </div>
+            </div>
+            {whisperProgress && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--vk-accent)' }}>
+                  <span>{whisperProgress.message}</span>
+                  <span className="font-mono tabular-nums">{whisperProgress.percent}%</span>
+                </div>
+                <div
+                  className="h-1.5 rounded-full overflow-hidden"
+                  style={{ background: 'var(--vk-border)' }}
+                >
+                  <div
+                    className="h-full rounded-full transition-all duration-200"
+                    style={{ width: `${whisperProgress.percent}%`, background: 'var(--vk-accent)' }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {current.baseId === 'local-command' && bridge.isDesktop && (
           <div className="flex items-center justify-between gap-2 text-xs">

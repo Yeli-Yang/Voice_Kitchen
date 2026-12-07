@@ -71,7 +71,7 @@ export async function runAiTextCompletionRich(
       : meta.format;
 
   if (format === 'mcp') {
-    throw new Error('当前选择的是 Claude Code / MCP 联动模式，请在「Agent 联动」页中通过 MCP 会话触发总结。');
+    throw new Error('当前选择的是 MCP 联动模式，请在「Agent 联动」页中通过 MCP 会话触发总结。');
   }
 
   const enableNative = Boolean(webOpts?.enableNativeWebSearch);
