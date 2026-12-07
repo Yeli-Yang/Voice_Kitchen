@@ -32,7 +32,7 @@ export function SttProvidersPanel() {
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
 
   const allProviders = listAllSttProviders(slice, bridge.isDesktop);
-  const [selectedKey, setSelectedKey] = useState<string>(sttFailoverChain[0] ?? activeSttId);
+  const [selectedKey, setSelectedKey] = useState<string>(allProviders[0]?.key ?? activeSttId);
   const [cmdMsg, setCmdMsg] = useState<string | null>(null);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [whisperStatus, setWhisperStatus] = useState<{

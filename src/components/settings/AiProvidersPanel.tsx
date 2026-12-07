@@ -45,7 +45,7 @@ export function AiProvidersPanel() {
   const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
 
   const allProviders = listAllAiProviders(slice, bridge.isDesktop);
-  const [selectedKey, setSelectedKey] = useState<string>(aiFailoverChain[0] ?? activeAiId);
+  const [selectedKey, setSelectedKey] = useState<string>(allProviders[0]?.key ?? activeAiId);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
   useEffect(() => {

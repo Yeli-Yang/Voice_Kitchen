@@ -510,9 +510,9 @@ pub async fn download_and_install_update(
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         // Windows perMachine 安装包要求 UAC 管理员提权，直接 Command::new 会报 os error 740；
-        // 使用 Start-Process -Verb RunAs 通过 Windows Shell 正常拉起 UAC 安装向导。
+        // 使用 Start-Process -Verb RunAs 并传入 /S 静默更新参数：免弹窗自动卸载旧版（$UpdateMode=1 保留全部 API Key/配置）并安装新版。
         let escaped = final_path.to_string_lossy().replace('\'', "''");
-        let ps_cmd = format!("Start-Process -FilePath '{escaped}' -Verb RunAs");
+        let ps_cmd = format!("Start-Process -FilePath '{escaped}' -ArgumentList '/S' -Verb RunAs");
         let status = std::process::Command::new("powershell")
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
             .creation_flags(CREATE_NO_WINDOW)

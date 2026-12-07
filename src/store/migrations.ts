@@ -241,11 +241,37 @@ export function mergeHydratedAppState<
     };
   }
 
+  const isPlaceholderCustomAiEndpoint = (ep: string): boolean => {
+    const trimmed = ep.trim();
+    return (
+      !trimmed ||
+      trimmed === 'https://your-gateway/v1/chat/completions' ||
+      trimmed === 'https://your-claude-gateway/v1/messages'
+    );
+  };
+
+  // 清理早期版本因占位端点被误迁移出的幽灵「自定义大模型」条目
+  const cleanedCustomAi = mergedCustomAi.filter((c) => {
+    if (c.id !== 'migrated-custom-openai' && c.id !== 'migrated-custom-claude') return true;
+    const hasRealEndpoint = !isPlaceholderCustomAiEndpoint(c.config.endpoint);
+    const hasRealKey = Boolean(c.config.apiKey.trim());
+    return hasRealEndpoint || hasRealKey;
+  });
+  mergedCustomAi.length = 0;
+  mergedCustomAi.push(...cleanedCustomAi);
+  const validCustomAiIds = new Set(mergedCustomAi.map((c) => c.id));
+  mergedAiChain = mergedAiChain.filter(
+    (k) =>
+      (k !== 'migrated-custom-openai' && k !== 'migrated-custom-claude') || validCustomAiIds.has(k),
+  );
+
   for (const legacyAiId of ['custom-openai', 'custom-claude'] as const) {
     const legacyCfg = mergedAiConfigs[legacyAiId];
     const hasLegacyAi = Boolean(
       legacyCfg &&
-        (legacyCfg.endpoint.trim() || legacyCfg.apiKey.trim() || legacyCfg.model.trim()),
+        (!isPlaceholderCustomAiEndpoint(legacyCfg.endpoint) ||
+          legacyCfg.apiKey.trim() ||
+          legacyCfg.model.trim()),
     );
     const migratedId = `migrated-${legacyAiId}`;
     if (hasLegacyAi && !mergedCustomAi.some((c) => c.id === migratedId)) {
@@ -287,8 +313,6 @@ export function mergeHydratedAppState<
       mergedSttChain = [migratedCustomSttId];
     } else if (isSttConfigComplete(activeSttId, mergedSttConfigs[activeSttId], isDesktopEnv)) {
       mergedSttChain = [activeSttId];
-    } else if (isDesktopEnv) {
-      mergedSttChain = ['local-whisper'];
     }
   }
 

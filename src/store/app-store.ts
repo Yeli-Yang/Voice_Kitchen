@@ -417,7 +417,7 @@ export const useAppStore = create<AppState>()(
           customSearchProviders: state.customSearchProviders.filter((item) => item.id !== id),
           searchFailoverChain: state.searchFailoverChain.filter((k) => k !== id),
         })),
-      searchFailoverChain: [LLM_NATIVE_SEARCH_ID],
+      searchFailoverChain: [],
       setSearchFailoverChain: (chain) =>
         set((state) => {
           const deduped = Array.from(new Set(chain));

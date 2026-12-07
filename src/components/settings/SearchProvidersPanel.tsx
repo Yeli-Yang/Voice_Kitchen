@@ -35,7 +35,7 @@ export function SearchProvidersPanel() {
 
   const allProviders = listAllSearchProviders(slice, bridge.isDesktop);
   const [selectedKey, setSelectedKey] = useState<string>(
-    searchFailoverChain[0] ?? LLM_NATIVE_SEARCH_ID,
+    allProviders[0]?.key ?? LLM_NATIVE_SEARCH_ID,
   );
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
