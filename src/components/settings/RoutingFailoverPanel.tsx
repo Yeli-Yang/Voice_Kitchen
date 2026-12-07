@@ -425,7 +425,7 @@ export function RoutingFailoverPanel(props: {
         }
         footer={
           <div
-            className="pt-2 border-t grid grid-cols-1 md:grid-cols-2 gap-3 text-xs"
+            className="pt-2 border-t flex items-center text-xs"
             style={{ borderColor: 'var(--vk-border)' }}
           >
             <div
@@ -443,22 +443,6 @@ export function RoutingFailoverPanel(props: {
                 onChange={(val) => updateSettings({ liveStreamingSttEnabled: val })}
               />
               <span>流式 STT（Azure / Qwen-ASR / 本地 Whisper）</span>
-            </div>
-            <div
-              onClick={() =>
-                updateSettings({
-                  offlineVoiceprintEnabled: !(settings.offlineVoiceprintEnabled ?? true),
-                })
-              }
-              className="flex items-center gap-2.5 cursor-pointer select-none"
-            >
-              <AppleSwitch
-                size="sm"
-                ariaLabel="离线声纹聚类"
-                checked={settings.offlineVoiceprintEnabled ?? true}
-                onChange={(val) => updateSettings({ offlineVoiceprintEnabled: val })}
-              />
-              <span>离线声纹聚类</span>
             </div>
           </div>
         }

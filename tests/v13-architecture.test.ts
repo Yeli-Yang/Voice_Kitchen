@@ -15,7 +15,6 @@ import {
   summarizeSessionWithAi,
   translateTextWithAi,
 } from '../src/services/ai/ai-client';
-import { createSpeakerTracker } from '../src/services/recording/speaker-tracker';
 import { BUILTIN_TEMPLATES } from '../src/config/templates';
 import { detectTextLanguage, shouldSkipTranslation } from '../src/config/languages';
 import { isLikelyCompleteEndpointUrl } from '../src/components/settings/useAutoVerify';
@@ -49,8 +48,8 @@ import {
 } from '../src/services/provider-registry';
 import { evaluateStoreCapabilities, getDefaultSttProvider, useAppStore } from '../src/store/app-store';
 import { useRuntimeStore } from '../src/store/runtime-store';
-import { extractVoiceprintEmbedding } from '../src/services/audio/voiceprint-clusterer';
-import { shouldStitchSegments } from '../src/services/recording-controller';
+import { isLikelyCrossTrackBleed, shouldStitchSegments } from '../src/services/recording-controller';
+import { VoiceEnhancer } from '../src/services/audio/voice-enhancer';
 import { runSessionSummary } from '../src/services/summary-controller';
 import { parseQwenAsrWsMessage } from '../src/services/stt/qwen-asr-stream';
 
@@ -706,20 +705,7 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
     expect(proxyHttp).toHaveBeenCalledTimes(1);
   });
 
-  it('extracts voiceprint embedding rapidly (<40ms for 3s audio) and tightens segment stitching', () => {
-    const pcm = new Float32Array(16000 * 3);
-    for (let i = 0; i < pcm.length; i++) {
-      pcm[i] = 0.25 * Math.sin((2 * Math.PI * 185 * i) / 16000);
-    }
-    // Warm-up JIT before timing
-    extractVoiceprintEmbedding(pcm.subarray(0, 8000));
-    const t0 = performance.now();
-    const emb = extractVoiceprintEmbedding(pcm);
-    const elapsed = performance.now() - t0;
-    expect(emb).not.toBeNull();
-    expect(emb!.length).toBeGreaterThanOrEqual(20);
-    expect(elapsed).toBeLessThan(200);
-
+  it('tightens segment stitching for rapid turn-taking and long pauses', () => {
     const unfinished = {
       id: 's1',
       speakerId: 'me',
@@ -729,22 +715,22 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
       endMs: 2000,
       text: '我们今天继续讨论',
     };
-    // <= 650ms gap stitches
+    // <= 850ms gap stitches
     expect(
       shouldStitchSegments(unfinished, {
         speakerId: 'me',
         speakerRole: 'me',
-        startMs: 2500,
+        startMs: 2600,
         endMs: 4000,
       }),
     ).toBe(true);
-    // > 650ms gap splits cleanly
+    // > 850ms gap splits cleanly
     expect(
       shouldStitchSegments(unfinished, {
         speakerId: 'me',
         speakerRole: 'me',
-        startMs: 2800,
-        endMs: 4200,
+        startMs: 3000,
+        endMs: 4400,
       }),
     ).toBe(false);
     // Long comma-paused sentence splits cleanly instead of mashing together
@@ -924,18 +910,85 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
       }),
     ).rejects.toThrow('401 Unauthorized');
 
-    // 3. Circular speaker-tracker ring returns exact trailing samples after wrap-around
-    const tracker = createSpeakerTracker();
-    const chunkA = new Float32Array(16000 * 10).fill(0.1);
-    const chunkB = new Float32Array(16000 * 8).fill(0.5);
-    const chunkC = new Float32Array(16000 * 2).fill(0.9);
-    tracker.appendSysSamples(chunkA, 10_000);
-    tracker.appendSysSamples(chunkB, 18_000);
-    tracker.appendSysSamples(chunkC, 20_000);
-    const recent = tracker.sliceRecentSys(3000);
-    expect(recent.length).toBe(16000 * 3);
-    // First second of 3s slice comes from chunkB (0.5), last 2 seconds from chunkC (0.9)
-    expect(recent[0]).toBeCloseTo(0.5, 4);
-    expect(recent[16000 * 2]).toBeCloseTo(0.9, 4);
+    // 3. listAllSttProviders / listAllAiProviders / listAllSearchProviders preserve rawName === ''
+    const storeState = useAppStore.getState();
+    const cStt = storeState.addCustomSttProvider('临时 STT');
+    const cAi = storeState.addCustomAiProvider('openai', '临时 AI');
+    const cSearch = storeState.addCustomSearchProvider('searxng', '临时搜索');
+    storeState.updateCustomSttProvider(cStt, { name: '' });
+    storeState.updateCustomAiProvider(cAi, { name: '' });
+    storeState.updateCustomSearchProvider(cSearch, { name: '' });
+
+    const latest = useAppStore.getState();
+    expect(listAllSttProviders(latest, false).find((p) => p.key === cStt)?.rawName).toBe('');
+    expect(listAllAiProviders(latest, false).find((p) => p.key === cAi)?.rawName).toBe('');
+    expect(listAllSearchProviders(latest, false).find((p) => p.key === cSearch)?.rawName).toBe('');
+
+    latest.deleteCustomSttProvider(cStt);
+    latest.deleteCustomAiProvider(cAi);
+    latest.deleteCustomSearchProvider(cSearch);
+  });
+
+  it('enhances quiet voice without clipping, attenuates hum/noise, and blocks cross-track acoustic bleed', () => {
+    // 1. VoiceEnhancer attenuates 50Hz AC hum and boosts quiet 400Hz speech without clipping
+    const enhancer = new VoiceEnhancer('mic');
+    const hum = new Float32Array(480);
+    for (let i = 0; i < hum.length; i++) {
+      hum[i] = 0.08 * Math.sin((2 * Math.PI * 50 * i) / 16000);
+    }
+    enhancer.applyHighPassInPlace(hum);
+    const humRms = Math.sqrt(hum.reduce((acc, v) => acc + v * v, 0) / hum.length);
+    expect(humRms).toBeLessThan(0.05);
+
+    const quietVoice = new Float32Array(480);
+    for (let i = 0; i < quietVoice.length; i++) {
+      quietVoice[i] = 0.035 * Math.sin((2 * Math.PI * 420 * i) / 16000);
+    }
+    for (let f = 0; f < 10; f++) {
+      const frame = quietVoice.slice();
+      enhancer.applyHighPassInPlace(frame);
+      enhancer.enhanceFrameInPlace(frame, 0.025, true);
+      if (f === 9) {
+        const boostedRms = Math.sqrt(frame.reduce((acc, v) => acc + v * v, 0) / frame.length);
+        expect(boostedRms).toBeGreaterThan(0.03);
+        const peak = frame.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+        expect(peak).toBeLessThanOrEqual(1.0);
+      }
+    }
+
+    // 2. Cross-track bleed guard drops mic duplicate of remote audio within ±2.5s, preserves real barge-in
+    const recent = [
+      {
+        id: 'rem-1',
+        speakerId: 'remote',
+        speakerLabel: '对方 (系统音)',
+        speakerRole: 'remote' as const,
+        startMs: 10_000,
+        endMs: 12_500,
+        text: '我们今天下午三点同步一下数据库迁移方案。',
+      },
+    ];
+    expect(
+      isLikelyCrossTrackBleed(
+        {
+          speakerRole: 'me',
+          text: '今天下午三点同步一下数据库迁移方案',
+          startMs: 10_200,
+          endMs: 12_700,
+        },
+        recent,
+      ),
+    ).toBe(true);
+    expect(
+      isLikelyCrossTrackBleed(
+        {
+          speakerRole: 'me',
+          text: '好的没问题，我把压测报告也带上。',
+          startMs: 11_000,
+          endMs: 13_000,
+        },
+        recent,
+      ),
+    ).toBe(false);
   });
 });

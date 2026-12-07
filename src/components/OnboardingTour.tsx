@@ -197,11 +197,11 @@ export function OnboardingTour() {
           },
           {
             label: '流式 STT',
-            text: '开启「流式 STT」后，Azure 与内置本地 Whisper 均支持边说边实时出字。',
+            text: '开启「流式 STT」后，Azure、Qwen-ASR 与内置本地 Whisper 均支持边说边实时出字。',
           },
           {
-            label: '离线声纹聚类',
-            text: '自动将系统音轨中的多位远端发言人区分为「对方 1 / 对方 2…」。',
+            label: '双轨清晰区分',
+            text: '麦克风与系统音物理分离，稳定标记「我方」与「对方」，点击发言人名称即可重命名。',
           },
         ],
       },

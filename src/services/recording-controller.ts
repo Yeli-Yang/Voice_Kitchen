@@ -27,7 +27,6 @@ import {
   type ActiveSttStreamSession,
 } from './stt/local-whisper-stream';
 import { QwenAsrStreamSession } from './stt/qwen-asr-stream';
-import { createSpeakerTracker } from './recording/speaker-tracker';
 import {
   translateAudioDirectWithAi,
   translateTextStreamWithAi,
@@ -76,14 +75,54 @@ let limitWarningShown = false;
 let autoStopTriggered = false;
 let currentRecordingSessionId: string | null = null;
 let activeSttStream: ActiveSttStreamSession | null = null;
-const speakerTracker = createSpeakerTracker();
-const resetSpeakerTracking = () => speakerTracker.reset();
-const appendSysRingSamples = (samples: Float32Array, timestampMs: number) =>
-  speakerTracker.appendSysSamples(samples, timestampMs);
-const sliceRecentSysRing = (durationMs: number) => speakerTracker.sliceRecentSys(durationMs);
-const resolveRemoteSpeakerIdentity = (
-  params: Parameters<typeof speakerTracker.resolveRemoteSpeakerIdentity>[0],
-) => speakerTracker.resolveRemoteSpeakerIdentity(params);
+
+function normalizeForBleedCompare(text: string): string {
+  return text.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+
+/**
+ * 跨轨串音去重（Cross-Track Bleed Guard）：
+ * 外放模式下若对方声音经扬声器漏入麦克风，±2.5s 时间窗口内出现与对方片段高度重合的文本时自动丢弃，
+ * 避免同一句对方发言同时出现在「我方」与「对方」中；双方不同内容的真实插嘴不受影响。
+ */
+export function isLikelyCrossTrackBleed(
+  candidate: {
+    speakerRole: 'me' | 'remote' | 'unknown';
+    text: string;
+    startMs: number;
+    endMs: number;
+  },
+  recentSegments: TranscriptSegment[],
+): boolean {
+  if (candidate.speakerRole !== 'me') return false;
+  const candNorm = normalizeForBleedCompare(candidate.text);
+  if (candNorm.length < 2) return false;
+
+  for (let i = recentSegments.length - 1; i >= Math.max(0, recentSegments.length - 8); i--) {
+    const seg = recentSegments[i];
+    if (seg.speakerRole !== 'remote') continue;
+    const overlapsOrNear =
+      candidate.startMs <= seg.endMs + 2500 && candidate.endMs >= seg.startMs - 2500;
+    if (!overlapsOrNear) continue;
+    const remoteNorm = normalizeForBleedCompare(seg.text);
+    if (remoteNorm.length < 2) continue;
+    if (remoteNorm === candNorm) return true;
+    if (candNorm.length >= 4 && remoteNorm.includes(candNorm)) return true;
+    if (candNorm.length >= 4 && remoteNorm.length >= 4) {
+      const remoteBigrams = new Set<string>();
+      for (let j = 0; j < remoteNorm.length - 1; j++) {
+        remoteBigrams.add(remoteNorm.slice(j, j + 2));
+      }
+      let hits = 0;
+      const total = candNorm.length - 1;
+      for (let j = 0; j < total; j++) {
+        if (remoteBigrams.has(candNorm.slice(j, j + 2))) hits += 1;
+      }
+      if (hits / total >= 0.72) return true;
+    }
+  }
+  return false;
+}
 
 function commitFinalizedSttResult(params: {
   sessionId: string;
@@ -99,7 +138,31 @@ function commitFinalizedSttResult(params: {
   clearForMcp: boolean;
 }): void {
   const latestSession = useAppStore.getState().sessions.find((s) => s.id === params.sessionId);
-  const prevSeg = latestSession?.segments[latestSession.segments.length - 1];
+  const segments = latestSession?.segments ?? [];
+
+  // 外放串音保护：拦截漏入麦克风的对方重复句，防止污染我方字幕
+  if (
+    isLikelyCrossTrackBleed(
+      {
+        speakerRole: params.role,
+        text: params.text,
+        startMs: params.startMs,
+        endMs: params.endMs,
+      },
+      segments,
+    )
+  ) {
+    return;
+  }
+
+  // 在最近 4 条片段中查找同一发言人的最近一条未结束片段，避免双方插嘴打断各自原本连续的短句拼接
+  let prevSeg: TranscriptSegment | undefined;
+  for (let i = segments.length - 1; i >= Math.max(0, segments.length - 4); i--) {
+    if (segments[i].speakerId === params.speakerId && segments[i].speakerRole === params.role) {
+      prevSeg = segments[i];
+      break;
+    }
+  }
   const nextMeta = {
     speakerId: params.speakerId,
     speakerRole: params.role,
@@ -382,10 +445,10 @@ export function shouldStitchSegments(
   if (!prev || prev.speakerId === 'system') return false;
   if (prev.speakerId !== next.speakerId || prev.speakerRole !== next.speakerRole) return false;
   const gapMs = next.startMs - prev.endMs;
-  if (gapMs > 650) return false;
-  if (next.endMs - prev.startMs > 9000) return false;
+  if (gapMs > 850) return false;
+  if (next.endMs - prev.startMs > 8000) return false;
   const trimmed = prev.text.trim();
-  if (!trimmed || trimmed.length >= 70) return false;
+  if (!trimmed || trimmed.length >= 60) return false;
   if (TERMINAL_PUNCTUATION_RE.test(trimmed)) return false;
   if (trimmed.length >= 24 && PAUSE_PUNCTUATION_RE.test(trimmed)) return false;
   return true;
@@ -672,7 +735,6 @@ export async function startRecordingSession(): Promise<void> {
   stopRequestedDuringStart = false;
   limitWarningShown = false;
   autoStopTriggered = false;
-  resetSpeakerTracking();
   resetInterimTranslateState();
   lastTranslatedSourceBySeg.clear();
   useRuntimeStore.getState().clearAllInterimSegments();
@@ -757,9 +819,6 @@ export async function startRecordingSession(): Promise<void> {
         }
       },
       onPcmFrame: (frame) => {
-        if (frame.sysSamples.length > 0) {
-          appendSysRingSamples(frame.sysSamples, frame.timestampMs);
-        }
         activeSttStream?.pushPcm(frame.micSamples, frame.sysSamples, frame.timestampMs);
       },
       onChunk: (chunk) => {
@@ -797,29 +856,18 @@ export async function startRecordingSession(): Promise<void> {
         null,
       );
       const streamCallbacks = {
-        onInterim: (channel: 'mic' | 'sys', text: string, cloudSpeakerId?: string) => {
+        onInterim: (channel: 'mic' | 'sys', text: string) => {
           const rt = useRuntimeStore.getState();
           if (!useAppStore.getState().settings.liveSttEnabled || !text.trim()) {
             rt.setInterimSegment(channel, null);
             return;
           }
           const curSession = useAppStore.getState().sessions.find((s) => s.id === sessionId);
-          let speakerId = channel === 'mic' ? 'me' : 'remote';
-          let speakerLabel =
+          const speakerId = channel === 'mic' ? 'me' : 'remote';
+          const speakerLabel =
             channel === 'mic'
               ? (curSession?.speakerNames.me ?? '我方 (麦克风)')
               : (curSession?.speakerNames.remote ?? '对方 (系统音)');
-          if (channel === 'sys' && cloudSpeakerId) {
-            const resolved = resolveRemoteSpeakerIdentity({
-              sessionId,
-              cloudSpeakerId,
-              startMs: rt.recordingDurationMs,
-              endMs: rt.recordingDurationMs,
-              useVoiceprint: false,
-            });
-            speakerId = resolved.speakerId;
-            speakerLabel = resolved.speakerLabel;
-          }
           const prevInterim = rt.interimSegments[channel];
           rt.setInterimSegment(channel, {
             channel,
@@ -838,7 +886,7 @@ export async function startRecordingSession(): Promise<void> {
           text: string,
           startMs: number,
           endMs: number,
-          cloudSpeakerId?: string,
+          _cloudSpeakerId?: string,
           detectedLanguage?: SupportedLanguageCode,
         ) => {
           resetInterimTranslateState(channel);
@@ -849,25 +897,11 @@ export async function startRecordingSession(): Promise<void> {
 
           const curSession = curState.sessions.find((s) => s.id === sessionId);
           const role: 'me' | 'remote' = channel === 'sys' ? 'remote' : 'me';
-          let speakerId = role === 'remote' ? 'remote' : 'me';
-          let speakerLabel =
+          const speakerId = role === 'remote' ? 'remote' : 'me';
+          const speakerLabel =
             role === 'remote'
               ? (curSession?.speakerNames.remote ?? '对方 (系统音)')
               : (curSession?.speakerNames.me ?? '我方 (麦克风)');
-          const useVp = channel === 'sys' && !cloudSpeakerId && (curState.settings.offlineVoiceprintEnabled ?? true);
-          const vpAudioSnap = useVp ? sliceRecentSysRing(endMs - startMs).slice() : undefined;
-
-          if (channel === 'sys' && cloudSpeakerId) {
-            const resolved = resolveRemoteSpeakerIdentity({
-              sessionId,
-              cloudSpeakerId,
-              startMs,
-              endMs,
-              useVoiceprint: false,
-            });
-            speakerId = resolved.speakerId;
-            speakerLabel = resolved.speakerLabel;
-          }
 
           const curAiChain = getEffectiveAiChain(curState, bridge.isDesktop);
           const isMcp = curAiChain[0]?.baseId === 'claude-code-mcp';
@@ -904,26 +938,6 @@ export async function startRecordingSession(): Promise<void> {
             willTranslate,
             clearForMcp,
           });
-
-          // 声纹识别完全异步后置执行，绝不阻塞实时字幕上屏与同传翻译
-          if (useVp && vpAudioSnap && vpAudioSnap.length >= 8000) {
-            const latestSegs = useAppStore.getState().sessions.find((s) => s.id === sessionId)?.segments;
-            const committedSegId = latestSegs?.[latestSegs.length - 1]?.id;
-            if (committedSegId) {
-              setTimeout(() => {
-                const resolved = resolveRemoteSpeakerIdentity({
-                  sessionId,
-                  samples16k: vpAudioSnap,
-                  startMs,
-                  endMs,
-                  useVoiceprint: true,
-                });
-                useAppStore
-                  .getState()
-                  .updateSegmentSpeaker(sessionId, committedSegId, resolved.speakerId, resolved.speakerLabel);
-              }, 0);
-            }
-          }
         },
         onStatus: (msg: string) => {
           useRuntimeStore.getState().setPipelineStatus(msg);
@@ -1227,24 +1241,8 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
       useRuntimeStore.getState().setPipelineStatus(null, null);
       if (!res.text) return;
 
-      let effectiveSpeakerId = res.speakerId ? `spk-${res.speakerId}` : speakerId;
-      let effectiveLabel = res.speakerId
-        ? `${speakerLabel} · ${res.speakerId}`
-        : speakerLabel;
-
-      if (role === 'remote') {
-        const useVp = state.settings.offlineVoiceprintEnabled ?? true;
-        const resolved = resolveRemoteSpeakerIdentity({
-          sessionId: chunk.sessionId,
-          cloudSpeakerId: res.speakerId,
-          samples16k: !res.speakerId && useVp ? mono : undefined,
-          startMs: chunk.startMs,
-          endMs: chunk.endMs,
-          useVoiceprint: useVp,
-        });
-        effectiveSpeakerId = resolved.speakerId;
-        effectiveLabel = resolved.speakerLabel;
-      }
+      const effectiveSpeakerId = speakerId;
+      const effectiveLabel = speakerLabel;
 
       const isMcp = aiChain[0]?.baseId === 'claude-code-mcp';
       const skipTranslate = shouldSkipTranslation({

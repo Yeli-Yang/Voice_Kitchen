@@ -62,31 +62,31 @@
 
 ## 用 AI Agent 一键安装与部署
 
-将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.3/Install_for_Agent.md) 完成下载、校验与安装：
+将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.4/Install_for_Agent.md) 完成下载、校验与安装：
 
 - **本地安装桌面端**：
-  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.3/Install_for_Agent.md，帮我本地安装 Voice Kitchen 客户端。
+  > 读取 [https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.4/Install_for_Agent.md],帮我本地安装 Voice Kitchen 客户端。
 - **部署 Web 版到任意静态平台（Cloudflare / Vercel / Netlify 等）**：
-  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.3/Install_for_Agent.md，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
-- **配置本地 MCP & Skills**：
-  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.3/Install_for_Agent.md，帮我配置 Voice Kitchen 的本地 MCP 服务和配套 Skills。
+  > 读取 [https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.4/Install_for_Agent.md],把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
+- **配置本地客户端 MCP & Skills**：
+  > 读取 [https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.4/Install_for_Agent.md]，安装本地 Voice Kitchen 客户端并配置本地 MCP 服务和配套 Skills。
 - **全套一键部署**：
-  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.3/Install_for_Agent.md，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
+  > 读取 https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.3.4/Install_for_Agent.md，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
 
 ---
 
-## 极致纯净卸载（保留已导出成品文件）
+## 卸载（保留已导出成品文件）
 
-Voice Kitchen 承诺**卸载零残留**：除专属导出目录 **`文档/VoiceKitchen Exports/`**（以及你自己另存到任意位置的 **WAV 录音、Markdown (.md) 与总结 PDF** 成品文件）外，程序本体、内置模型、应用内缓存录音、模板、配置、API 密钥与开机自启项都会彻底清理干净。
+Voice Kitchen 希望做到**卸载零残留**：除专属导出目录 **`文档/VoiceKitchen Exports/`**（以及你自己另存到任意位置的 **WAV 录音、Markdown (.md) 与总结 PDF** 成品文件）外，程序本体、内置模型、应用内缓存录音、模板、配置、API 密钥与开机自启项都会彻底清理干净。
 
-### Windows（全自动纯净卸载）
+### Windows（纯净卸载）
 
 直接通过 Windows「系统设置 → 应用 → 已安装的应用」卸载 **VoiceKitchen** 即可，卸载脚本（`NSIS_HOOK_POSTUNINSTALL`）会自动完成以下全部清理，无需手动删文件或注册表：
 - 自动删除程序本体及内置 `whisper-cli` / 离线模型；
 - 自动删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 中的 `VoiceKitchen` 开机自启动注册表项；
 - 自动清空 `%APPDATA%\VoiceKitchen`、`%LOCALAPPDATA%\com.voicekitchen.desktop` 与 `%APPDATA%\com.voicekitchen.desktop`（内部缓存、配置与保存的 API 密钥）。
 
-### macOS（应用内一键纯净卸载）
+### macOS（应用内纯净卸载）
 
 打开应用进入 **`服务与配置 → 系统`**，点击 **「一键纯净卸载」** 即可一步完成：
 - 自动关闭开机自启（删除 `~/Library/LaunchAgents/` 下的 `.plist`）；

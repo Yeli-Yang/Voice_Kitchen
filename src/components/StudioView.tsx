@@ -24,28 +24,14 @@ import {
   stopRecordingSession,
 } from '../services/recording-controller';
 import { WaveformVisualizer } from './WaveformVisualizer';
-import { APPLE_SPRING_CRISP, AppleSelect } from './SpringPrimitives';
+import { APPLE_SPRING_CRISP } from './SpringPrimitives';
 import { StudioTopBar } from './studio/StudioTopBar';
 import { StudioControlDock } from './studio/StudioControlDock';
 
-const REMOTE_SPEAKER_PALETTE = [
-  'var(--vk-indigo)',
-  '#0d9488',
-  '#7c3aed',
-  '#d97706',
-  '#db2777',
-  '#0284c7',
-];
-
-function getSegmentSpeakerColor(speakerRole: 'me' | 'remote' | 'unknown', speakerId: string): string {
+function getSegmentSpeakerColor(speakerRole: 'me' | 'remote' | 'unknown'): string {
   if (speakerRole === 'me') return 'var(--vk-accent)';
   if (speakerRole === 'unknown') return 'var(--vk-orange)';
-  const numMatch = speakerId.match(/(\d+)$/);
-  if (numMatch) {
-    const idx = Math.max(0, Number.parseInt(numMatch[1], 10) - 1) % REMOTE_SPEAKER_PALETTE.length;
-    return REMOTE_SPEAKER_PALETTE[idx];
-  }
-  return REMOTE_SPEAKER_PALETTE[0];
+  return 'var(--vk-indigo)';
 }
 
 export const AUTO_RETURN_LATEST_MS = 10_000;
@@ -128,7 +114,6 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const setSettingsSubTab = useAppStore((s) => s.setSettingsSubTab);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const renameSpeaker = useAppStore((s) => s.renameSpeaker);
-  const mergeSpeakers = useAppStore((s) => s.mergeSpeakers);
   const updateSegmentText = useAppStore((s) => s.updateSegmentText);
   const restorePreviousSegments = useAppStore((s) => s.restorePreviousSegments);
 
@@ -548,7 +533,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                   className="rounded-xl px-3.5 py-2.5 border-l-4 transition-colors"
                   style={{
                     background: 'var(--vk-surface-subtle)',
-                    borderLeftColor: getSegmentSpeakerColor(seg.speakerRole, seg.speakerId),
+                    borderLeftColor: getSegmentSpeakerColor(seg.speakerRole),
                   }}
                 >
                   <div className="flex items-center justify-between gap-2 mb-1">
@@ -582,34 +567,6 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                           >
                             保存
                           </button>
-                          {(() => {
-                            const otherSpeakers = Array.from(
-                              new Map(
-                                activeSession.segments
-                                  .filter((s) => s.speakerId !== seg.speakerId && s.speakerId !== 'system')
-                                  .map((s) => [s.speakerId, s.speakerLabel]),
-                              ).entries(),
-                            );
-                            if (otherSpeakers.length === 0) return null;
-                            return (
-                              <AppleSelect
-                                ariaLabel="合并该发言人到"
-                                placeholder="合并到…"
-                                value=""
-                                options={otherSpeakers.map(([id, label]) => ({
-                                  value: id,
-                                  label: `合并到 ${label}`,
-                                }))}
-                                onChange={(targetId) => {
-                                  if (!targetId) return;
-                                  mergeSpeakers(activeSession.id, seg.speakerId, targetId);
-                                  void persistSessionById(activeSession.id, bridge).catch(() => {});
-                                  setEditingSegmentId(null);
-                                  setStatusNotice('已合并重复发言人并同步全部历史字幕');
-                                }}
-                              />
-                            );
-                          })()}
                         </form>
                       ) : (
                         <button
@@ -620,7 +577,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                           }}
                           className="inline-flex items-center gap-1 text-xs font-semibold hover:underline"
                           style={{
-                            color: getSegmentSpeakerColor(seg.speakerRole, seg.speakerId),
+                            color: getSegmentSpeakerColor(seg.speakerRole),
                           }}
                           title="点击重命名发言人"
                         >
@@ -721,7 +678,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
               ))
           )}
           {activeInterims.map((interim) => {
-            const accent = getSegmentSpeakerColor(interim.speakerRole, interim.speakerId);
+            const accent = getSegmentSpeakerColor(interim.speakerRole);
             return (
               <div
                 key={`interim-${interim.channel}`}

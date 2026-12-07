@@ -5,16 +5,18 @@
  * - 当同时采集系统音时，对麦克风轨施加动态串音门限（Echo Gate），抑制外放回声误触发，同时保留真人高能量插话（barge-in）。
  */
 
+import { VoiceEnhancer } from './voice-enhancer';
+
 export const VAD_SAMPLE_RATE = 16000;
 export const VAD_FRAME_SAMPLES = 480; // 30ms
 export const VAD_FRAME_MS = 30;
 
 const PRE_ROLL_FRAMES = 10; // 300ms（更完整保留句首轻声起音）
 const ONSET_FRAMES = 3; // 90ms
-const END_SILENCE_FRAMES = 14; // 420ms（同声传译级快速换人切句）
-const SOFT_MAX_FRAMES = 200; // 6s（长句遇短换气即切分防多句粘连）
-const SOFT_PAUSE_FRAMES = 5; // 150ms 换气间隙切分
-const HARD_MAX_FRAMES = 500; // 15s 强制上限
+const END_SILENCE_FRAMES = 11; // 330ms（同传级快速换人/插话切句）
+const SOFT_MAX_FRAMES = 120; // 3.6s（按意群自然切分，再由同发言人语义拼接）
+const SOFT_PAUSE_FRAMES = 4; // 120ms 短换气停顿切分
+const HARD_MAX_FRAMES = 300; // 9s 硬上限能量谷底切分
 const MIN_UTTERANCE_FRAMES = 15; // 450ms 麦克风最小有效整句
 const MIN_SYS_UTTERANCE_FRAMES = 9; // 270ms 系统音最小有效句（保留“好的/对/明白”等短回应）
 const MIN_FLUSH_FRAMES = 8; // 240ms 暂停/停止冲刷最小长度
@@ -65,6 +67,7 @@ function analyzeFrame(frame: Float32Array): { rms: number; zcr: number } {
 
 class ChannelVadState {
   readonly channel: 'mic' | 'sys';
+  readonly enhancer: VoiceEnhancer;
   noiseFloor = 0.004;
   speaking = false;
   onsetCount = 0;
@@ -78,6 +81,7 @@ class ChannelVadState {
 
   constructor(channel: 'mic' | 'sys') {
     this.channel = channel;
+    this.enhancer = new VoiceEnhancer(channel);
   }
 
   pushRaw(samples16k: Float32Array): Float32Array[] {
@@ -89,7 +93,9 @@ class ChannelVadState {
     const frames: Float32Array[] = [];
     let offset = 0;
     while (offset + VAD_FRAME_SAMPLES <= merged.length) {
-      frames.push(merged.slice(offset, offset + VAD_FRAME_SAMPLES));
+      const frame = merged.slice(offset, offset + VAD_FRAME_SAMPLES);
+      this.enhancer.applyHighPassInPlace(frame);
+      frames.push(frame);
       offset += VAD_FRAME_SAMPLES;
     }
     this.pendingStaging = merged.slice(offset);
@@ -125,12 +131,13 @@ class ChannelVadState {
     }
 
     if (!this.speaking) {
+      const isSpeechOnset = voiceBandOk && !echoSuppressedOnset && rms >= onsetThreshold;
+      this.enhancer.enhanceFrameInPlace(frame, rms, isSpeechOnset);
       this.preRoll.push(frame);
       if (this.preRoll.length > PRE_ROLL_FRAMES) {
         this.preRoll.shift();
       }
 
-      const isSpeechOnset = voiceBandOk && !echoSuppressedOnset && rms >= onsetThreshold;
       if (isSpeechOnset) {
         this.onsetCount += 1;
         if (this.onsetCount >= ONSET_FRAMES) {
@@ -151,8 +158,9 @@ class ChannelVadState {
       return null;
     }
 
-    this.activeFrames.push(frame);
     const isVoiceHeld = voiceBandOk && !echoSuppressedHold && rms >= holdThreshold;
+    this.enhancer.enhanceFrameInPlace(frame, rms, isVoiceHeld);
+    this.activeFrames.push(frame);
     if (isVoiceHeld) {
       this.silenceCount = 0;
     } else {

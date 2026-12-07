@@ -344,7 +344,15 @@ export function createWebCaptureController() {
             audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           });
           micSourceNode = audioCtx.createMediaStreamSource(micStream);
-          micSourceNode.connect(merger, 0, 0);
+          // 麦克风串联温和防爆音软限幅器，保护近距离大声插话不削波
+          const micComp = audioCtx.createDynamicsCompressor();
+          micComp.threshold.value = -16;
+          micComp.knee.value = 14;
+          micComp.ratio.value = 3;
+          micComp.attack.value = 0.004;
+          micComp.release.value = 0.1;
+          micSourceNode.connect(micComp);
+          micComp.connect(merger, 0, 0);
           bindMicTrackEvents(micStream);
 
           if (navigator.mediaDevices?.addEventListener) {
@@ -415,7 +423,15 @@ export function createWebCaptureController() {
             const sysAudioTracks = sysStream.getAudioTracks();
             if (sysAudioTracks.length > 0) {
               const sysSrc = audioCtx.createMediaStreamSource(sysStream);
-              // 为浏览器系统内录接入自适应电平补偿（AGC）与广播级软压缩限幅
+              // 为浏览器系统内录串联 80Hz 高通 + 2.8kHz 人声临场感提升 + 自适应 AGC + 广播级软压缩限幅
+              const sysHpf = audioCtx.createBiquadFilter();
+              sysHpf.type = 'highpass';
+              sysHpf.frequency.value = 80;
+              const sysPresence = audioCtx.createBiquadFilter();
+              sysPresence.type = 'peaking';
+              sysPresence.frequency.value = 2800;
+              sysPresence.Q.value = 1.0;
+              sysPresence.gain.value = 2.5;
               const gainNode = audioCtx.createGain();
               sysCurrentGain = 1.8;
               gainNode.gain.value = sysCurrentGain;
@@ -425,7 +441,9 @@ export function createWebCaptureController() {
               comp.ratio.value = 4;
               comp.attack.value = 0.005;
               comp.release.value = 0.12;
-              sysSrc.connect(gainNode);
+              sysSrc.connect(sysHpf);
+              sysHpf.connect(sysPresence);
+              sysPresence.connect(gainNode);
               gainNode.connect(comp);
               comp.connect(merger, 0, 1);
               sysGainNode = gainNode;

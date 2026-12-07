@@ -8,7 +8,6 @@ import {
   VAD_FRAME_SAMPLES,
   type VadEmittedChunk,
 } from '../audio/vad-segmenter';
-import { clusterVoiceprintsBatch } from '../audio/voiceprint-clusterer';
 import { computeRms, encodeMono16kWav } from '../audio/wav-encoder';
 import { persistSessionById } from '../export/session-export';
 import { executeFailoverChain } from '../failover';
@@ -123,28 +122,6 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
       sysChunks = sliceTrackFallback('sys', sysTrack);
     }
 
-    const useVoiceprint = state.settings.offlineVoiceprintEnabled ?? true;
-    const sysVoiceprintMap = new Map<VadEmittedChunk, { speakerId: string; speakerLabel: string }>();
-    if (hasStereo && sysChunks.length > 0 && useVoiceprint) {
-      runtime.setPipelineStatus('正在对系统音轨执行离线声纹说话人聚类…');
-      const assigned = clusterVoiceprintsBatch(
-        sysChunks.map((u) => ({
-          samples16k: u.samples,
-          startMs: u.startMs,
-          endMs: u.endMs,
-        })),
-        { similarityThreshold: 0.78, maxSpeakers: 6, labelPrefix: '对方' },
-      );
-      sysChunks.forEach((chunk, i) => {
-        if (assigned[i]) {
-          sysVoiceprintMap.set(chunk, assigned[i]);
-          useAppStore
-            .getState()
-            .registerSpeakerName(sessionId, assigned[i].speakerId, assigned[i].speakerLabel);
-        }
-      });
-    }
-
     const allJobs = [...micChunks, ...sysChunks].sort((a, b) => a.startMs - b.startMs);
     if (allJobs.length === 0) {
       throw new Error('音频中未检测到有效人声，已保留原有逐字稿');
@@ -155,7 +132,6 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
     const results: TranscriptSegment[] = [];
     let nextIdx = 0;
     let doneCount = 0;
-    const batchCloudSpeakers = new Map<string, { speakerId: string; speakerLabel: string }>();
 
     const worker = async () => {
       while (nextIdx < allJobs.length) {
@@ -188,31 +164,9 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
         if (!res.text) continue;
 
         const role: 'me' | 'remote' = item.channel === 'sys' ? 'remote' : 'me';
-        let finalSpeakerId = role === 'remote' ? 'remote' : 'me';
+        const finalSpeakerId = role === 'remote' ? 'remote' : 'me';
         const defaultLabel = role === 'remote' ? '对方 (系统音)' : '我方 (麦克风)';
-        let finalSpeakerLabel = session.speakerNames[finalSpeakerId] ?? defaultLabel;
-
-        if (role === 'remote') {
-          if (res.speakerId) {
-            let mapped = batchCloudSpeakers.get(res.speakerId);
-            if (!mapped) {
-              const idx = batchCloudSpeakers.size + 1;
-              mapped = { speakerId: `remote-${idx}`, speakerLabel: `对方 ${idx}` };
-              batchCloudSpeakers.set(res.speakerId, mapped);
-              useAppStore
-                .getState()
-                .registerSpeakerName(sessionId, mapped.speakerId, mapped.speakerLabel);
-            }
-            finalSpeakerId = mapped.speakerId;
-            finalSpeakerLabel = session.speakerNames[mapped.speakerId] ?? mapped.speakerLabel;
-          } else {
-            const vp = sysVoiceprintMap.get(item);
-            if (vp) {
-              finalSpeakerId = vp.speakerId;
-              finalSpeakerLabel = session.speakerNames[vp.speakerId] ?? vp.speakerLabel;
-            }
-          }
-        }
+        const finalSpeakerLabel = session.speakerNames[finalSpeakerId] ?? defaultLabel;
 
         const reSegLang: SupportedLanguageCode =
           res.detectedLanguage ??

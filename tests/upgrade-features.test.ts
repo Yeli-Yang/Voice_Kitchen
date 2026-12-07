@@ -1069,16 +1069,16 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
       }),
     ).toBe(false);
 
-    // 2. Hard-cap energy-trough overlap split retains trailing speech without dropping frames
+    // 2. Hard-cap energy-trough overlap split retains trailing speech without dropping frames (9s / 300 frames)
     const vad = new DualChannelVadSegmenter({ captureSystem: false });
-    const first470 = makeTone(470, 0.2);
+    const first270 = makeTone(270, 0.2);
     const quietDip = makeTone(5, 0.02); // low-energy trough inside the last 1.2s window
-    const tail25 = makeTone(25, 0.22); // pushes activeFrames to 500 -> triggers split
-    expect(vad.push(first470, new Float32Array(0), 14100)).toHaveLength(0);
-    expect(vad.push(quietDip, new Float32Array(0), 14250)).toHaveLength(0);
-    const splitChunks = vad.push(tail25, new Float32Array(0), 15000);
+    const tail25 = makeTone(25, 0.22); // pushes activeFrames to 300 -> triggers split
+    expect(vad.push(first270, new Float32Array(0), 8100)).toHaveLength(0);
+    expect(vad.push(quietDip, new Float32Array(0), 8250)).toHaveLength(0);
+    const splitChunks = vad.push(tail25, new Float32Array(0), 9000);
     expect(splitChunks).toHaveLength(1);
-    const flushed = vad.flush(15000);
+    const flushed = vad.flush(9000);
     expect(flushed).toHaveLength(1); // tail frames were retained into next active utterance
 
     // 3. External search connectivity test + native search detection

@@ -9,7 +9,7 @@ license: MIT
 compatibility: Windows 10/11 (x64), macOS 14.2+ (arm64/x64), Node.js >= 20 (MCP/Web/source build), Rust stable (source desktop build only).
 metadata:
   author: Yeli-Yang
-  version: "1.3.3"
+  version: "1.3.4"
   repo: "https://github.com/Yeli-Yang/Voice_Kitchen"
   raw_url: "https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/main/Install_for_Agent.md"
   releases_api: "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest"

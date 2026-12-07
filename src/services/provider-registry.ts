@@ -379,6 +379,7 @@ export function listAllSttProviders(
     key: c.id,
     baseId: 'custom-api' as const,
     name: c.name.trim() || '自定义 STT',
+    rawName: c.name,
     isCustom: true,
     config: c.config,
   }));
@@ -414,6 +415,7 @@ export function listAllAiProviders(
       key: c.id,
       baseId,
       name: c.name.trim() || '自定义大模型',
+      rawName: c.name,
       isCustom: true,
       config: { ...c.config, customFormat: effectiveFormat },
       aiMultimodal: resolveAiAudioMultimodal(baseId, c.config),
@@ -438,6 +440,7 @@ export function listAllSearchProviders(
     key: c.id,
     baseType: c.baseType,
     name: c.name.trim() || '自定义搜索',
+    rawName: c.name,
     isCustom: true,
     config: c.config,
   }));

@@ -6,10 +6,10 @@ const VAD_FRAME_MS: u64 = 30;
 
 const PRE_ROLL_FRAMES: usize = 10; // 300ms
 const ONSET_FRAMES: usize = 3; // 90ms
-const END_SILENCE_FRAMES: usize = 14; // 420ms（同声传译级快速换人切句）
-const SOFT_MAX_FRAMES: usize = 200; // 6s（长句遇短换气即切分防多句粘连）
-const SOFT_PAUSE_FRAMES: usize = 5; // 150ms
-const HARD_MAX_FRAMES: usize = 500; // 15s
+const END_SILENCE_FRAMES: usize = 11; // 330ms（同传级快速换人/插话切句）
+const SOFT_MAX_FRAMES: usize = 120; // 3.6s（按意群自然切分，再由同发言人语义拼接）
+const SOFT_PAUSE_FRAMES: usize = 4; // 120ms
+const HARD_MAX_FRAMES: usize = 300; // 9s 硬上限能量谷底切分
 const MIN_UTTERANCE_FRAMES: usize = 15; // 450ms
 const MIN_SYS_UTTERANCE_FRAMES: usize = 9; // 270ms 系统音短回应保留
 const MIN_FLUSH_FRAMES: usize = 8; // 240ms
@@ -41,39 +41,67 @@ impl HighPass80Hz {
     }
 }
 
-/// 系统内录自适应电平补偿（AGC）+ tanh 软限幅：仅在有效人声段平滑提增益，不放大静音底噪
-struct SysAutoGain {
-    gain: f32,
+/// 双轨统一轻量级人声增强与平滑降噪（80Hz 高通 + 辅音临场感预加重 + 平滑噪声门 + 自适应 AGC + tanh 软限幅）
+struct VoiceEnhancer {
+    is_sys: bool,
+    max_gain: f32,
+    agc_floor_rms: f32,
+    pre_emph_prev: f32,
+    noise_floor: f32,
+    gate_gain: f32,
+    agc_gain: f32,
 }
 
-impl SysAutoGain {
-    fn new() -> Self {
-        Self { gain: 1.4 }
+impl VoiceEnhancer {
+    fn new(is_sys: bool) -> Self {
+        Self {
+            is_sys,
+            max_gain: if is_sys { 3.5 } else { 2.8 },
+            agc_floor_rms: if is_sys { 0.004 } else { 0.008 },
+            pre_emph_prev: 0.0,
+            noise_floor: 0.004,
+            gate_gain: 1.0,
+            agc_gain: if is_sys { 1.35 } else { 1.1 },
+        }
     }
 
-    fn process_in_place(&mut self, samples: &mut [f32]) {
+    fn enhance_in_place(&mut self, samples: &mut [f32], raw_rms: f32, is_speech_active: bool) {
         if samples.is_empty() {
             return;
         }
-        let (raw_rms, _) = analyze_frame(samples);
-        if raw_rms > 0.004 {
+        if !is_speech_active && raw_rms < 0.03 {
+            self.noise_floor = (self.noise_floor * 0.95 + raw_rms * 0.05).clamp(0.0015, 0.025);
+        }
+        let gate_threshold = self.noise_floor * if self.is_sys { 1.7 } else { 1.9 };
+        let target_gate = if is_speech_active || raw_rms >= gate_threshold {
+            1.0_f32
+        } else {
+            0.22_f32
+        };
+        let gate_alpha = if target_gate > self.gate_gain { 0.45 } else { 0.14 };
+        self.gate_gain = self.gate_gain * (1.0 - gate_alpha) + target_gate * gate_alpha;
+
+        if is_speech_active && raw_rms > self.agc_floor_rms {
             let target_rms = 0.11_f32;
-            let desired = (target_rms / raw_rms).clamp(1.0, 4.0);
-            let alpha = if desired < self.gain { 0.35 } else { 0.08 };
-            self.gain = self.gain * (1.0 - alpha) + desired * alpha;
+            let desired = (target_rms / raw_rms).clamp(1.0, self.max_gain);
+            let alpha = if desired < self.agc_gain { 0.35 } else { 0.08 };
+            self.agc_gain = self.agc_gain * (1.0 - alpha) + desired * alpha;
         }
-        let g = self.gain;
-        if (g - 1.0).abs() > 0.02 {
-            for s in samples.iter_mut() {
-                let boosted = *s * g;
-                // 超过 0.85 时柔和限幅，防止削波失真
-                *s = if boosted.abs() > 0.85 {
-                    boosted.tanh()
-                } else {
-                    boosted
-                };
-            }
+
+        let total_gain = self.gate_gain * self.agc_gain;
+        let mut prev = self.pre_emph_prev;
+        for s in samples.iter_mut() {
+            let x = *s;
+            let crisped = 0.88 * x + 0.14 * (x - prev);
+            prev = x;
+            let boosted = crisped * total_gain;
+            *s = if boosted.abs() > 0.85 {
+                boosted.tanh()
+            } else {
+                boosted
+            };
         }
+        self.pre_emph_prev = prev;
     }
 }
 
@@ -135,7 +163,7 @@ fn analyze_frame(frame: &[f32]) -> (f32, f32) {
 struct ChannelVadState {
     channel: VadChannel,
     hpf: HighPass80Hz,
-    sys_agc: Option<SysAutoGain>,
+    enhancer: VoiceEnhancer,
     noise_floor: f32,
     speaking: bool,
     onset_count: usize,
@@ -152,11 +180,7 @@ impl ChannelVadState {
         Self {
             channel,
             hpf: HighPass80Hz::new(),
-            sys_agc: if channel == VadChannel::Sys {
-                Some(SysAutoGain::new())
-            } else {
-                None
-            },
+            enhancer: VoiceEnhancer::new(channel == VadChannel::Sys),
             noise_floor: 0.004,
             speaking: false,
             onset_count: 0,
@@ -177,9 +201,6 @@ impl ChannelVadState {
         while self.staging.len() >= VAD_FRAME_SAMPLES {
             let mut frame: Vec<f32> = self.staging.drain(..VAD_FRAME_SAMPLES).collect();
             self.hpf.process_in_place(&mut frame);
-            if let Some(agc) = self.sys_agc.as_mut() {
-                agc.process_in_place(&mut frame);
-            }
             frames.push(frame);
         }
         frames
@@ -187,7 +208,7 @@ impl ChannelVadState {
 
     fn step_frame(
         &mut self,
-        frame: Vec<f32>,
+        mut frame: Vec<f32>,
         current_time_ms: u64,
         external_sys_peak_rms: f32,
     ) -> Option<VadEmittedChunk> {
@@ -219,12 +240,14 @@ impl ChannelVadState {
         }
 
         if !self.speaking {
+            let is_onset = voice_band_ok && !echo_suppressed_onset && rms >= onset_threshold;
+            self.enhancer.enhance_in_place(&mut frame, rms, is_onset);
             self.pre_roll.push_back(frame);
             if self.pre_roll.len() > PRE_ROLL_FRAMES {
                 self.pre_roll.pop_front();
             }
 
-            if voice_band_ok && !echo_suppressed_onset && rms >= onset_threshold {
+            if is_onset {
                 self.onset_count += 1;
                 if self.onset_count >= ONSET_FRAMES {
                     self.speaking = true;
@@ -242,8 +265,10 @@ impl ChannelVadState {
             return None;
         }
 
+        let is_voice_held = voice_band_ok && !echo_suppressed_hold && rms >= hold_threshold;
+        self.enhancer.enhance_in_place(&mut frame, rms, is_voice_held);
         self.active_frames.push(frame);
-        if voice_band_ok && !echo_suppressed_hold && rms >= hold_threshold {
+        if is_voice_held {
             self.silence_count = 0;
         } else {
             self.silence_count += 1;
@@ -535,16 +560,16 @@ mod tests {
     #[test]
     fn hard_cap_splits_at_energy_trough_and_retains_tail() {
         let mut vad = DualChannelVad::new(false);
-        let part1 = make_tone(470, 0.20);
+        let part1 = make_tone(270, 0.20);
         let quiet_dip = make_tone(5, 0.02);
         let tail = make_tone(25, 0.22);
 
-        assert!(vad.push(&part1, &[], 14100).is_empty());
-        assert!(vad.push(&quiet_dip, &[], 14250).is_empty());
-        let split_chunks = vad.push(&tail, &[], 15000);
+        assert!(vad.push(&part1, &[], 8100).is_empty());
+        assert!(vad.push(&quiet_dip, &[], 8250).is_empty());
+        let split_chunks = vad.push(&tail, &[], 9000);
         assert_eq!(split_chunks.len(), 1);
 
-        let flushed = vad.flush(15000);
+        let flushed = vad.flush(9000);
         assert_eq!(flushed.len(), 1);
     }
 
