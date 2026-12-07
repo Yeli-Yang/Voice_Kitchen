@@ -52,6 +52,7 @@ jobs:
           npm run mcp:build
 
       - name: Run typecheck & unit tests
+        shell: bash
         run: |
           npm run typecheck
           npm test
