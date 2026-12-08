@@ -98,7 +98,7 @@ export class AzureDualStreamSession {
   async start(): Promise<void> {
     const key = this.options.config.apiKey.trim();
     if (!key) {
-      throw new Error('缺少 Azure 订阅密钥 (Key)');
+      throw new Error('缺少 Azure API Key');
     }
 
     const sdk = await loadBrowserSpeechSdk();
@@ -302,7 +302,7 @@ export class AzureDualStreamSession {
         }
         this.options.callbacks.onFallback?.(
           'mic',
-          ev.errorDetails || 'Azure 麦克风流式连接中断，已自动回落到切片识别',
+          ev.errorDetails || 'Azure 麦克风流式连接中断，已切换为切片识别',
         );
       }
     };
@@ -386,7 +386,7 @@ export class AzureDualStreamSession {
         }
         this.options.callbacks.onFallback?.(
           'sys',
-          ev.errorDetails || 'Azure 系统音流式连接中断，已自动回落到切片识别',
+          ev.errorDetails || 'Azure 系统音流式连接中断，已切换为切片识别',
         );
       }
     };

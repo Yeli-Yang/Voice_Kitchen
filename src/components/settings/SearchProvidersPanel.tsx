@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { Plus } from 'lucide-react';
+import { Plus, X } from 'lucide-react';
 import { supportsNativeWebSearch } from '../../config/ai-providers';
 import { getExternalSearchProviderMeta, LLM_NATIVE_SEARCH_ID } from '../../services/ai/web-search';
 import { getPlatformBridge } from '../../services/platform';
 import {
   getEffectiveAiChain,
+  inferCustomSearchBaseType,
   isLocalSearchProvider,
+  isSearchConfigComplete,
   listAllSearchProviders,
 } from '../../services/provider-registry';
 import { useAppStore } from '../../store/app-store';
@@ -35,9 +37,18 @@ export function SearchProvidersPanel() {
 
   const allProviders = listAllSearchProviders(slice, bridge.isDesktop);
   const [selectedKey, setSelectedKey] = useState<string>(
-    allProviders[0]?.key ?? LLM_NATIVE_SEARCH_ID,
+    () =>
+      searchFailoverChain.find((k) => allProviders.some((p) => p.key === k)) ??
+      allProviders[0]?.key ??
+      LLM_NATIVE_SEARCH_ID,
   );
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (recordingStatus === 'idle' && !summarizingSessionId) {
+      setFallbackNotice(null);
+    }
+  }, [recordingStatus, summarizingSessionId]);
 
   useEffect(() => {
     if (!allProviders.some((p) => p.key === selectedKey)) {
@@ -55,6 +66,21 @@ export function SearchProvidersPanel() {
   const nativeCapableModels = effectiveAiChain.filter(
     (ai) => supportsNativeWebSearch(ai.baseId, ai.config.model).supported,
   );
+  const isCurrentComplete = isSearchConfigComplete(
+    current.baseType,
+    current.config,
+    slice,
+    bridge.isDesktop,
+  );
+  const inferredCustomProtocol = current.isCustom
+    ? inferCustomSearchBaseType(current.config.endpoint)
+    : null;
+  const searchProtocolLabel: Record<ExternalSearchProviderId, string> = {
+    tavily: 'Tavily 协议',
+    bocha: '博查协议',
+    brave: 'Brave 协议',
+    searxng: 'SearXNG 协议',
+  };
 
   const { checking, recheckNow } = useSearchAutoVerify({
     providerKey: current.key,
@@ -85,10 +111,11 @@ export function SearchProvidersPanel() {
     if (inChainIdx >= 0) {
       setSearchFailoverChain(searchFailoverChain.filter((k) => k !== current.key));
     } else {
+      if (!isCurrentComplete) return;
       setSearchFailoverChain([...searchFailoverChain, current.key]);
     }
     if (recordingStatus !== 'idle' || summarizingSessionId) {
-      setFallbackNotice('当前正在录音或生成总结，联网搜索 Fallback 链的调整将在下一次总结时生效。');
+      setFallbackNotice('当前正在录音或生成总结，联网搜索 Fallback 链的调整将在下次总结时生效。');
     }
   };
 
@@ -112,7 +139,7 @@ export function SearchProvidersPanel() {
     if (inChainIdx >= 0) {
       setSearchFailoverChain(searchFailoverChain.filter((k) => k !== current.key));
       if (recordingStatus !== 'idle' || summarizingSessionId) {
-        setFallbackNotice('当前正在录音或生成总结，联网搜索 Fallback 链的调整将在下一次总结时生效。');
+        setFallbackNotice('当前正在录音或生成总结，联网搜索 Fallback 链的调整将在下次总结时生效。');
       }
     }
   };
@@ -123,7 +150,7 @@ export function SearchProvidersPanel() {
       <div className="lg:col-span-4 vk-card p-3 space-y-2">
         <div className="flex items-center justify-between px-1">
           <span className="text-xs font-semibold" style={{ color: 'var(--vk-text-secondary)' }}>
-            搜索引擎 ({allProviders.length})
+            联网搜索 ({allProviders.length})
           </span>
           <button
             type="button"
@@ -139,7 +166,7 @@ export function SearchProvidersPanel() {
           </button>
         </div>
 
-        <div className="space-y-1">
+        <div className="space-y-1 max-h-[540px] overflow-y-auto pr-0.5">
           {allProviders.map((item) => {
             const isItemNative = item.baseType === LLM_NATIVE_SEARCH_ID;
             const sMeta = getExternalSearchProviderMeta(
@@ -151,9 +178,9 @@ export function SearchProvidersPanel() {
                 name={item.name}
                 subtitle={
                   isItemNative
-                    ? '随当前大模型内置联网检索'
+                    ? '使用当前 Model 原生联网'
                     : item.isCustom
-                      ? item.config.endpoint || '自定义搜索端点'
+                      ? item.config.endpoint || '自定义 Endpoint'
                       : sMeta.shortDesc
                 }
                 selected={item.key === current.key}
@@ -191,9 +218,19 @@ export function SearchProvidersPanel() {
           checking={checking}
           verified={current.config.verified}
           checkingTone="accent"
+          extraBadges={
+            inferredCustomProtocol ? (
+              <span
+                className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
+              >
+                {searchProtocolLabel[inferredCustomProtocol]}
+              </span>
+            ) : undefined
+          }
           docsUrl={!isNative ? meta.docsUrl : undefined}
-          docsLabel={meta.requiresKey ? '获取密钥' : '文档'}
-          docsTitle={meta.requiresKey ? '前往服务商控制台获取密钥' : '前往项目文档'}
+          docsLabel={meta.requiresKey ? '获取 API Key' : '文档'}
+          docsTitle={meta.requiresKey ? '前往服务商控制台获取 API Key' : '查看文档'}
           onOpenDocs={
             !isNative && meta.docsUrl
               ? () => void bridge.openExternalUrl(meta.docsUrl!)
@@ -206,27 +243,46 @@ export function SearchProvidersPanel() {
           clearTitle="清空当前搜索配置并移出 Fallback 链"
           onClearConfig={handleClearConfig}
           inChainIdx={inChainIdx}
+          canAddToChain={isCurrentComplete}
+          addDisabledReason={
+            isNative
+              ? '当前 Model Fallback 链中暂无支持原生联网的模型'
+              : current.baseType === 'searxng'
+                ? '请先填写搜索 Endpoint 后再加入 Fallback'
+                : '请先填写 API Key 后再加入 Fallback'
+          }
           onToggleChain={toggleInChain}
           deleteLabel="删除自定义搜索"
           onDeleteCustom={() => {
+            const fallbackKey =
+              allProviders.find((p) => p.key !== current.key)?.key ?? LLM_NATIVE_SEARCH_ID;
+            clearProviderVerifyCache('search', current.key);
             deleteCustomSearchProvider(current.key);
-            setSelectedKey(LLM_NATIVE_SEARCH_ID);
+            setSelectedKey(fallbackKey);
           }}
         />
 
         {fallbackNotice && (
           <div
-            className="px-3 py-2 rounded-xl text-xs font-medium"
+            className="px-3 py-2 rounded-xl text-xs font-medium flex items-center justify-between gap-2"
             style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
           >
-            {fallbackNotice}
+            <span>{fallbackNotice}</span>
+            <button
+              type="button"
+              onClick={() => setFallbackNotice(null)}
+              aria-label="关闭提示"
+              className="vk-pressable p-0.5 rounded-md hover:opacity-75 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
         {isNative ? (
           <div className="space-y-3 text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
             <p className="leading-relaxed">
-              直接调用当前 AI 模型内置联网检索（Gemini / OpenAI / Claude / xAI / Qwen-Omni），无需额外配置 API Key。
+              直接调用当前 Model 原生联网检索（Gemini / OpenAI / Claude / xAI / DeepSeek / 通义 Qwen-Omni），无需额外配置 API Key。
             </p>
             <div
               className="px-3 py-2.5 rounded-xl border space-y-1.5"
@@ -235,7 +291,7 @@ export function SearchProvidersPanel() {
               <div className="font-semibold" style={{ color: 'var(--vk-text-primary)' }}>
                 {nativeCapableModels.length > 0
                   ? `已就绪支持原生联网的模型 (${nativeCapableModels.length})：`
-                  : '当前 AI 链路中暂无支持原生联网的已配置模型'}
+                  : '当前 Model Fallback 链中暂无支持原生联网的已配置模型'}
               </div>
               {nativeCapableModels.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5">
@@ -251,7 +307,7 @@ export function SearchProvidersPanel() {
                 </div>
               ) : (
                 <div className="text-[11px]" style={{ color: 'var(--vk-text-tertiary)' }}>
-                  可在「AI 模型」配置 Gemini / OpenAI / Claude / xAI，或在 Fallback 链添加外置搜索引擎。
+                  可在「Model」配置支持原生联网的模型，或在 Fallback 链中添加外置搜索引擎。
                 </div>
               )}
             </div>
@@ -260,15 +316,14 @@ export function SearchProvidersPanel() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
             <label className="block space-y-1">
               <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
-                API Key {current.isCustom || !meta.requiresKey ? '(可选)' : ''}
+                API Key {current.isCustom || !meta.requiresKey ? '（可选）' : ''}
               </span>
               <input
                 type="password"
                 value={current.config.apiKey}
                 onChange={(e) => handlePatch({ apiKey: e.target.value })}
-                placeholder={current.isCustom ? '需要密钥时填写' : meta.keyPlaceholder}
-                className="w-full px-3 py-2 rounded-xl border bg-transparent"
-                style={{ borderColor: 'var(--vk-border)' }}
+                placeholder={current.isCustom ? '需要 API Key 时填写' : meta.keyPlaceholder}
+                className="vk-input w-full px-3 py-2 rounded-xl"
               />
             </label>
 
@@ -292,7 +347,7 @@ export function SearchProvidersPanel() {
 
             <label className="block space-y-1 md:col-span-2">
               <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
-                搜索端点 {current.isCustom || current.baseType === 'searxng' ? '(必填)' : '(可选)'}
+                Endpoint {current.isCustom || current.baseType === 'searxng' ? '（必填）' : '（可选）'}
               </span>
               <input
                 type="text"
@@ -300,11 +355,10 @@ export function SearchProvidersPanel() {
                 onChange={(e) => handlePatch({ endpoint: e.target.value })}
                 placeholder={
                   current.isCustom
-                    ? '完整搜索 API 端点（支持 Tavily / 博查 / Brave / SearXNG URL）'
+                    ? '完整搜索 Endpoint（支持 Tavily / 博查 / Brave / SearXNG）'
                     : meta.endpointPlaceholder
                 }
-                className="w-full px-3 py-2 rounded-xl border bg-transparent"
-                style={{ borderColor: 'var(--vk-border)' }}
+                className="vk-input w-full px-3 py-2 rounded-xl"
               />
             </label>
           </div>

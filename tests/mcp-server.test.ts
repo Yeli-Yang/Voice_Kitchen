@@ -1,5 +1,14 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -211,6 +220,85 @@ describe('MCP Server Single-Writer & Stitched Segment Re-Translation', () => {
       // Must re-queue seg-2 because sourceText changed!
       expect(pending2Data.pending.map((p) => p.id)).toEqual(['seg-2']);
       expect(pending2Data.pending[0]?.text).toBe('Let us review the Q4 roadmap together');
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('tracks active_recording.json across long silence, skips system segments, and includes ELI5 in template fallback', async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'vk-mcp-heartbeat-'));
+    try {
+      const sessionId = 'rec-mcp-hb-001';
+      const sessionDir = join(tempRoot, 'sessions', sessionId);
+      mkdirSync(sessionDir, { recursive: true });
+      const sessionFile = join(sessionDir, 'session.json');
+      writeFileSync(
+        sessionFile,
+        JSON.stringify(
+          {
+            id: sessionId,
+            title: '长静音心跳测试',
+            createdAt: Date.now() - 60_000,
+            durationMs: 0,
+            sourceLanguage: 'en-US',
+            targetLanguage: 'zh-CN',
+            segments: [
+              {
+                id: 'seg-sys',
+                speakerId: 'system',
+                speakerLabel: '系统提示',
+                startMs: 0,
+                endMs: 1000,
+                text: '[此段语音被跳过]',
+              },
+              {
+                id: 'seg-real',
+                speakerId: 'remote',
+                speakerLabel: '对方',
+                startMs: 1000,
+                endMs: 3000,
+                text: 'Please review the design.',
+                language: 'en-US',
+              },
+            ],
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+      // Backdate session.json mtime by 45 seconds (simulating >15s silence)
+      const oldTime = new Date(Date.now() - 45_000);
+      utimesSync(sessionFile, oldTime, oldTime);
+
+      const markerPath = join(tempRoot, 'active_recording.json');
+      writeFileSync(
+        markerPath,
+        JSON.stringify({ sessionId, pid: process.pid, startedAt: Date.now() - 45_000 }),
+        'utf8',
+      );
+
+      const [pendingActive, templatesRes] = await runMcpCalls(tempRoot, [
+        { name: 'get_pending_segments', arguments: { sessionId } },
+        { name: 'list_templates', arguments: {} },
+      ]);
+      const activeData = parseToolText(pendingActive) as {
+        recordingActive: boolean;
+        pending: Array<{ id: string }>;
+      };
+      expect(activeData.recordingActive).toBe(true);
+      expect(activeData.pending.map((p) => p.id)).toEqual(['seg-real']);
+
+      const templatesData = parseToolText(templatesRes) as Array<{ id: string }>;
+      expect(templatesData.some((t) => t.id === 'eli5-simple')).toBe(true);
+
+      // Removing active_recording.json immediately ends active status
+      unlinkSync(markerPath);
+      const [pendingStopped] = await runMcpCalls(tempRoot, [
+        { name: 'get_pending_segments', arguments: { sessionId } },
+      ]);
+      const stoppedData = parseToolText(pendingStopped) as { recordingActive: boolean };
+      expect(stoppedData.recordingActive).toBe(false);
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }

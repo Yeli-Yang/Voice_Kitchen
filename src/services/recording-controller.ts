@@ -345,7 +345,9 @@ async function pollMcpQueueOnce(sessionId: string): Promise<void> {
       const cur = useAppStore.getState().sessions.find((s) => s.id === sessionId);
       if (cur && cur.summaryMarkdown !== summarySync.summaryMarkdown) {
         const tplId = summarySync.summaryTemplateId || 'general-meeting';
-        const tplName = useAppStore.getState().templates.find((t) => t.id === tplId)?.name;
+        const tplName =
+          summarySync.summaryTemplateName ||
+          useAppStore.getState().templates.find((t) => t.id === tplId)?.name;
         const targetLang = summarySync.summaryTargetLanguage as SupportedLanguageCode | undefined;
         useAppStore
           .getState()
@@ -353,7 +355,7 @@ async function pollMcpQueueOnce(sessionId: string): Promise<void> {
             sessionId,
             summarySync.summaryMarkdown,
             tplId,
-            'mcp-agent',
+            summarySync.summaryMode ?? 'mcp-agent',
             targetLang,
             {
               templateName: tplName,
@@ -403,7 +405,7 @@ function enqueueAudioChunk(chunk: PlatformAudioChunkEvent): void {
     }
     useRuntimeStore
       .getState()
-      .setPipelineStatus('STT 识别排队较慢，已跳过最旧切片（录后支持一键补全）');
+      .setPipelineStatus('STT 识别队列繁忙，已跳过最旧切片（录后可点击「重新转写」补全）');
   }
   chunkQueue.push(chunk);
   pumpChunkWorkers();
@@ -582,7 +584,6 @@ function maybeTriggerSpeculativeInterimTranslation(
   interimTranslateCount[channel] += 1;
   const glossaryEntries = resolveActiveGlossaryEntries({
     glossaryGroups: state.settings.glossaryGroups,
-    customGlossaryText: state.settings.customGlossaryText,
   });
   const effectiveModel = primary.config.translationModel?.trim() || primary.config.model;
   const effectiveConfig =
@@ -640,7 +641,6 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
         .map((s) => ({ text: s.text, translation: s.translation })) ?? [];
     const glossaryEntries = resolveActiveGlossaryEntries({
       glossaryGroups: state.settings.glossaryGroups,
-      customGlossaryText: state.settings.customGlossaryText,
     });
 
     const { result: translation } = await executeFailoverChain({
@@ -674,7 +674,7 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
       onFailover: (from, to) => {
         useRuntimeStore
           .getState()
-          .setPipelineStatus(`实时翻译 ${from} 异常，已切换备选 ${to}`);
+          .setPipelineStatus(`实时翻译 ${from} 失败，已切换 Fallback：${to}`);
       },
     });
     if (translation) {
@@ -706,7 +706,7 @@ export async function startRecordingSession(): Promise<void> {
   const store = useAppStore.getState();
   if (runtime.recordingStatus !== 'idle' || startInFlight) return;
   if (runtime.retranscribingSessionId) {
-    throw new Error('正在执行事后重新转写，请等待完成后再开始新录音');
+    throw new Error('正在重新转写，请等待完成后再开始新录音');
   }
   startInFlight = true;
 
@@ -722,7 +722,7 @@ export async function startRecordingSession(): Promise<void> {
     durationMs: 0,
     sourceLanguage: store.settings.sourceLanguage,
     targetLanguage: store.settings.targetLanguage,
-    sampleRate: 48000,
+    sampleRate: 16000,
     channels: 2,
     hasSystemAudio: store.settings.captureSystemAudio,
     hasMicAudio: store.settings.captureMicAudio,
@@ -918,7 +918,16 @@ export async function startRecordingSession(): Promise<void> {
               : (curSession?.speakerNames.me ?? '我方 (麦克风)');
 
           const curAiChain = getEffectiveAiChain(curState, bridge.isDesktop);
-          const isMcp = curAiChain[0]?.baseId === 'claude-code-mcp';
+          const dedicatedTransKey = curState.settings.translationAiProviderKey?.trim();
+          const dedicatedTrans = dedicatedTransKey
+            ? resolveAiProvider(curState, dedicatedTransKey)
+            : null;
+          const hasDedicatedHttpTrans = Boolean(
+            dedicatedTrans &&
+              dedicatedTrans.baseId !== 'claude-code-mcp' &&
+              isAiEntryFailoverEligible(dedicatedTrans, bridge.isDesktop),
+          );
+          const isMcp = !hasDedicatedHttpTrans && curAiChain[0]?.baseId === 'claude-code-mcp';
           const skipTranslate = shouldSkipTranslation({
             text,
             targetLanguage: curState.settings.targetLanguage,
@@ -964,7 +973,6 @@ export async function startRecordingSession(): Promise<void> {
 
       const activeGlossaryEntries = resolveActiveGlossaryEntries({
         glossaryGroups: store.settings.glossaryGroups,
-        customGlossaryText: store.settings.customGlossaryText,
       });
       const activeGlossaryHint = buildGlossarySttHint(activeGlossaryEntries);
       const activeGlossaryPhrases = buildGlossarySttPhrases(activeGlossaryEntries, 80);
@@ -1014,17 +1022,17 @@ export async function startRecordingSession(): Promise<void> {
           : isQwenAsrPrimary
             ? 'Qwen-ASR'
             : 'Azure';
-        streamFailNotice = `${streamLabel} 流式通道初始化失败（${err instanceof Error ? err.message : String(err)}），已自动使用精准整句切片识别`;
+        streamFailNotice = `${streamLabel} 流式初始化失败（${err instanceof Error ? err.message : String(err)}），已切换为切片识别`;
       }
     }
 
     runtime.setPipelineStatus(
       activeSttStream
         ? isLocalWhisperPrimary
-          ? '本地内置 Whisper 流式逐字字幕已启用'
+          ? '本地 Whisper 流式字幕已启用'
           : isQwenAsrPrimary
-            ? 'Qwen-ASR 流式逐字字幕已连接'
-            : 'Azure 真流式逐字字幕已连接'
+            ? 'Qwen-ASR 流式字幕已连接'
+            : 'Azure 流式字幕已连接'
         : streamFailNotice,
       null,
     );
@@ -1075,6 +1083,7 @@ export async function startRecordingSession(): Promise<void> {
 }
 
 export async function pauseRecordingSession(): Promise<void> {
+  if (stopInFlight) return;
   const runtime = useRuntimeStore.getState();
   if (runtime.recordingStatus !== 'recording') return;
   activeSttStream?.pause();
@@ -1086,6 +1095,7 @@ export async function pauseRecordingSession(): Promise<void> {
 }
 
 export async function resumeRecordingSession(): Promise<void> {
+  if (stopInFlight) return;
   const runtime = useRuntimeStore.getState();
   if (runtime.recordingStatus !== 'paused') return;
   await getPlatformBridge().resumeCapture();
@@ -1251,7 +1261,6 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
       const glossaryHint = buildGlossarySttHint(
         resolveActiveGlossaryEntries({
           glossaryGroups: state.settings.glossaryGroups,
-          customGlossaryText: state.settings.customGlossaryText,
         }),
       );
       const { result: res, used: usedStt } = await executeFailoverChain({
@@ -1269,7 +1278,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
             bridge,
           ),
         onFailover: (from, to) => {
-          useRuntimeStore.getState().setPipelineStatus(`STT ${from} 失败，已切换备选 ${to}`, null);
+          useRuntimeStore.getState().setPipelineStatus(`STT ${from} 失败，已切换 Fallback：${to}`, null);
         },
       });
       useRuntimeStore.getState().setPipelineStatus(null, null);
@@ -1278,7 +1287,14 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
       const effectiveSpeakerId = speakerId;
       const effectiveLabel = speakerLabel;
 
-      const isMcp = aiChain[0]?.baseId === 'claude-code-mcp';
+      const dedicatedTransKey = state.settings.translationAiProviderKey?.trim();
+      const dedicatedTrans = dedicatedTransKey ? resolveAiProvider(state, dedicatedTransKey) : null;
+      const hasDedicatedHttpTrans = Boolean(
+        dedicatedTrans &&
+          dedicatedTrans.baseId !== 'claude-code-mcp' &&
+          isAiEntryFailoverEligible(dedicatedTrans, bridge.isDesktop),
+      );
+      const isMcp = !hasDedicatedHttpTrans && aiChain[0]?.baseId === 'claude-code-mcp';
       const skipTranslate = shouldSkipTranslation({
         text: res.text,
         targetLanguage: state.settings.targetLanguage,
@@ -1323,11 +1339,11 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
     return;
   }
 
-  // 路径 2：未配 STT，但配置了支持原生音频多模态的 AI 且开启了实时翻译 -> 直传音频切片实时翻译
+  // 路径 2：未配 STT，但配置了支持音频多模态的 Model 且开启了实时翻译 -> 直传音频切片实时翻译
   const multimodalChain = aiChain.filter((item) => item.aiMultimodal);
   if (state.settings.liveTranslateEnabled && caps.aiReady && multimodalChain.length > 0) {
     try {
-      useRuntimeStore.getState().setPipelineStatus('正在通过多模态 AI 直接听写翻译…');
+      useRuntimeStore.getState().setPipelineStatus('正在直传音频实时翻译…');
       const { result: directRes, used: usedAi } = await executeFailoverChain({
         items: multimodalChain,
         getLabel: (item) => item.name,
@@ -1343,7 +1359,9 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
             state.settings.targetLanguage,
           ),
         onFailover: (from, to) => {
-          useRuntimeStore.getState().setPipelineStatus(`多模态 AI ${from} 失败，已切换备选 ${to}`, null);
+          useRuntimeStore
+            .getState()
+            .setPipelineStatus(`音频直传 Model ${from} 失败，已切换 Fallback：${to}`, null);
         },
       });
       const { originalText, translation } = directRes;
@@ -1371,7 +1389,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
         speakerRole: role,
         startMs: chunk.startMs,
         endMs: chunk.endMs,
-        text: originalText || '（原生音频直传识别）',
+        text: originalText || '（音频直传识别）',
         translation: skipDirectTranslate ? undefined : translation,
         language: directSegLang,
         provider: `${usedAi.key}-audio`,
@@ -1383,7 +1401,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
         .getState()
         .setPipelineStatus(
           null,
-          `多模态音频直译失败：${err instanceof Error ? err.message : String(err)}`,
+          `音频直传实时翻译失败：${err instanceof Error ? err.message : String(err)}`,
         );
     }
   }

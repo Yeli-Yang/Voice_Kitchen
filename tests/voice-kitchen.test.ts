@@ -241,7 +241,7 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(md).toContain('Let us confirm the cross-platform release progress today.');
   });
 
-  it('includes the 3 builtin templates (通用会议, 技术支持 & Eli5) with exact required sections', () => {
+  it('includes the 3 builtin templates (通用会议, 技术支持 & ELI5) with exact required sections', () => {
     expect(BUILTIN_TEMPLATES.map((t) => t.id)).toEqual([
       'general-meeting',
       'tech-support',
@@ -273,7 +273,7 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(support.userPromptTemplate).toContain('官方文档');
     expect(support.userPromptTemplate).toContain('提醒删除或提醒收费');
 
-    expect(eli5.name).toBe('Eli5');
+    expect(eli5.name).toBe('ELI5');
     expect(eli5.isBuiltin).toBe(true);
     expect(eli5.userPromptTemplate).toContain('1. 一句话讲明白');
     expect(eli5.userPromptTemplate).toContain('2. 用生活中的例子打个比方');

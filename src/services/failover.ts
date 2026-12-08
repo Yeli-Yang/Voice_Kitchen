@@ -17,7 +17,7 @@ export async function executeFailoverChain<TItem, TResult>(params: {
 }): Promise<FailoverResult<TItem, TResult>> {
   const { items, getLabel, run, onFailover } = params;
   if (items.length === 0) {
-    throw new Error('Fallback 链路中没有可用服务商');
+    throw new Error('Fallback 链中没有可用服务商');
   }
 
   let lastError: unknown;
@@ -36,7 +36,7 @@ export async function executeFailoverChain<TItem, TResult>(params: {
     } catch (err) {
       lastError = err;
       const msg = err instanceof Error ? err.message : String(err);
-      failures.push(`${label}: ${msg}`);
+      failures.push(`${label}：${msg}`);
       if (i + 1 < items.length) {
         const nextLabel = getLabel(items[i + 1]);
         logWarn('failover', `Provider failover: ${label} -> ${nextLabel}`, {

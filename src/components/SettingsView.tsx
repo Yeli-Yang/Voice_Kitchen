@@ -11,7 +11,7 @@ import { SystemSettingsPanel } from './settings/SystemSettingsPanel';
 
 const SETTINGS_TABS: Array<{ id: SettingsSubTab; label: string; icon: typeof Route }> = [
   { id: 'stt', label: 'STT', icon: Cpu },
-  { id: 'ai', label: 'AI 模型', icon: Sparkles },
+  { id: 'ai', label: 'Model', icon: Sparkles },
   { id: 'search', label: '联网搜索', icon: Globe },
   { id: 'glossary', label: '术语与热词', icon: BookMarked },
   { id: 'routing', label: 'Fallback', icon: Route },
@@ -90,7 +90,7 @@ export function SettingsView() {
         >
           <span className="inline-flex items-center gap-1.5">
             <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-            Web 演示站点会经本站 /api/proxy 转发请求；建议仅填限额测试密钥，正式使用请下载桌面端或自行部署。
+            Web 演示站会经本站 /api/proxy 转发请求；建议仅填限额测试 API Key，日常使用请下载桌面端或自行部署。
           </span>
           {!sessionOnlyKeys && (
             <button
@@ -98,7 +98,7 @@ export function SettingsView() {
               onClick={() => setSettingsSubTab('system')}
               className="underline font-semibold shrink-0"
             >
-              开启仅本次会话保存密钥
+              仅本次会话保存 API Key
             </button>
           )}
         </div>

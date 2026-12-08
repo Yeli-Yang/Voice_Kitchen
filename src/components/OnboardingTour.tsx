@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
@@ -48,6 +48,7 @@ export function OnboardingTour() {
 
   const [stepIndex, setStepIndex] = useState(0);
   const [rect, setRect] = useState<SpotlightRect | null>(null);
+  const dialogCardRef = useRef<HTMLDivElement | null>(null);
 
   const steps = useMemo<TourStep[]>(() => {
     const isDesktop = bridge.isDesktop;
@@ -58,29 +59,29 @@ export function OnboardingTour() {
       {
         id: 'decoupled',
         badge: '核心概念 · 1 分钟上手',
-        title: '录音、转写、大模型三者完全解耦',
+        title: '录音、STT、Model 三者完全解耦',
         targetSelector: '[data-tour="studio-top-bar"]',
         navTab: 'studio',
         icon: Layers,
         summary:
-          '欢迎使用 Voice Kitchen！哪怕你从未用过同类软件，也只需记住一件事：这里的三个能力互相独立，互不卡脖子。',
+          '欢迎使用 Voice Kitchen！只需记住一件事：这里的三个能力互相独立，互不卡脖子。',
         bullets: [
           {
             label: '1. 录音（独立可用）',
-            text: '不配任何账号或密钥，现在就能直接录制高清无损 WAV 音频。',
+            text: '无需配置任何账号或 API Key，现在就能直接录制 16kHz 双声道 WAV 音频。',
           },
           {
             label: '2. STT',
             text: isDesktop
-              ? '把语音转成文字。桌面端内置离线 Whisper，开箱可用。'
-              : '把语音转成文字。填入云端密钥即可开启实时字幕或录后重转。',
+              ? '把语音转成文字。桌面端支持按需一键下载离线 Whisper，也可接入云端 STT。'
+              : '把语音转成文字。填入云端 API Key 即可开启实时字幕或录后重新转写。',
           },
           {
-            label: '3. AI 模型',
-            text: '负责实时翻译与会后总结，可随时对旧录音更换模型重总结。',
+            label: '3. Model',
+            text: '负责实时翻译与会后总结，可随时对历史录音更换模型重新总结。',
           },
         ],
-        tip: '完全不用担心一开始配错：先录下来，随时都能重新转写和重新总结。',
+        tip: '不用担心一开始配错：先录下来，随时都能重新转写和重新总结。',
       },
       {
         id: 'recording',
@@ -94,18 +95,18 @@ export function OnboardingTour() {
           {
             label: '声道自由切换',
             text: isMac
-              ? 'macOS 14.2+ 原生支持系统内录 + 麦克风双轨分离，无需虚拟声卡，自动区分「我方」与「对方」。'
+              ? 'macOS 14.2+ 原生支持系统音频 + 麦克风双轨分离，无需虚拟声卡，自动区分「我方」与「对方」。'
               : isWin
-                ? 'Windows 原生内置 WASAPI 系统内录 + 麦克风双轨分离，无需虚拟声卡，自动区分「我方」与「对方」。'
-                : '支持「双轨」「仅麦克风」「仅电脑音」；录电脑音时在浏览器弹窗勾选分享音频即可。',
+                ? 'Windows 原生内置 WASAPI 系统音频 + 麦克风双轨分离，无需虚拟声卡，自动区分「我方」与「对方」。'
+                : '支持「双轨」「仅麦克风」「仅系统音」；录系统音时在浏览器弹窗中勾选分享系统音频即可。',
           },
           {
-            label: '默认自动识别语种 + 同语种免译',
-            text: '支持中 / 英 / 意 / 日及多语混说，默认自动识别源语言；识别出的语种与目标翻译语言一致时自动跳过翻译，不浪费额度；可独立开关「实时字幕」「实时翻译」与「置顶窗」。',
+            label: '自动识别语种 + 同语种跳过翻译',
+            text: '支持中 / 英 / 意 / 日及多语混说，默认自动识别源语言，与目标语言一致时自动跳过翻译；可独立开关「实时字幕」「实时翻译」与「悬浮窗」。',
           },
           {
-            label: '录后随时编辑与重转',
-            text: '停录后可直接修改错别字、自定义说话人姓名，或点击「重新转写」补全更精准的文字。',
+            label: '录后随时编辑与重新转写',
+            text: '停止录音后可直接修改错别字、重命名发言人，或点击「重新转写」补全更精准的转写稿。',
           },
         ],
       },
@@ -117,17 +118,17 @@ export function OnboardingTour() {
         navTab: 'settings',
         settingsSubTab: 'stt',
         icon: Cpu,
-        summary: '管理语音识别引擎，支持本地离线与云端厂商。',
+        summary: '管理语音识别引擎，支持本地离线与云端服务商。',
         bullets: [
           {
-            label: isDesktop ? '内置离线 Whisper' : '一键获取密钥',
+            label: isDesktop ? '按需下载本地 Whisper' : '一键获取 API Key',
             text: isDesktop
-              ? '桌面端默认启用内置 Whisper，无需联网与费用；如需云端多人分离，可加配 Azure / Groq。'
-              : '选中任意云端厂商后，点击右上角「获取密钥」即可直达官网控制台。',
+              ? '桌面端支持按需一键下载离线 Whisper，无需联网与费用；也可配置 Azure / Groq 等云端 STT。'
+              : '选中云端服务商后，点击右上角「获取 API Key」即可直达控制台。',
           },
           {
             label: '自动检测与拉取模型',
-            text: '填好 Key 后自动校验连通性并拉取可用模型。',
+            text: '填好 API Key 后自动校验连通性并拉取可用模型。',
           },
           {
             label: '清空配置',
@@ -137,27 +138,27 @@ export function OnboardingTour() {
       },
       {
         id: 'ai',
-        badge: '服务与配置 · AI 模型',
-        title: '配置 AI 模型',
+        badge: '服务与配置 · Model',
+        title: '配置 Model',
         targetSelector: '[data-tour="settings-tab-ai"]',
         navTab: 'settings',
         settingsSubTab: 'ai',
         icon: Sparkles,
-        summary: '配好任意模型即可开启实时翻译与会后总结，每个供应商均支持分开指定翻译模型、总结模型与思考模式。',
+        summary: '配好任意模型即可开启实时翻译与会后总结，每个服务商均可分别指定翻译模型、总结模型与思考模式。',
         bullets: [
           {
-            label: '主流厂商 + 自定义接口',
-            text: '内置 OpenAI、Claude、Gemini、DeepSeek、通义、Ollama 等，并支持任意 OpenAI/Claude 兼容网关。',
+            label: '主流服务商 + 自定义 Endpoint',
+            text: '内置 OpenAI、Claude、Gemini、DeepSeek、通义、Ollama 等，并支持任意 OpenAI / Claude 兼容网关。',
           },
           {
             label: '能力标签',
-            text: '「联网搜索」支持原生联网；「音频多模态」支持直传音频总结。',
+            text: '「联网搜索」支持原生联网；「音频多模态」支持最长 2 小时音频直传总结。',
           },
           {
-            label: '本地保存密钥',
+            label: '本地保存 API Key',
             text: isDesktop
-              ? '所有密钥仅保存在本机。'
-              : 'Web 端可在「系统」开启「仅当前会话保存密钥」。',
+              ? '所有 API Key 仅保存在本机。'
+              : 'Web 版可在「系统」中开启「仅本次会话保存 API Key」。',
           },
         ],
       },
@@ -169,58 +170,60 @@ export function OnboardingTour() {
         navTab: 'settings',
         settingsSubTab: 'search',
         icon: Globe,
-        summary: '总结时自动核查专有名词与最新事实并附上引用来源。',
+        summary: '总结时自动核查专有名词与最新事实并附上参考来源。',
         bullets: [
           {
-            label: 'AI 原生联网',
-            text: '配好带「联网搜索」标签的 AI 模型后，自动加入可用链，零额外配置。',
+            label: 'Model 原生联网',
+            text: '配好带「联网搜索」标签的 Model 后，自动加入可用 Fallback 链，零额外配置。',
           },
           {
             label: '外置搜索引擎',
-            text: '可补充博查、Tavily、Brave 或自建 SearXNG，与原生联网互补。',
+            text: '可补充博查、Tavily、Brave Search 或自建 SearXNG，与原生联网互补。',
           },
         ],
       },
       {
         id: 'fallback',
         badge: '服务与配置 · Fallback',
-        title: 'Fallback 与流式 STT',
+        title: 'Fallback 链与流式 STT',
         targetSelector: '[data-tour="settings-tab-routing"]',
         navTab: 'settings',
         settingsSubTab: 'routing',
         icon: Route,
-        summary: '所有已配好的服务会自动组成 Fallback 接力链，主用异常时无缝切换。',
+        summary: '已配置的服务商会自动组成 Fallback 链，主用异常时无缝切换。',
         bullets: [
           {
             label: '自动入链与排序',
-            text: '第 1 位为 main（主用），其余为 fallback：1 / 2…，支持随时调整优先级。',
+            text: '第 1 位为主用，其余依次为 Fallback 1 / 2…，支持随时调整优先级或开关总开关。',
           },
           {
             label: '流式 STT',
-            text: '开启「流式 STT」后，Azure、Qwen-ASR 与内置本地 Whisper 均支持边说边实时出字。',
+            text: isDesktop
+              ? '开启「流式 STT」后，Azure、Qwen-ASR 与本地 Whisper 均支持实时字幕。'
+              : '开启「流式 STT」后，Azure 与 Qwen-ASR 支持实时字幕。',
           },
           {
             label: '双轨清晰区分',
-            text: '麦克风与系统音物理分离，稳定标记「我方」与「对方」，点击发言人名称即可重命名。',
+            text: '麦克风与系统音频物理分离，稳定标记「我方」与「对方」，点击发言人名称即可重命名。',
           },
         ],
       },
       {
         id: 'templates',
         badge: '模板管理 · 定制纪要结构',
-        title: '用模板控制 AI 的总结风格',
+        title: '用模板控制 Model 的总结风格',
         targetSelector: '[data-tour="nav-templates"]',
         navTab: 'templates',
         icon: LayoutTemplate,
-        summary: '不同场景需要不同格式的纪要，在「模板管理」里可以自由定制。',
+        summary: '不同场景需要不同格式的纪要，在「模板管理」中可以自由定制。',
         bullets: [
           {
             label: '开箱即用的内置模板',
-            text: '内置「通用会议纪要」「技术支持与排障」「ELI5 通俗解释」等常用模板。',
+            text: '内置「通用会议」「技术支持」「ELI5」三套常用模板。',
           },
           {
             label: '自由新建与编辑',
-            text: '你可以增删章节、调整语气或创建专属模板，让 AI 每次都按你的要求输出。',
+            text: '可以增删章节、调整语气或创建专属模板，让 Model 按您的要求输出。',
           },
         ],
       },
@@ -231,40 +234,42 @@ export function OnboardingTour() {
         targetSelector: '[data-tour="nav-summary"]',
         navTab: 'summary',
         icon: Download,
-        summary: '录音结束后进入「总结工坊」生成纪要，或在「历史记录」统一管理全部录音。',
+        summary: '停止录音后进入「总结工坊」生成纪要，或在「历史记录」统一管理全部录音。',
         bullets: [
           {
             label: '支持 3 种成品导出',
-            text: '可导出无损音频 WAV、转写 Markdown (.md) 与排版精美的总结 PDF 文件。',
+            text: '可导出 16kHz 双声道 WAV 音频、Markdown 转写稿与排版精美的总结 PDF。',
           },
           {
-            label: '专属目录永久留存',
+            label: '专属目录留存',
             text: isDesktop
-              ? '桌面端导出文件默认保存在「文档 / VoiceKitchen Exports」独立文件夹，方便归档且永不随卸载丢失。'
-              : 'Web 端点击导出后直接下载到浏览器默认下载目录。',
+              ? '桌面端导出文件默认保存在「文档 / VoiceKitchen Exports」独立文件夹，卸载时不受影响。'
+              : 'Web 版点击导出后直接下载到浏览器默认下载目录。',
           },
         ],
       },
       {
         id: 'update-uninstall',
-        badge: '关于与维护 · 更新与纯净卸载',
-        title: '自动校验更新与极致纯净卸载',
+        badge: isDesktop ? '关于与更新 · 更新与纯净卸载' : '关于与更新 · 版本与隐私',
+        title: isDesktop ? '自动校验更新与纯净卸载' : '版本检查与本地数据管理',
         targetSelector: '[data-tour="nav-about"]',
         navTab: 'about',
         icon: ShieldCheck,
-        summary: '点击左下角「关于与更新」可查看版本与更新；随时也能重看这份新手指引。',
+        summary: '点击「关于与更新」可查看版本与更新，也能随时重看这份新手指引。',
         bullets: [
           {
-            label: 'SHA-256 安全更新',
-            text: '支持定时或手动检查 GitHub 新版本；桌面端下载安装包时自动校验 SHA-256 哈希，安全一键升级。',
+            label: isDesktop ? 'SHA-256 安全更新' : '自动检测新版',
+            text: isDesktop
+              ? '支持定时或手动检查 GitHub 新版本；桌面端下载安装包时自动校验 SHA-256 指纹，安全升级。'
+              : '支持定时或手动检查 Web 版新部署，一键刷新加载最新版本。',
           },
           {
-            label: isDesktop ? '极致纯净卸载（零残留）' : '零安装即用即走',
+            label: isDesktop ? '纯净卸载（零残留）' : '零安装即用即走',
             text: isWin
-              ? 'Windows 卸载时会自动清除软件缓存、配置与开机自启注册表项，只保留你导出的 WAV / MD / PDF。'
+              ? 'Windows 卸载时可一键清除应用缓存、配置与开机自启项，完整保留已导出的 WAV / Markdown / PDF。'
               : isMac
-                ? 'macOS 可在「服务与配置 → 系统」点击「一键纯净卸载」，清完沙盒数据并将 App 移入废纸篓，只保留你的导出文件夹。'
-                : 'Web 版无需安装；如需彻底清空浏览器本地记录，在「服务与配置 → 系统」或浏览器清理站点数据即可。',
+                ? 'macOS 可在「服务与配置 → 系统」点击「一键纯净卸载」，清理应用数据并将 App 移入废纸篓，完整保留导出文件夹。'
+                : 'Web 版无需安装；可在「服务与配置 → 系统」开启「仅本次会话保存 API Key」，或通过浏览器站点设置清理本地数据。',
           },
         ],
         tip: '以后想再看一遍？随时在「关于与更新」页面点击「重新查看新手指引」即可。',
@@ -283,7 +288,7 @@ export function OnboardingTour() {
     }
   }, [onboardingDismissed, currentStep, setActiveTab, setSettingsSubTab]);
 
-  // 追踪高亮目标元素的位置
+  // 追踪高亮目标元素的位置（兼容移动端隐藏副本、懒加载视图与横向滚动导航栏）
   useLayoutEffect(() => {
     if (onboardingDismissed || !currentStep) {
       setRect(null);
@@ -291,12 +296,35 @@ export function OnboardingTour() {
     }
 
     let cancelled = false;
+    let scrolledOnce = false;
+
+    const findVisibleTarget = (): HTMLElement | null => {
+      const nodes = Array.from(
+        document.querySelectorAll(currentStep.targetSelector),
+      ) as HTMLElement[];
+      for (const node of nodes) {
+        const r = node.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          return node;
+        }
+      }
+      return null;
+    };
+
     const measure = () => {
       if (cancelled) return;
-      const el = document.querySelector(currentStep.targetSelector) as HTMLElement | null;
+      const el = findVisibleTarget();
       if (!el) {
         setRect(null);
         return;
+      }
+      if (!scrolledOnce && typeof el.scrollIntoView === 'function') {
+        scrolledOnce = true;
+        try {
+          el.scrollIntoView({ inline: 'center', block: 'nearest' });
+        } catch {
+          // ignore unsupported scrollIntoView options
+        }
       }
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) {
@@ -312,8 +340,18 @@ export function OnboardingTour() {
     };
 
     measure();
-    const t1 = setTimeout(measure, 80);
-    const t2 = setTimeout(measure, 240);
+    const t1 = setTimeout(measure, 60);
+    const t2 = setTimeout(measure, 180);
+    const t3 = setTimeout(measure, 400);
+    const observer =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            measure();
+          })
+        : null;
+    if (observer && document.body) {
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
     window.addEventListener('resize', measure);
     window.addEventListener('scroll', measure, true);
 
@@ -321,12 +359,14 @@ export function OnboardingTour() {
       cancelled = true;
       clearTimeout(t1);
       clearTimeout(t2);
+      clearTimeout(t3);
+      observer?.disconnect();
       window.removeEventListener('resize', measure);
       window.removeEventListener('scroll', measure, true);
     };
   }, [onboardingDismissed, currentStep, stepIndex]);
 
-  // 支持 Esc 跳过、左右方向键翻页
+  // 支持 Esc 跳过、左右方向键翻页与弹窗内 Tab 焦点陷阱
   useEffect(() => {
     if (onboardingDismissed) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -336,6 +376,22 @@ export function OnboardingTour() {
         setStepIndex((i) => Math.min(steps.length - 1, i + 1));
       } else if (e.key === 'ArrowLeft') {
         setStepIndex((i) => Math.max(0, i - 1));
+      } else if (e.key === 'Tab' && dialogCardRef.current) {
+        const focusables = Array.from(
+          dialogCardRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && (document.activeElement === first || !dialogCardRef.current.contains(document.activeElement))) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && (document.activeElement === last || !dialogCardRef.current.contains(document.activeElement))) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -415,6 +471,7 @@ export function OnboardingTour() {
           }`}
         >
           <motion.div
+            ref={dialogCardRef}
             key={currentStep.id}
             initial={{ opacity: 0, y: targetInBottomHalf ? -14 : 14, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -516,24 +573,28 @@ export function OnboardingTour() {
 
               {/* 底部导航与步骤点 */}
               <div className="flex items-center justify-between gap-3 pt-1">
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center">
                   {steps.map((s, idx) => (
                     <button
                       key={s.id}
                       type="button"
                       aria-label={`跳至第 ${idx + 1} 步：${s.title}`}
                       onClick={() => setStepIndex(idx)}
-                      className="h-1.5 rounded-full transition-all"
-                      style={{
-                        width: idx === stepIndex ? '18px' : '6px',
-                        background:
-                          idx === stepIndex
-                            ? 'var(--vk-accent)'
-                            : idx < stepIndex
-                              ? 'var(--vk-accent-soft)'
-                              : 'var(--vk-border)',
-                      }}
-                    />
+                      className="p-1.5 -mx-0.5 inline-flex items-center justify-center rounded-full"
+                    >
+                      <span
+                        className="block h-1.5 rounded-full transition-all"
+                        style={{
+                          width: idx === stepIndex ? '18px' : '6px',
+                          background:
+                            idx === stepIndex
+                              ? 'var(--vk-accent)'
+                              : idx < stepIndex
+                                ? 'var(--vk-accent-soft)'
+                                : 'var(--vk-border)',
+                        }}
+                      />
+                    </button>
                   ))}
                 </div>
 

@@ -20,14 +20,14 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   {
     id: 'openai',
     name: 'OpenAI',
-    shortDesc: '综合能力均衡，audio系列支持原生音频',
+    shortDesc: '综合能力均衡，audio 系列支持原生音频',
     supportsAudioMultimodal: true,
     format: 'openai',
     defaultEndpoint: 'https://api.openai.com/v1/chat/completions',
     defaultModel: 'gpt-4o-mini',
     requiresKey: true,
     docsUrl: 'https://platform.openai.com/api-keys',
-    multimodalModelHint: '仅 audio 系列模型（如 gpt-4o-audio-preview / gpt-4o-mini-audio-preview）支持直传 WAV 音频；gpt-4o / gpt-4.1 为纯文本。',
+    multimodalModelHint: '仅 audio 系列模型（如 gpt-4o-audio-preview / gpt-4o-mini-audio-preview）支持直传 MP3 / WAV 音频；gpt-4o / gpt-4.1 为纯文本。',
   },
   {
     id: 'gemini',
@@ -39,7 +39,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultModel: 'gemini-2.5-flash',
     requiresKey: true,
     docsUrl: 'https://aistudio.google.com/apikey',
-    multimodalModelHint: 'Gemini 2.5 / 2.0 Flash & Pro 原生支持 inlineData WAV 音频输入。',
+    multimodalModelHint: 'Gemini 2.5 / 2.0 系列原生支持音频多模态直传（MP3 / WAV）。',
   },
   {
     id: 'claude',
@@ -51,7 +51,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultModel: 'claude-sonnet-4-20250514',
     requiresKey: true,
     docsUrl: 'https://console.anthropic.com/settings/keys',
-    multimodalModelHint: 'Anthropic Messages API 当前不支持音频输入，需搭配 STT 转写后总结。',
+    multimodalModelHint: 'Claude 当前仅支持纯文本，需搭配 STT 转写后总结。',
   },
   {
     id: 'deepseek',
@@ -63,7 +63,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultModel: 'deepseek-chat',
     requiresKey: true,
     docsUrl: 'https://platform.deepseek.com/api_keys',
-    multimodalModelHint: 'DeepSeek Chat Completions 为纯文本模型，请搭配 STT 使用。',
+    multimodalModelHint: 'DeepSeek 为纯文本模型，请搭配 STT 使用。',
   },
   {
     id: 'qwen-omni',
@@ -75,11 +75,11 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultModel: 'qwen-omni-turbo',
     requiresKey: true,
     docsUrl: 'https://bailian.console.aliyun.com/?apiKey=1',
-    multimodalModelHint: 'qwen-omni-turbo / qwen3-omni-flash 支持音频多模态（官方兼容接口要求 stream 模式）。',
+    multimodalModelHint: 'qwen-omni-turbo / qwen3-omni-flash 支持音频多模态直传。',
   },
   {
     id: 'groq',
-    name: 'Groq LLM',
+    name: 'Groq',
     shortDesc: '提供免费额度，超低延迟文本翻译',
     supportsAudioMultimodal: false,
     format: 'openai',
@@ -87,7 +87,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultModel: 'llama-3.3-70b-versatile',
     requiresKey: true,
     docsUrl: 'https://console.groq.com/keys',
-    multimodalModelHint: 'Groq Chat 接口仅支持文本；如需音频识别请在 STT 页选用 Groq Whisper。',
+    multimodalModelHint: 'Groq 仅支持文本；如需音频识别请在 STT 页选择 Groq Whisper。',
   },
   {
     id: 'xai',
@@ -99,12 +99,12 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultModel: 'grok-3-fast',
     requiresKey: true,
     docsUrl: 'https://console.x.ai/',
-    multimodalModelHint: 'xAI Chat Completions 仅支持文本/图像；音频请搭配 STT（含 xAI Grok Voice）。',
+    multimodalModelHint: 'xAI Grok 仅支持文本/图像；音频请搭配 STT（含 xAI Grok Voice）。',
   },
   {
     id: 'mistral',
     name: 'Mistral',
-    shortDesc: '提供免费试用层，Voxtral支持音频',
+    shortDesc: '提供免费试用层，Voxtral 支持音频',
     supportsAudioMultimodal: true,
     format: 'openai',
     defaultEndpoint: 'https://api.mistral.ai/v1/chat/completions',
@@ -115,7 +115,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   },
   {
     id: 'ollama',
-    name: 'Ollama 本地',
+    name: 'Ollama',
     shortDesc: '本地完全离线运行，隐私零费用',
     supportsAudioMultimodal: false,
     format: 'openai',
@@ -124,7 +124,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     requiresKey: false,
     allowMultimodalToggle: true,
     docsUrl: 'https://ollama.com/download',
-    multimodalModelHint: '常规 Ollama 模型仅支持文本，若运行定制音频模型可手动勾选下方多模态开关。',
+    multimodalModelHint: '常规 Ollama 模型仅支持文本，若运行支持音频的模型可开启下方「支持音频多模态」开关。',
   },
   {
     id: 'custom-openai',
@@ -231,41 +231,41 @@ export function supportsNativeWebSearch(
   const m = (model ?? '').trim();
   switch (providerId) {
     case 'gemini':
-      return { supported: true, label: 'Google Search 原生联网 (google_search)' };
+      return { supported: true, label: 'Google 原生联网' };
     case 'claude':
-      return { supported: true, label: 'Claude 原生联网 (web_search_20250305)' };
+      return { supported: true, label: 'Claude 原生联网' };
     case 'openai':
-      return { supported: true, label: 'OpenAI Responses API 原生联网 (web_search)' };
+      return { supported: true, label: 'OpenAI 原生联网' };
     case 'deepseek':
       return {
         supported: true,
-        label: 'DeepSeek 原生联网 (deepseek_web_search，需 deepseek-flash 等支持模型)',
+        label: 'DeepSeek 原生联网（需 deepseek-flash 等支持模型）',
       };
     case 'qwen-omni':
-      return { supported: true, label: '通义百炼原生联网 (enable_search)' };
+      return { supported: true, label: '通义百炼原生联网' };
     case 'xai':
-      return { supported: true, label: 'xAI Live Search 原生联网 (search_parameters)' };
+      return { supported: true, label: 'xAI 原生联网' };
     case 'groq':
       if (/gpt-oss/i.test(m)) {
-        return { supported: true, label: 'Groq 原生联网 (browser_search)' };
+        return { supported: true, label: 'Groq 原生联网' };
       }
       if (/compound/i.test(m)) {
-        return { supported: true, label: 'Groq Compound 内置联网' };
+        return { supported: true, label: 'Groq Compound 原生联网' };
       }
       if (!m) {
         return {
           supported: false,
-          label: '请先输入或拉取 Groq 模型（gpt-oss / compound 系列支持原生联网）',
+          label: '请先填写或选择 Groq 模型（gpt-oss / compound 系列支持原生联网）',
         };
       }
       return {
         supported: false,
-        label: '当前 Groq 模型不支持原生联网（仅 gpt-oss / compound 系列支持；可自动切换外置搜索）',
+        label: '当前 Groq 模型不支持原生联网（仅 gpt-oss / compound 系列支持；可配置外置搜索）',
       };
     default:
       return {
         supported: false,
-        label: `${meta.name} 无标准原生联网参数（智能双模式下将使用外置搜索引擎）`,
+        label: `${meta.name} 不支持原生联网，请配置外置搜索`,
       };
   }
 }

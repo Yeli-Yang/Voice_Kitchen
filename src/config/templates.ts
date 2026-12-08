@@ -70,7 +70,7 @@ Hi XXX,
   },
   {
     id: 'eli5-simple',
-    name: 'Eli5',
+    name: 'ELI5',
     description: '大白话 + 生活类比 + 分步拆解，把专业会议/技术内容讲到外行也能一眼看懂',
     isBuiltin: true,
     systemPrompt:

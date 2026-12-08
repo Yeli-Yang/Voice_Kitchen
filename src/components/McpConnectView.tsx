@@ -73,10 +73,10 @@ export function McpConnectView() {
             <ShieldCheck className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="vk-section-title text-base">100% 合规本地 MCP 联动（零 OAuth · 零 API 反代）</h2>
+            <h2 className="vk-section-title text-base">本地 MCP 联动（零 OAuth · 零反代）</h2>
             <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--vk-text-secondary)' }}>
-              Voice Kitchen绝不读取或复用任何消费级订阅 OAuth Token，也不会后台代理 Claude 订阅接口。所有联动均通过开放的
-              <strong> Model Context Protocol (MCP)</strong> 标准，由你在官方 Claude Code（或其他支持 MCP 的 Agent）中主动发起调用，安全读取本地录音文件与转写结果。
+              Voice Kitchen 绝不读取消费级订阅 OAuth Token，也不代理任何订阅接口。所有联动均遵循开放的
+              <strong> MCP </strong>协议，由您在 Claude Code 或其他支持 MCP 的 Agent 中主动调用，安全读写本地录音与转写结果。
             </p>
             <div className="flex flex-wrap gap-1.5 mt-3">
               {COMPATIBLE_AGENTS.map((agent) => (
@@ -107,8 +107,12 @@ export function McpConnectView() {
               className="vk-pressable px-2.5 py-1 rounded-lg text-xs font-medium border inline-flex items-center gap-1"
               style={{ borderColor: 'var(--vk-border)' }}
             >
-              {copiedKey === 'cli' ? <Check className="w-3.5 h-3.5 text-green-500" /> : <Copy className="w-3.5 h-3.5" />}
-              复制命令
+              {copiedKey === 'cli' ? (
+                <Check className="w-3.5 h-3.5" style={{ color: 'var(--vk-green)' }} />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              {copiedKey === 'cli' ? '已复制' : '复制命令'}
             </button>
           </div>
           <pre
@@ -135,8 +139,12 @@ export function McpConnectView() {
               className="vk-pressable px-2.5 py-1 rounded-lg text-xs font-medium border inline-flex items-center gap-1"
               style={{ borderColor: 'var(--vk-border)' }}
             >
-              {copiedKey === 'json' ? <Check className="w-3.5 h-3.5 text-green-500" /> : <Copy className="w-3.5 h-3.5" />}
-              复制 JSON
+              {copiedKey === 'json' ? (
+                <Check className="w-3.5 h-3.5" style={{ color: 'var(--vk-green)' }} />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              {copiedKey === 'json' ? '已复制' : '复制 JSON'}
             </button>
           </div>
           <pre
@@ -159,7 +167,7 @@ export function McpConnectView() {
             推荐一键启动 · <code>/voice-kitchen</code>（翻译 + 联网核查 + 录后自动总结）
           </div>
           <p style={{ color: 'var(--vk-text-secondary)' }}>
-            无需分别启动两个技能：录音中通过 <code>wait_for_pending_segments</code> 文件监听毫秒级唤醒批量推回译文（350ms 刷新悬浮窗）；录音结束后自动结合 Agent 自带联网搜索核查术语与官方文档，生成结构化总结并通过 <code>save_summary</code> 写回导出 PDF。
+            无需分别启动两个 Skill：录音中通过 <code>wait_for_pending_segments</code> 实时监听并推回译文（350ms 刷新悬浮窗）；录音结束后自动结合 Agent 联网核查术语，生成结构化总结并通过 <code>save_summary</code> 写回导出 PDF。
           </p>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
@@ -172,7 +180,7 @@ export function McpConnectView() {
           <div className="p-3 rounded-xl" style={{ background: 'var(--vk-surface-subtle)' }}>
             <div className="font-semibold mb-1">单独实时翻译 · <code>/voice-live-translate</code></div>
             <p style={{ color: 'var(--vk-text-secondary)' }}>
-              仅需实时翻译时可单独调用；若追求无感毫秒级后台直译，也可在 AI 配置中配置直连 API 或本地 Ollama。
+              仅需实时翻译时可单独调用；若希望在应用内自动直译，也可在「服务与配置 → Model」中配置直连 API 或本地 Ollama。
             </p>
           </div>
         </div>

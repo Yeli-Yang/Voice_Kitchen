@@ -18,7 +18,8 @@ import {
   type PlatformPcmFrameEvent,
 } from './platform-bridge';
 
-const CHUNK_FLUSH_THRESHOLD_BYTES = 1_536_000; // ~8s of 48kHz stereo Int16
+const CHUNK_FLUSH_THRESHOLD_BYTES = 512_000; // ~8s of 16kHz stereo Int16 (64 KB/s)
+const RECORDING_TARGET_SAMPLE_RATE = 16000;
 const MAX_MEMORY_FALLBACK_BYTES = 128 * 1024 * 1024; // 128MB 内存兜底硬上限，超限立即自动停录保数据
 
 function interleaveToStereoInt16(left: Float32Array, right: Float32Array): Uint8Array {
@@ -61,6 +62,7 @@ export function createWebCaptureController() {
   let micStream: MediaStream | null = null;
   let sysStream: MediaStream | null = null;
   let micSourceNode: MediaStreamAudioSourceNode | null = null;
+  let micCompressorNode: DynamicsCompressorNode | null = null;
   let sysGainNode: GainNode | null = null;
   let sysCompressorNode: DynamicsCompressorNode | null = null;
   let sysCurrentGain = 1.8;
@@ -209,6 +211,13 @@ export function createWebCaptureController() {
     }
 
     const nowMs = getActiveDurationMs();
+    if (mic16.length > 0 || sys16.length > 0) {
+      const pcmBytes = interleaveToStereoInt16(mic16, sys16);
+      pcmStagingParts.push(pcmBytes);
+      pcmStagingBytes += pcmBytes.byteLength;
+      totalPcmBytes += pcmBytes.byteLength;
+      flushStagedPcmToDb(false);
+    }
     if (savedOnPcmFrame && (mic16.length > 0 || sys16.length > 0)) {
       savedOnPcmFrame({
         sessionId: activeSessionId,
@@ -327,7 +336,11 @@ export function createWebCaptureController() {
             });
             micStream = nextStream;
             micSourceNode = audioCtx.createMediaStreamSource(nextStream);
-            micSourceNode.connect(mergerNode, 0, 0);
+            if (micCompressorNode) {
+              micSourceNode.connect(micCompressorNode);
+            } else {
+              micSourceNode.connect(mergerNode, 0, 0);
+            }
             bindMicTrackEvents(nextStream);
             savedOnStatus?.(`麦克风已自动重连至：${nextLabel}（录音未中断）`);
           } catch (err) {
@@ -351,6 +364,7 @@ export function createWebCaptureController() {
           micComp.ratio.value = 3;
           micComp.attack.value = 0.004;
           micComp.release.value = 0.1;
+          micCompressorNode = micComp;
           micSourceNode.connect(micComp);
           micComp.connect(merger, 0, 0);
           bindMicTrackEvents(micStream);
@@ -474,18 +488,18 @@ export function createWebCaptureController() {
         silentGain.gain.value = 0;
         const pushSamples = (left: Float32Array, right: Float32Array) => {
           if (paused) return;
-          const pcmBytes = interleaveToStereoInt16(left, right);
-          pcmStagingParts.push(pcmBytes);
-          pcmStagingBytes += pcmBytes.byteLength;
-          totalPcmBytes += pcmBytes.byteLength;
-          flushStagedPcmToDb(false);
-
           if (options.captureMic && left.length > 0) {
             pendingMic.push(left);
+            pendingMicLen += left.length;
+          } else if (left.length > 0) {
+            pendingMic.push(new Float32Array(left.length));
             pendingMicLen += left.length;
           }
           if (hasSystemTrack && right.length > 0) {
             pendingSys.push(right);
+            pendingSysLen += right.length;
+          } else if (right.length > 0) {
+            pendingSys.push(new Float32Array(right.length));
             pendingSysLen += right.length;
           }
           pumpVadFromPending(false);
@@ -599,6 +613,8 @@ export function createWebCaptureController() {
         processor = null;
         micSourceNode?.disconnect();
         micSourceNode = null;
+        micCompressorNode?.disconnect();
+        micCompressorNode = null;
         mergerNode = null;
         micStream?.getTracks().forEach((t) => {
           t.onended = null;
@@ -655,6 +671,8 @@ export function createWebCaptureController() {
       processor = null;
       micSourceNode?.disconnect();
       micSourceNode = null;
+      micCompressorNode?.disconnect();
+      micCompressorNode = null;
       sysGainNode?.disconnect();
       sysGainNode = null;
       sysCompressorNode?.disconnect();
@@ -684,7 +702,7 @@ export function createWebCaptureController() {
 
         let wavBlob: Blob;
         if (totalPcmBytes > 0) {
-          const header = buildStereoWavHeader(totalPcmBytes, capturedSampleRate);
+          const header = buildStereoWavHeader(totalPcmBytes, RECORDING_TARGET_SAMPLE_RATE);
           const storedChunks = usedIdb ? await loadWavChunksFromBrowserDb(activeSessionId).catch(() => []) : [];
           const tailParts = memoryFallbackChunks.map(
             (chunk): BlobPart => chunk.buffer as ArrayBuffer,

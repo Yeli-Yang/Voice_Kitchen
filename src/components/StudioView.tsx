@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowDown, Edit3, Mic, Search } from 'lucide-react';
+import { ArrowDown, Edit3, Mic, Search, X } from 'lucide-react';
 import {
   resolvePrimaryAiDisplay,
   resolvePrimarySttDisplay,
@@ -24,7 +24,7 @@ import {
   stopRecordingSession,
 } from '../services/recording-controller';
 import { WaveformVisualizer } from './WaveformVisualizer';
-import { APPLE_SPRING_CRISP } from './SpringPrimitives';
+import { APPLE_SPRING_CRISP, AppleConfirmDialog } from './SpringPrimitives';
 import { StudioTopBar } from './studio/StudioTopBar';
 import { StudioControlDock } from './studio/StudioControlDock';
 
@@ -95,10 +95,10 @@ function StudioLiveMeter({ fallbackDurationMs }: { fallbackDurationMs: number })
         </div>
         <div className="vk-caption" style={{ color: 'var(--vk-text-tertiary)' }}>
           {recordingStatus === 'recording'
-            ? '正在双轨采集 · 上限 2h'
+            ? '录音中 · 上限 2 小时'
             : recordingStatus === 'paused'
-              ? '已暂停 · 上限 2h'
-              : '单次上限 2h'}
+              ? '已暂停 · 上限 2 小时'
+              : '单次上限 2 小时'}
         </div>
       </div>
     </div>
@@ -120,6 +120,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
   const interimSegments = useRuntimeStore((s) => s.interimSegments);
   const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
+  const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
   const pipelineMessage = useRuntimeStore((s) => s.pipelineMessage);
   const pipelineError = useRuntimeStore((s) => s.pipelineError);
   const setPipelineStatus = useRuntimeStore((s) => s.setPipelineStatus);
@@ -131,7 +132,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const [editingTextSegmentId, setEditingTextSegmentId] = useState<string | null>(null);
   const [textDraft, setTextDraft] = useState('');
   const [translationDraft, setTranslationDraft] = useState('');
-  const [retranscribing, setRetranscribing] = useState(false);
+  const [confirmRetranscribe, setConfirmRetranscribe] = useState(false);
   const [segmentQuery, setSegmentQuery] = useState('');
   const [speakerFilter, setSpeakerFilter] = useState<'all' | 'me' | 'remote'>('all');
 
@@ -140,17 +141,18 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const programmaticScrollLockUntilRef = useRef(0);
   const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoReturnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const autoReturnStartAtRef = useRef<number | null>(null);
-  const ringRafRef = useRef<number | null>(null);
   const editingRef = useRef(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [ringProgress, setRingProgress] = useState(0);
+  const [autoReturnSeq, setAutoReturnSeq] = useState(0);
   editingRef.current = Boolean(editingTextSegmentId || editingSegmentId);
 
   const caps = evaluateStoreCapabilities(providerSlice, bridge.isDesktop);
   const sttDisplay = resolvePrimarySttDisplay(providerSlice, bridge.isDesktop);
   const aiDisplay = resolvePrimaryAiDisplay(providerSlice, bridge.isDesktop);
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
+  const isRetranscribingActive = Boolean(
+    activeSession && retranscribingSessionId === activeSession.id,
+  );
   const segmentCount = activeSession?.segments.length ?? 0;
   const lastSeg = activeSession?.segments[segmentCount - 1];
   const activeInterims = Object.values(interimSegments).filter(
@@ -159,17 +161,18 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const interimScrollKey = activeInterims.map((i) => `${i.channel}:${i.text}`).join('|');
   const streamScrollKey = `${activeSession?.id ?? ''}:${segmentCount}:${lastSeg?.id ?? ''}:${lastSeg?.text ?? ''}:${lastSeg?.translation ?? ''}:${interimScrollKey}`;
 
+  useEffect(() => {
+    if (isRetranscribingActive) {
+      setEditingSegmentId(null);
+      setEditingTextSegmentId(null);
+    }
+  }, [isRetranscribingActive]);
+
   const clearAutoReturnTimer = () => {
     if (autoReturnTimerRef.current) {
       clearTimeout(autoReturnTimerRef.current);
       autoReturnTimerRef.current = null;
     }
-    if (ringRafRef.current !== null) {
-      cancelAnimationFrame(ringRafRef.current);
-      ringRafRef.current = null;
-    }
-    autoReturnStartAtRef.current = null;
-    setRingProgress(0);
   };
 
   useEffect(() => {
@@ -230,23 +233,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
   const scheduleAutoReturn = () => {
     clearAutoReturnTimer();
-    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    autoReturnStartAtRef.current = startedAt;
-    setRingProgress(0);
-
-    const tickRing = () => {
-      if (autoReturnStartAtRef.current !== startedAt) return;
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const pct = Math.min(100, ((now - startedAt) / AUTO_RETURN_LATEST_MS) * 100);
-      setRingProgress(pct);
-      if (pct < 100) {
-        ringRafRef.current = requestAnimationFrame(tickRing);
-      }
-    };
-    if (typeof requestAnimationFrame === 'function') {
-      ringRafRef.current = requestAnimationFrame(tickRing);
-    }
-
+    setAutoReturnSeq((n) => n + 1);
     autoReturnTimerRef.current = setTimeout(() => {
       const hasSelection =
         typeof window !== 'undefined' && Boolean(window.getSelection()?.toString().trim());
@@ -291,7 +278,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
     if (!activeSession) return;
     try {
       const ok = await exportSessionWavFile(activeSession, bridge);
-      setStatusNotice(ok ? '已导出无损 WAV 音频文件' : '已取消导出 WAV');
+      setStatusNotice(ok ? '已导出 WAV 音频' : '已取消导出 WAV');
     } catch (err) {
       setStatusNotice(`导出 WAV 失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -301,38 +288,39 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
     if (!activeSession) return;
     try {
       const ok = await exportSessionMarkdownFile(activeSession, bridge);
-      setStatusNotice(ok ? '已导出 Markdown (.md) 转写文件' : '已取消导出 Markdown');
+      setStatusNotice(ok ? '已导出 Markdown 转写稿' : '已取消导出 Markdown');
     } catch (err) {
-      setStatusNotice(`导出失败：${err instanceof Error ? err.message : String(err)}`);
+      setStatusNotice(`导出 Markdown 失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
-  const handleRetranscribe = async () => {
-    if (!activeSession || retranscribing || retranscribingSessionId) return;
-    if (
-      activeSession.segments.length > 0 &&
-      !window.confirm(
-        '重新转写将按左右声道重新识别并覆盖当前逐字稿（含手工修改与译文）。系统会自动保留一份上一版本供撤销，确定继续吗？',
-      )
-    ) {
-      return;
-    }
-    setRetranscribing(true);
+  const runRetranscribeNow = async () => {
+    setConfirmRetranscribe(false);
+    if (!activeSession || retranscribingSessionId) return;
     try {
       const count = await retranscribeSession(activeSession.id);
-      setStatusNotice(`双轨重新转写完成，共生成 ${count} 条字幕`);
+      setStatusNotice(`双轨重新转写完成，共生成 ${count} 条转写`);
     } catch (err) {
       setStatusNotice(err instanceof Error ? err.message : '重新转写失败');
-    } finally {
-      setRetranscribing(false);
     }
+  };
+
+  const handleRetranscribe = () => {
+    if (!activeSession || retranscribingSessionId) return;
+    if (activeSession.segments.length > 0) {
+      setConfirmRetranscribe(true);
+      return;
+    }
+    void runRetranscribeNow();
   };
 
   const handleRestorePrevious = async () => {
-    if (!activeSession || !activeSession.previousSegmentsBackup?.length) return;
+    if (!activeSession || !activeSession.previousSegmentsBackup?.length || retranscribingSessionId) {
+      return;
+    }
     if (restorePreviousSegments(activeSession.id)) {
       await persistSessionById(activeSession.id, bridge);
-      setStatusNotice('已撤销重新转写并恢复上一版本逐字稿');
+      setStatusNotice('已撤销重新转写并恢复原有转写稿');
     }
   };
 
@@ -342,11 +330,11 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
       return;
     }
     if (onOpenPip && (await onOpenPip())) {
-      setStatusNotice('已开启浏览器置顶实时波形与双语字幕窗。');
+      setStatusNotice('已开启浏览器置顶悬浮窗');
       return;
     }
     updateSettings({ showFloatingPill: true });
-    setStatusNotice('当前浏览器不支持独立画中画置顶，已启用页内可拖拽悬浮胶囊。');
+    setStatusNotice('当前浏览器不支持独立置顶窗口，已启用页内悬浮窗');
   };
 
   return (
@@ -356,6 +344,8 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         caps={caps}
         sttDisplay={sttDisplay}
         aiDisplay={aiDisplay}
+        recordingStatus={recordingStatus}
+        retranscribingSessionId={retranscribingSessionId}
         sourceLanguage={settings.sourceLanguage}
         targetLanguage={settings.targetLanguage}
         isDesktop={bridge.isDesktop}
@@ -381,26 +371,59 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           <button
             type="button"
             onClick={() => setPipelineStatus(pipelineMessage, null)}
-            className="underline shrink-0"
+            aria-label="关闭错误提示"
+            className="vk-pressable p-0.5 rounded-md hover:opacity-75 shrink-0"
           >
-            关闭
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
-      {(statusNotice || pipelineMessage) && (
+      {pipelineMessage && (
         <motion.div
           initial={{ opacity: 0, y: -6 }}
           animate={{ opacity: 1, y: 0 }}
           transition={APPLE_SPRING_CRISP}
-          className="px-4 py-2.5 rounded-xl text-xs font-medium border"
+          className="px-4 py-2.5 rounded-xl text-xs font-medium border flex items-center justify-between gap-2"
           style={{
             background: 'var(--vk-accent-soft)',
             color: 'var(--vk-accent)',
             borderColor: 'var(--vk-accent)',
           }}
         >
-          {pipelineMessage || statusNotice}
+          <span>{pipelineMessage}</span>
+          <button
+            type="button"
+            onClick={() => setPipelineStatus(null, pipelineError)}
+            aria-label="关闭状态提示"
+            className="vk-pressable p-0.5 rounded-md hover:opacity-75 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </motion.div>
+      )}
+
+      {statusNotice && statusNotice !== pipelineMessage && (
+        <motion.div
+          initial={{ opacity: 0, y: -6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={APPLE_SPRING_CRISP}
+          className="px-4 py-2 rounded-xl text-xs font-medium border flex items-center justify-between gap-2"
+          style={{
+            background: 'var(--vk-surface-subtle)',
+            color: 'var(--vk-text-primary)',
+            borderColor: 'var(--vk-border)',
+          }}
+        >
+          <span>{statusNotice}</span>
+          <button
+            type="button"
+            onClick={() => setStatusNotice(null)}
+            aria-label="关闭提示"
+            className="vk-pressable p-0.5 rounded-md hover:opacity-75 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </motion.div>
       )}
 
@@ -418,7 +441,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
               [
                 { id: 'dual', label: '双轨', mic: true, sys: true },
                 { id: 'mic', label: '仅麦克风', mic: true, sys: false },
-                { id: 'system', label: '仅电脑音', mic: false, sys: true },
+                { id: 'system', label: '仅系统音', mic: false, sys: true },
               ] as const
             ).map((mode) => {
               const active =
@@ -522,8 +545,8 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
               <h3 className="vk-section-title text-base mb-1">点击下方红色按钮，随时开始录制</h3>
               <p className="text-xs leading-relaxed" style={{ color: 'var(--vk-text-secondary)' }}>
                 {!caps.sttReady
-                  ? '当前尚未配置 STT 服务，录音将无损保存为 WAV；配好 STT 后可一键「重新转写」。'
-                  : '双轨采集就绪：我方麦克风与对方系统声音自动分离，支持实时字幕、AI 翻译与无损 WAV 保存。'}
+                  ? '当前尚未启用或配置 STT 服务，录音将保存为 16kHz 双声道 WAV；配置 STT 后可随时「重新转写」。'
+                  : '双轨采集就绪：我方麦克风与对方系统音自动分离，支持实时字幕、Model 翻译与 16kHz 双声道 WAV 保存。'}
               </p>
               {!caps.sttReady && (
                 <button
@@ -595,15 +618,16 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                       ) : (
                         <button
                           type="button"
+                          disabled={isRetranscribingActive}
                           onClick={() => {
                             setEditingSegmentId(seg.id);
                             setSpeakerDraft(seg.speakerLabel);
                           }}
-                          className="inline-flex items-center gap-1 text-xs font-semibold hover:underline"
+                          className="inline-flex items-center gap-1 text-xs font-semibold hover:underline disabled:opacity-50"
                           style={{
                             color: getSegmentSpeakerColor(seg.speakerRole),
                           }}
-                          title="点击重命名发言人"
+                          title={isRetranscribingActive ? '正在重新转写，暂不可编辑' : '点击重命名发言人'}
                         >
                           {seg.speakerLabel}
                           <Edit3 className="w-3 h-3 opacity-60" />
@@ -615,14 +639,15 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                     </div>
                     <button
                       type="button"
+                      disabled={isRetranscribingActive}
                       onClick={() => {
                         setEditingTextSegmentId(seg.id);
                         setTextDraft(seg.text);
                         setTranslationDraft(seg.translation ?? '');
                       }}
-                      className="inline-flex items-center gap-1 text-xs opacity-60 hover:opacity-100"
+                      className="inline-flex items-center gap-1 text-xs opacity-60 hover:opacity-100 disabled:opacity-30"
                       style={{ color: 'var(--vk-text-secondary)' }}
-                      title="编辑字幕文本或译文"
+                      title={isRetranscribingActive ? '正在重新转写，暂不可编辑' : '编辑字幕文本或译文'}
                     >
                       <Edit3 className="w-3 h-3" /> 编辑
                     </button>
@@ -724,7 +749,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                     className="px-1.5 py-0.5 rounded text-[10px] font-medium"
                     style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
                   >
-                    实时逐字上屏中…
+                    实时识别中…
                   </span>
                 </div>
                 <p className="text-sm leading-relaxed opacity-90">{interim.text}</p>
@@ -761,16 +786,16 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                   strokeWidth="2"
                 />
                 <circle
+                  key={autoReturnSeq}
                   cx="10"
                   cy="10"
                   r="7"
-                  pathLength={100}
                   fill="none"
                   stroke="#ffffff"
                   strokeWidth="2"
                   strokeLinecap="round"
-                  strokeDasharray="100"
-                  strokeDashoffset={ringProgress}
+                  strokeDasharray="43.98"
+                  className="vk-countdown-ring"
                 />
               </svg>
               <ArrowDown className="w-2.5 h-2.5 absolute" />
@@ -785,8 +810,8 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         liveSttEnabled={settings.liveSttEnabled}
         liveTranslateEnabled={settings.liveTranslateEnabled}
         recordingStatus={recordingStatus}
-        retranscribing={retranscribing}
         retranscribingSessionId={retranscribingSessionId}
+        summarizingSessionId={summarizingSessionId}
         sttReady={caps.sttReady}
         activeSession={activeSession}
         onToggleLiveStt={() => updateSettings({ liveSttEnabled: !settings.liveSttEnabled })}
@@ -795,7 +820,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         }
         onOpenPiP={() => void handleOpenPiP()}
         onToggleRecord={() => void handleToggleRecord()}
-        onRetranscribe={() => void handleRetranscribe()}
+        onRetranscribe={handleRetranscribe}
         onRestorePrevious={() => void handleRestorePrevious()}
         onExportWav={() => void handleExportWav()}
         onExportMd={() => void handleExportMd()}
@@ -806,6 +831,15 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             setActiveTab('summary');
           }
         }}
+      />
+
+      <AppleConfirmDialog
+        open={confirmRetranscribe}
+        title="确认重新转写"
+        message="将按左右声道重新识别并覆盖当前转写稿（含手工修改与译文）。系统会自动保留上一版本供随时撤销。"
+        confirmLabel="开始重新转写"
+        onConfirm={() => void runRetranscribeNow()}
+        onCancel={() => setConfirmRetranscribe(false)}
       />
     </div>
   );

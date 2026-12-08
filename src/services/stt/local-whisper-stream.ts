@@ -210,14 +210,14 @@ export class LocalWhisperStreamSession implements ActiveSttStreamSession {
 
   async start(): Promise<void> {
     if (!this.options.bridge.isDesktop) {
-      throw new Error('内置本地 Whisper 流式字幕仅在桌面客户端可用');
+      throw new Error('本地 Whisper 流式字幕仅在桌面端可用');
     }
     this.stopped = false;
     this.paused = false;
     this.consecutiveErrors = 0;
     this.channels.mic.active = this.channels.mic.enabled;
     this.channels.sys.active = this.channels.sys.enabled;
-    this.options.callbacks.onStatus?.('本地内置 Whisper 流式逐字字幕已启用');
+    this.options.callbacks.onStatus?.('本地 Whisper 流式字幕已启用');
   }
 
   setEchoGateEnabled(enabled: boolean): void {
@@ -446,7 +446,7 @@ export class LocalWhisperStreamSession implements ActiveSttStreamSession {
       const msg = err instanceof Error ? err.message : String(err);
       this.options.callbacks.onFallback?.(
         channel,
-        `本地 Whisper 流式识别异常（${msg}），已自动回落至整句切片 Fallback 链路`,
+        `本地 Whisper 流式识别异常（${msg}），已切换为切片识别`,
       );
     }
   }

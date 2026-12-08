@@ -186,8 +186,16 @@ pub async fn save_session_data(
                                     "summaryMarkdown".to_string(),
                                     serde_json::Value::String(disk_md.to_string()),
                                 );
-                                if let Some(tpl) = existing.get("summaryTemplateId").cloned() {
-                                    obj.insert("summaryTemplateId".to_string(), tpl);
+                                for field in [
+                                    "summaryTemplateId",
+                                    "summaryTemplateName",
+                                    "summaryMode",
+                                    "summaryTargetLanguage",
+                                    "summaryUpdatedAt",
+                                ] {
+                                    if let Some(val) = existing.get(field).cloned() {
+                                        obj.insert(field.to_string(), val);
+                                    }
                                 }
                             }
                         }
@@ -301,6 +309,8 @@ pub async fn read_session_live_queue(session_id: String) -> Result<Vec<LiveQueue
 pub struct SessionSummarySync {
     pub summary_markdown: String,
     pub summary_template_id: Option<String>,
+    pub summary_template_name: Option<String>,
+    pub summary_mode: Option<String>,
     pub summary_target_language: Option<String>,
     pub updated_at: Option<u64>,
 }
@@ -326,6 +336,16 @@ pub async fn read_session_summary(session_id: String) -> Result<Option<SessionSu
                         .get("summaryTemplateId")
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string()),
+                    summary_template_name: val
+                        .get("summaryTemplateName")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    summary_mode: Some(
+                        val.get("source")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("mcp-agent")
+                            .to_string(),
+                    ),
                     summary_target_language: val
                         .get("summaryTargetLanguage")
                         .and_then(|v| v.as_str())
@@ -346,6 +366,14 @@ pub async fn read_session_summary(session_id: String) -> Result<Option<SessionSu
                     summary_markdown: md.to_string(),
                     summary_template_id: val
                         .get("summaryTemplateId")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    summary_template_name: val
+                        .get("summaryTemplateName")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    summary_mode: val
+                        .get("summaryMode")
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string()),
                     summary_target_language: val
@@ -377,6 +405,8 @@ pub async fn read_session_summary(session_id: String) -> Result<Option<SessionSu
                 return Ok(Some(SessionSummarySync {
                     summary_markdown: md,
                     summary_template_id: None,
+                    summary_template_name: None,
+                    summary_mode: Some("mcp-agent".to_string()),
                     summary_target_language: None,
                     updated_at: None,
                 }));
@@ -777,6 +807,8 @@ pub async fn purge_all_local_data(
         return Err("正在录音中，请先停止录音后再执行清理或卸载".into());
     }
     tokio::task::spawn_blocking(move || {
+        // 先关闭日志句柄，避免日志回退到 data_root_dir()/logs 时在 Windows 上触发文件占用无法删除
+        crate::logger::close_file_handle();
         let root = data_root_dir();
         if root.exists() {
             fs::remove_dir_all(&root).map_err(|e| format!("清理应用数据目录失败: {e}"))?;

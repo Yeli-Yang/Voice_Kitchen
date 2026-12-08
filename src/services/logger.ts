@@ -17,7 +17,8 @@ const MAX_STRING_LEN = 2000;
 const SENSITIVE_KEY_RE =
   /(api[_-]?key|secret|token|password|passwd|authorization|cookie|credential|subscription[_-]?key)/i;
 const BEARER_RE = /\b(Bearer\s+)([^\s"',})]{5,})/gi;
-const SECRET_PREFIX_RE = /\b(sk-|AIza|ghp_|github_pat_|xoxb-)[A-Za-z0-9_.-]{10,}/g;
+const SECRET_PREFIX_RE =
+  /\b(sk-|AIza|ghp_|github_pat_|xoxb-|gsk_|xai-|tvly-|xi_)[A-Za-z0-9_.-]{10,}/g;
 const QUERY_SECRET_RE = /([?&;])(api_key|apikey|key|token|access_token|secret|password|auth)=([^&\s"'`)}]+)/gi;
 
 export function redactLogString(raw: string): string {
@@ -134,6 +135,9 @@ export function writeLog(
   msg: string,
   options?: LogOptions,
 ): void {
+  if (!customSink && !getPlatformBridge().writeLogs) {
+    return;
+  }
   const entry: PlatformLogEntry = {
     ts: new Date().toISOString(),
     level,

@@ -2,33 +2,41 @@ import { useState } from 'react';
 import { motion } from 'motion/react';
 import { getPlatformBridge } from '../../services/platform';
 import { useAppStore } from '../../store/app-store';
-import { APPLE_SPRING_CRISP, AppleSelect, AppleSwitch } from '../SpringPrimitives';
+import { useRuntimeStore } from '../../store/runtime-store';
+import {
+  APPLE_SPRING_CRISP,
+  AppleConfirmDialog,
+  AppleSelect,
+  AppleSwitch,
+} from '../SpringPrimitives';
 
 export function SystemSettingsPanel() {
   const bridge = getPlatformBridge();
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const clearSessions = useAppStore((s) => s.clearSessions);
+  const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
+  const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
+  const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
   const [shortcutInput, setShortcutInput] = useState(settings.globalShortcut);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [purging, setPurging] = useState(false);
+  const [confirmPurge, setConfirmPurge] = useState(false);
 
   const isMac = bridge.platformName === 'macos';
+  const isBusy =
+    recordingStatus !== 'idle' || Boolean(retranscribingSessionId) || Boolean(summarizingSessionId);
 
-  const handlePurgeForUninstall = async () => {
-    if (purging) return;
-    const confirmed = window.confirm(
-      isMac
-        ? '确定执行 macOS 一键纯净卸载吗？\n\n将关闭开机自启动、彻底清空应用内部缓存录音、模板、配置与保存的 API 密钥，并自动把 VoiceKitchen.app 移入废纸篓后退出。\n（存放在「文档/VoiceKitchen Exports」或任意位置已导出的 WAV / MD / PDF 成品文件不受任何影响）'
-        : '确定彻底清理所有本地数据吗？\n\n将关闭开机自启动，并删除应用内缓存的录音、逐字稿、模板、配置与保存的 API 密钥。\n（存放在「文档/VoiceKitchen Exports」或任意位置已导出的 WAV / MD / PDF 成品文件不受任何影响）',
-    );
-    if (!confirmed) return;
+  const executePurgeForUninstall = async () => {
+    setConfirmPurge(false);
+    if (purging || isBusy) return;
     setErrMsg(null);
     setStatusMsg(null);
     setPurging(true);
     try {
       await bridge.setAutoStart(false).catch(() => {});
+      await bridge.purgeAllLocalData?.({ moveAppToTrash: isMac });
       updateSettings({ autoStart: false });
       try {
         window.localStorage?.clear();
@@ -36,18 +44,26 @@ export function SystemSettingsPanel() {
       } catch {
         // ignore
       }
-      await bridge.purgeAllLocalData?.({ moveAppToTrash: isMac });
       clearSessions([]);
       setStatusMsg(
         isMac
           ? '全部本地数据、配置与自启动项已清空，正在将 VoiceKitchen.app 移入废纸篓并退出…'
-          : '全部本地数据、配置与开机自启项已清空；现在可正常卸载 VoiceKitchen。',
+          : '全部本地数据、配置与开机自启项已清空；现在可正常卸载 Voice Kitchen。',
       );
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setPurging(false);
     }
+  };
+
+  const handleToggleAutoStart = (val: boolean) => {
+    setErrMsg(null);
+    updateSettings({ autoStart: val });
+    void bridge.setAutoStart(val).catch((err) => {
+      updateSettings({ autoStart: !val });
+      setErrMsg(err instanceof Error ? err.message : String(err));
+    });
   };
 
   const applyShortcut = async () => {
@@ -95,13 +111,13 @@ export function SystemSettingsPanel() {
             style={{ borderColor: 'var(--vk-border)' }}
           >
             <div>
-              <div className="font-semibold">仅当前会话保存密钥</div>
+              <div className="font-semibold">仅本次会话保存 API Key</div>
               <div style={{ color: 'var(--vk-text-secondary)' }}>
-                关闭标签页自动清除密钥
+                关闭标签页后自动清除 API Key
               </div>
             </div>
             <AppleSwitch
-              ariaLabel="仅当前会话保存密钥"
+              ariaLabel="仅本次会话保存 API Key"
               checked={Boolean(settings.sessionOnlyKeys)}
               onChange={(val) => updateSettings({ sessionOnlyKeys: val })}
             />
@@ -111,13 +127,7 @@ export function SystemSettingsPanel() {
         {bridge.isDesktop && (
           <>
             <div
-              onClick={() => {
-                const val = !settings.autoStart;
-                updateSettings({ autoStart: val });
-                void bridge.setAutoStart(val).catch((err) => {
-                  setErrMsg(err instanceof Error ? err.message : String(err));
-                });
-              }}
+              onClick={() => handleToggleAutoStart(!settings.autoStart)}
               className="flex items-center justify-between p-3.5 rounded-xl border cursor-pointer select-none"
               style={{ borderColor: 'var(--vk-border)' }}
             >
@@ -125,12 +135,7 @@ export function SystemSettingsPanel() {
               <AppleSwitch
                 ariaLabel="开机自启动"
                 checked={settings.autoStart}
-                onChange={(val) => {
-                  updateSettings({ autoStart: val });
-                  void bridge.setAutoStart(val).catch((err) => {
-                    setErrMsg(err instanceof Error ? err.message : String(err));
-                  });
-                }}
+                onChange={handleToggleAutoStart}
               />
             </div>
 
@@ -159,9 +164,9 @@ export function SystemSettingsPanel() {
               className="flex items-center justify-between p-3.5 rounded-xl border cursor-pointer select-none"
               style={{ borderColor: 'var(--vk-border)' }}
             >
-              <span className="font-semibold">录音时显示置顶悬浮窗</span>
+              <span className="font-semibold">录音时显示悬浮窗</span>
               <AppleSwitch
-                ariaLabel="录音时显示置顶悬浮窗"
+                ariaLabel="录音时显示悬浮窗"
                 checked={settings.showFloatingPill}
                 onChange={(val) => updateSettings({ showFloatingPill: val })}
               />
@@ -195,8 +200,7 @@ export function SystemSettingsPanel() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void applyShortcut();
                 }}
-                className="w-full px-2.5 py-1.5 rounded-lg border bg-transparent font-mono"
-                style={{ borderColor: 'var(--vk-border)' }}
+                className="vk-input w-full px-2.5 py-1.5 rounded-lg font-mono"
               />
             </label>
 
@@ -210,14 +214,15 @@ export function SystemSettingsPanel() {
                 </div>
                 <div style={{ color: 'var(--vk-text-secondary)' }}>
                   {isMac
-                    ? '关闭自启、清空全部本地数据/密钥，并自动把 VoiceKitchen.app 移入废纸篓（已导出文件完整保留）。'
-                    : '关闭开机自启动并删除应用内缓存录音、模板、配置与密钥（已导出文件完整保留）。'}
+                    ? '关闭自启、清空全部本地数据与 API Key，并将 VoiceKitchen.app 移入废纸篓（已导出文件不受影响）。'
+                    : '关闭开机自启动并删除应用内缓存录音、模板、配置与 API Key（已导出文件不受影响）。'}
                 </div>
               </div>
               <button
                 type="button"
-                disabled={purging}
-                onClick={() => void handlePurgeForUninstall()}
+                disabled={purging || isBusy}
+                title={isBusy ? '录音、转写或总结进行中，暂不可清理本地数据' : undefined}
+                onClick={() => setConfirmPurge(true)}
                 className="vk-pressable px-3 py-1.5 rounded-xl font-semibold border shrink-0 disabled:opacity-50"
                 style={{
                   borderColor: 'var(--vk-red)',
@@ -248,6 +253,20 @@ export function SystemSettingsPanel() {
           {statusMsg}
         </div>
       )}
+
+      <AppleConfirmDialog
+        open={confirmPurge}
+        title={isMac ? 'macOS 一键纯净卸载' : '清理全部本地数据'}
+        message={
+          isMac
+            ? '将关闭开机自启动、彻底清空应用内部缓存录音、转写稿、模板、配置与保存的 API Key，并自动把 VoiceKitchen.app 移入废纸篓后退出。（已导出的 WAV / Markdown / PDF 成品文件不受影响）'
+            : '将关闭开机自启动，并删除应用内缓存的录音、转写稿、模板、配置与保存的 API Key。（已导出的 WAV / Markdown / PDF 成品文件不受影响）'
+        }
+        confirmLabel={isMac ? '确认卸载' : '确认清理'}
+        destructive
+        onConfirm={() => void executePurgeForUninstall()}
+        onCancel={() => setConfirmPurge(false)}
+      />
     </motion.div>
   );
 }

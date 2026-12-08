@@ -26,6 +26,7 @@
       MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also remove Voice Kitchen local settings, API keys, cached recordings, and local Whisper models?$\r$\n(Exported WAV / MD / PDF files will NOT be affected.)" /SD IDNO IDNO vk_postuninstall_keep_data
       SetShellVarContext current
       RMDir /r "$APPDATA\VoiceKitchen"
+      RMDir /r "$LOCALAPPDATA\VoiceKitchen"
       RMDir /r "$LOCALAPPDATA\com.voicekitchen.desktop"
       RMDir /r "$APPDATA\com.voicekitchen.desktop"
       SetShellVarContext all

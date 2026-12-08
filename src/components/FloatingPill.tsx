@@ -47,7 +47,14 @@ interface OverlaySyncedState {
   recentSegments: TranscriptSegment[];
   interimSegments?: InterimSegment[];
   pipelineError?: string | null;
+  retranscribingSessionId?: string | null;
   theme?: 'light' | 'dark';
+}
+
+function getSpeakerDotColor(role?: 'me' | 'remote' | 'unknown'): string {
+  if (role === 'me') return 'var(--vk-accent)';
+  if (role === 'unknown') return 'var(--vk-orange)';
+  return 'var(--vk-indigo)';
 }
 
 /**
@@ -68,17 +75,19 @@ export function FloatingPill({
   const isRemoteOverlay = isStandaloneWindow && isTauriEnvironment();
   const localRecentKey = useAppStore((s) => {
     if (isRemoteOverlay) return '';
-    const active = s.sessions.find((item) => item.id === s.activeSessionId);
+    const active = s.sessions.find((item) => item.id === s.activeSessionId) ?? s.sessions[0];
     return (active?.segments.slice(-25) ?? [])
       .map((seg) => `${seg.id}:${seg.text}:${seg.translation ?? ''}`)
       .join('|');
   });
   const localRecentSegments = isRemoteOverlay
     ? []
-    : (useAppStore
-        .getState()
-        .sessions.find((s) => s.id === useAppStore.getState().activeSessionId)
-        ?.segments.slice(-25) ?? []);
+    : ((
+        useAppStore
+          .getState()
+          .sessions.find((s) => s.id === useAppStore.getState().activeSessionId) ??
+        useAppStore.getState().sessions[0]
+      )?.segments.slice(-25) ?? []);
   void localRecentKey;
 
   const pillListRef = useRef<HTMLDivElement | null>(null);
@@ -92,6 +101,9 @@ export function FloatingPill({
     isRemoteOverlay ? 0 : Math.floor(s.recordingDurationMs / 500) * 500,
   );
   const localPipelineError = useRuntimeStore((s) => (isRemoteOverlay ? null : s.pipelineError));
+  const localRetranscribingId = useRuntimeStore((s) =>
+    isRemoteOverlay ? null : s.retranscribingSessionId,
+  );
   const localInterimsMap = useRuntimeStore((s) => (isRemoteOverlay ? EMPTY_INTERIMS : s.interimSegments));
 
   useEffect(() => {
@@ -134,6 +146,9 @@ export function FloatingPill({
   const displayPipelineError = isRemoteOverlay
     ? (syncedState?.pipelineError ?? null)
     : localPipelineError;
+  const isRetranscribing = Boolean(
+    isRemoteOverlay ? syncedState?.retranscribingSessionId : localRetranscribingId,
+  );
 
   const recentSegments = isRemoteOverlay
     ? (syncedState?.recentSegments ?? [])
@@ -209,7 +224,11 @@ export function FloatingPill({
     }
     switch (action) {
       case 'start':
-        await startRecordingSession().catch(() => {});
+        await startRecordingSession().catch((err) => {
+          useRuntimeStore
+            .getState()
+            .setPipelineStatus(null, err instanceof Error ? err.message : String(err));
+        });
         break;
       case 'pause':
         await pauseRecordingSession();
@@ -265,7 +284,7 @@ export function FloatingPill({
       text: source.text,
       translation,
       speakerLabel: source.speakerLabel,
-      isMe: source.speakerRole === 'me',
+      speakerRole: source.speakerRole,
       isLive: source === latestInterim,
     };
   })();
@@ -329,13 +348,13 @@ export function FloatingPill({
             compactSubtitle.translation ? (
               <div
                 className="min-w-0 flex-1 flex flex-col justify-center gap-0.5"
-                title={`${compactSubtitle.speakerLabel}: ${compactSubtitle.text}\n${compactSubtitle.translation}`}
+                title={`${compactSubtitle.speakerLabel}：${compactSubtitle.text}\n${compactSubtitle.translation}`}
               >
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span
                     className="w-1.5 h-1.5 rounded-full shrink-0"
                     style={{
-                      background: compactSubtitle.isMe ? 'var(--vk-accent)' : 'var(--vk-indigo)',
+                      background: getSpeakerDotColor(compactSubtitle.speakerRole),
                     }}
                   />
                   <span
@@ -359,12 +378,12 @@ export function FloatingPill({
             ) : (
               <div
                 className="min-w-0 flex-1 flex items-start gap-1.5"
-                title={`${compactSubtitle.speakerLabel}: ${compactSubtitle.text}`}
+                title={`${compactSubtitle.speakerLabel}：${compactSubtitle.text}`}
               >
                 <span
                   className="w-1.5 h-1.5 rounded-full shrink-0 mt-[6px]"
                   style={{
-                    background: compactSubtitle.isMe ? 'var(--vk-accent)' : 'var(--vk-indigo)',
+                    background: getSpeakerDotColor(compactSubtitle.speakerRole),
                   }}
                 />
                 <span
@@ -400,11 +419,12 @@ export function FloatingPill({
           {recordingStatus === 'idle' ? (
             <button
               type="button"
+              disabled={isRetranscribing}
               onClick={() => void dispatchAction('start')}
-              className="vk-pressable p-1.5 rounded-full text-white"
+              className="vk-pressable p-1.5 rounded-full text-white disabled:opacity-45"
               style={{ background: 'var(--vk-red)' }}
-              title="开始录音"
-              aria-label="开始录音"
+              title={isRetranscribing ? '正在重新转写，完成后可开始录音' : '开始录音'}
+              aria-label={isRetranscribing ? '正在重新转写，暂不可开始录音' : '开始录音'}
             >
               <Mic className="w-3.5 h-3.5" />
             </button>
@@ -493,7 +513,7 @@ export function FloatingPill({
                 }}
               >
                 <Captions className="w-3.5 h-3.5" />
-                实时 STT 字幕
+                实时字幕
               </button>
               <button
                 type="button"
@@ -507,7 +527,7 @@ export function FloatingPill({
                 }}
               >
                 <Languages className="w-3.5 h-3.5" />
-                实时 AI 翻译
+                实时翻译
               </button>
             </div>
 
@@ -545,7 +565,7 @@ export function FloatingPill({
                   <div className="py-4 text-center" style={{ color: 'var(--vk-text-tertiary)' }}>
                     {liveSttEnabled || liveTranslateEnabled
                       ? '等待语音输入，实时字幕将自动浮现…'
-                      : '当前仅录制双轨音频（未开启实时字幕）'}
+                      : '仅录音中（未开启实时字幕）'}
                   </div>
                 ) : (
                   <>
@@ -558,10 +578,10 @@ export function FloatingPill({
                         <span
                           className="font-semibold mr-1.5"
                           style={{
-                            color: seg.speakerRole === 'me' ? 'var(--vk-accent)' : 'var(--vk-indigo)',
+                            color: getSpeakerDotColor(seg.speakerRole),
                           }}
                         >
-                          {seg.speakerLabel}:
+                          {seg.speakerLabel}：
                         </span>
                         <span>{seg.text}</span>
                         {liveTranslateEnabled && seg.translation && (
@@ -577,18 +597,16 @@ export function FloatingPill({
                         className="rounded-xl px-2.5 py-1.5 border border-dashed"
                         style={{
                           background: 'var(--vk-surface-subtle)',
-                          borderColor:
-                            interim.speakerRole === 'me' ? 'var(--vk-accent)' : 'var(--vk-indigo)',
+                          borderColor: getSpeakerDotColor(interim.speakerRole),
                         }}
                       >
                         <span
                           className="font-semibold mr-1.5"
                           style={{
-                            color:
-                              interim.speakerRole === 'me' ? 'var(--vk-accent)' : 'var(--vk-indigo)',
+                            color: getSpeakerDotColor(interim.speakerRole),
                           }}
                         >
-                          {interim.speakerLabel} (实时):
+                          {interim.speakerLabel}（实时）：
                         </span>
                         <span className="opacity-85">{interim.text}</span>
                         {liveTranslateEnabled && interim.translation && (

@@ -1,5 +1,4 @@
 import {
-  getAiProviderMeta,
   resolveAiAudioMultimodal,
   supportsNativeWebSearch,
   AI_PROVIDERS,
@@ -294,7 +293,7 @@ export function resolveAiProvider(
     return {
       key: custom.id,
       baseId,
-      name: custom.name.trim() || '自定义 AI',
+      name: custom.name.trim() || '自定义 Model',
       rawName: custom.name,
       isCustom: true,
       config: { ...custom.config, customFormat: effectiveFormat },
@@ -325,7 +324,7 @@ export function resolveSearchProvider(
     return {
       key: LLM_NATIVE_SEARCH_ID,
       baseType: LLM_NATIVE_SEARCH_ID,
-      name: '大模型原生联网',
+      name: 'Model 原生联网',
       isCustom: false,
       isNative: true,
       config: {
@@ -334,7 +333,7 @@ export function resolveSearchProvider(
         maxResults: 5,
         verified: nativeReady ? true : undefined,
         lastCheckMessage: nativeReady
-          ? '当前 AI 链路中已有模型支持原生联网搜索'
+          ? '当前 Model 链路中已有模型支持原生联网搜索'
           : undefined,
       },
     };
@@ -417,7 +416,7 @@ export function listAllAiProviders(
     return {
       key: c.id,
       baseId,
-      name: c.name.trim() || '自定义大模型',
+      name: c.name.trim() || '自定义 Model',
       rawName: c.name,
       isCustom: true,
       config: { ...c.config, customFormat: effectiveFormat },
@@ -461,17 +460,15 @@ export function getEffectiveSttChain(
     if (seen.has(key)) continue;
     seen.add(key);
     const entry = resolveSttProvider(state, key);
-    if (entry && isSttConfigComplete(entry.baseId, entry.config, isDesktop)) {
+    if (
+      entry &&
+      (isDesktop || (entry.baseId !== 'local-whisper' && entry.baseId !== 'local-command')) &&
+      isSttEntryFailoverEligible(entry, isDesktop)
+    ) {
       resolved.push(entry);
     }
   }
-  if (resolved.length > 0) return resolved;
-
-  const fallback = resolveSttProvider(state, state.activeSttId);
-  if (fallback && isSttConfigComplete(fallback.baseId, fallback.config, isDesktop)) {
-    return [fallback];
-  }
-  return [];
+  return resolved;
 }
 
 export function getEffectiveAiChain(
@@ -485,17 +482,15 @@ export function getEffectiveAiChain(
     if (seen.has(key)) continue;
     seen.add(key);
     const entry = resolveAiProvider(state, key);
-    if (entry && isAiConfigComplete(entry.baseId, entry.config, isDesktop)) {
+    if (
+      entry &&
+      (isDesktop || entry.baseId !== 'claude-code-mcp') &&
+      isAiEntryFailoverEligible(entry, isDesktop)
+    ) {
       resolved.push(entry);
     }
   }
-  if (resolved.length > 0) return resolved;
-
-  const fallback = resolveAiProvider(state, state.activeAiId);
-  if (fallback && isAiConfigComplete(fallback.baseId, fallback.config, isDesktop)) {
-    return [fallback];
-  }
-  return [];
+  return resolved;
 }
 
 export function getEffectiveSearchChain(
@@ -508,34 +503,11 @@ export function getEffectiveSearchChain(
     if (seen.has(key)) continue;
     seen.add(key);
     const entry = resolveSearchProvider(state, key, isDesktop);
-    if (entry && isSearchConfigComplete(entry.baseType, entry.config, state, isDesktop)) {
+    if (entry && isSearchEntryFailoverEligible(entry, state, isDesktop)) {
       resolved.push(entry);
     }
   }
-  if (resolved.length > 0) return resolved;
-
-  const legacy = state.settings.webSearch;
-  if (
-    state.searchFailoverChain.length === 0 &&
-    legacy &&
-    isSearchConfigComplete(legacy.externalProvider, legacy)
-  ) {
-    const meta = getExternalSearchProviderMeta(legacy.externalProvider);
-    return [
-      {
-        key: legacy.externalProvider,
-        baseType: legacy.externalProvider,
-        name: meta.name,
-        isCustom: false,
-        config: {
-          apiKey: legacy.apiKey,
-          endpoint: legacy.endpoint,
-          maxResults: legacy.maxResults,
-        },
-      },
-    ];
-  }
-  return [];
+  return resolved;
 }
 
 export function toWebSearchSettings(
@@ -564,31 +536,43 @@ export function resolvePrimarySttDisplay(
   state: ProviderStoreSlice,
   isDesktop: boolean,
 ): {
+  status: 'ready' | 'disabled' | 'unconfigured';
+  ready: boolean;
   name: string;
   isLocal: boolean;
   backupCount: number;
   baseId: SttProviderId;
 } {
+  if (!state.sttEnabled) {
+    return {
+      status: 'disabled',
+      ready: false,
+      name: '已停用',
+      isLocal: false,
+      backupCount: 0,
+      baseId: state.activeSttId,
+    };
+  }
   const chain = getEffectiveSttChain(state, isDesktop);
   if (chain.length > 0) {
     const head = chain[0];
     const isLocal = !head.isCustom && isLocalSttProvider(head.baseId);
     return {
+      status: 'ready',
+      ready: true,
       name: head.name,
       isLocal,
       backupCount: Math.max(0, chain.length - 1),
       baseId: head.baseId,
     };
   }
-  const fallback = resolveSttProvider(state, state.activeSttId);
-  const baseId = fallback?.baseId ?? state.activeSttId;
-  const meta = getSttProviderMeta(baseId);
-  const isLocal = !fallback?.isCustom && isLocalSttProvider(baseId);
   return {
-    name: fallback?.name ?? meta.name,
-    isLocal,
+    status: 'unconfigured',
+    ready: false,
+    name: '未配置',
+    isLocal: false,
     backupCount: 0,
-    baseId,
+    baseId: state.activeSttId,
   };
 }
 
@@ -596,17 +580,32 @@ export function resolvePrimaryAiDisplay(
   state: ProviderStoreSlice,
   isDesktop: boolean,
 ): {
+  status: 'ready' | 'disabled' | 'unconfigured';
+  ready: boolean;
   name: string;
   isLocal: boolean;
   aiMultimodal: boolean;
   backupCount: number;
   baseId: AiProviderId;
 } {
+  if (!state.aiEnabled) {
+    return {
+      status: 'disabled',
+      ready: false,
+      name: '已停用',
+      isLocal: false,
+      aiMultimodal: false,
+      backupCount: 0,
+      baseId: state.activeAiId,
+    };
+  }
   const chain = getEffectiveAiChain(state, isDesktop);
   if (chain.length > 0) {
     const head = chain[0];
     const isLocal = !head.isCustom && isLocalAiProvider(head.baseId);
     return {
+      status: 'ready',
+      ready: true,
       name: head.name,
       isLocal,
       aiMultimodal: head.aiMultimodal,
@@ -614,15 +613,13 @@ export function resolvePrimaryAiDisplay(
       baseId: head.baseId,
     };
   }
-  const fallback = resolveAiProvider(state, state.activeAiId);
-  const baseId = fallback?.baseId ?? state.activeAiId;
-  const meta = getAiProviderMeta(baseId);
-  const isLocal = !fallback?.isCustom && isLocalAiProvider(baseId);
   return {
-    name: fallback?.name ?? meta.name,
-    isLocal,
-    aiMultimodal: fallback?.aiMultimodal ?? false,
+    status: 'unconfigured',
+    ready: false,
+    name: '未配置',
+    isLocal: false,
+    aiMultimodal: false,
     backupCount: 0,
-    baseId,
+    baseId: state.activeAiId,
   };
 }

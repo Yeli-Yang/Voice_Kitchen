@@ -257,7 +257,7 @@ export async function fetchProviderModels(
   }
   const endpoints = deriveModelsEndpoints(providerId, config);
   if (endpoints.length === 0) {
-    throw new Error(`当前服务商 (${meta.name}) 暂不支持通过 API 拉取模型列表`);
+    throw new Error(`当前服务商 (${meta.name}) 暂不支持自动拉取模型列表`);
   }
 
   let lastErr: Error | null = null;
@@ -274,7 +274,7 @@ export async function fetchProviderModels(
     try {
       const models = parseDiscoveredModels(providerId, resp.bodyText, ep.kind);
       if (models.length === 0) {
-        lastErr = new Error('端点返回成功但未解析到可用对话模型');
+        lastErr = new Error('Endpoint 返回成功但未解析到可用对话模型');
         continue;
       }
       return models;
@@ -333,15 +333,15 @@ export async function probeModelAudioMultimodal(
   if (format === 'claude' || format === 'mcp') {
     return {
       supported: false,
-      detail: `${meta.name} 当前协议不支持直传音频多模态（将自动使用 STT 转写后文本总结）`,
+      detail: `${meta.name} 当前协议不支持音频多模态直传（将使用 STT 转写稿生成总结）`,
     };
   }
   if (meta.requiresKey && !config.apiKey.trim()) {
-    throw new Error(`请先填写 ${meta.name} 的 API Key 再实测音频多模态能力`);
+    throw new Error(`请先填写 ${meta.name} 的 API Key 再检测音频多模态能力`);
   }
   const targetModel = config.model.trim();
   if (!targetModel) {
-    throw new Error('请先输入模型名称，或从端点拉取并选择模型后再实测音频能力');
+    throw new Error('请先填写模型名称后再检测音频能力');
   }
 
   // 生成 0.25s 16kHz 极小静音测试 WAV
@@ -360,7 +360,7 @@ export async function probeModelAudioMultimodal(
     );
     return {
       supported: true,
-      detail: `实测通过：模型「${targetModel}」支持直传 WAV 音频多模态`,
+      detail: `实测通过：模型「${targetModel}」支持音频多模态直传`,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

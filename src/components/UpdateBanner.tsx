@@ -50,7 +50,7 @@ export function UpdateBanner() {
               className="px-2 py-0.5 rounded-full text-[10px] font-medium"
               style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
             >
-              Web 站点已就绪
+              Web 版已就绪
             </span>
           )}
         </div>
@@ -95,14 +95,16 @@ export function UpdateBanner() {
         {info.canOneClickUpdate ? (
           <button
             type="button"
-            disabled={updating || (isRecording && info.source === 'desktop-github')}
-            title={isRecording && info.source === 'desktop-github' ? '录音结束后可执行桌面端安装更新' : undefined}
+            disabled={updating || isRecording}
+            title={isRecording ? '请先停止录音后再更新' : undefined}
             onClick={() => void runSharedOneClickUpdate(info)}
             className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1 disabled:opacity-50"
             style={{ background: 'var(--vk-accent)' }}
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${updating ? 'animate-spin' : ''}`} />
-            {updating ? '更新中…' : info.source === 'web-deploy' ? '一键刷新更新' : '一键下载安装'}
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${updating ? 'animate-spin motion-reduce:animate-none' : ''}`}
+            />
+            {updating ? '更新中…' : info.source === 'web-deploy' ? '立即刷新更新' : '立即下载安装'}
           </button>
         ) : (
           info.releaseUrl && (
@@ -113,7 +115,7 @@ export function UpdateBanner() {
               style={{ background: 'var(--vk-accent)' }}
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              前往 GitHub 查看新版
+              前往 GitHub 查看
             </button>
           )
         )}
@@ -136,7 +138,7 @@ export function UpdateBanner() {
             dismissUpdate(info.latestVersion);
             setDismissedVersion(info.latestVersion);
           }}
-          className="p-1.5 rounded-lg opacity-70 hover:opacity-100"
+          className="vk-pressable p-1.5 rounded-lg opacity-70 hover:opacity-100"
         >
           <X className="w-3.5 h-3.5" />
         </button>

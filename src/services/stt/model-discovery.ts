@@ -167,12 +167,12 @@ export async function fetchSttProviderModels(
   }
 
   if (providerId === 'faster-whisper' && !config.endpoint.trim()) {
-    throw new Error('请先填写本地 HTTP 服务地址（例如 http://127.0.0.1:8000/v1/audio/transcriptions）后再拉取模型');
+    throw new Error('请先填写本地 HTTP Endpoint（例如 http://127.0.0.1:8000/v1/audio/transcriptions）后再拉取模型');
   }
 
   const endpoint = deriveSttModelsEndpoint(providerId, config);
   if (!endpoint) {
-    throw new Error(`${meta.name} 不支持从端点拉取模型列表`);
+    throw new Error(`${meta.name} 不支持从 Endpoint 拉取模型列表`);
   }
 
   if (meta.requiresKey && !config.apiKey.trim()) {
@@ -191,7 +191,7 @@ export async function fetchSttProviderModels(
 
   const models = parseSttDiscoveredModels(providerId, resp.bodyText, endpoint.kind);
   if (models.length === 0) {
-    throw new Error('端点返回的模型列表为空，可直接手动输入模型名称');
+    throw new Error('Endpoint 未返回模型列表，请手动输入模型名称');
   }
   return models;
 }

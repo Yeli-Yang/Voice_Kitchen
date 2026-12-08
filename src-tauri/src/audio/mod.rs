@@ -2,7 +2,7 @@ pub mod macos_loopback;
 pub mod vad;
 pub mod windows_loopback;
 
-use crate::storage::session_dir_checked;
+use crate::storage::{atomic_write_bytes, data_root_dir, session_dir_checked};
 use crate::AppRuntimeState;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -17,9 +17,29 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
-use vad::{downsample_48k_box_to_16k, DualChannelVad, VadChannel, VadEmittedChunk};
+use vad::{DualChannelVad, VadChannel, VadEmittedChunk};
 
+pub const RECORDING_SAMPLE_RATE: u32 = 16000;
 pub const MAX_RECORDING_DURATION_MS: u64 = 2 * 60 * 60 * 1000;
+
+fn write_active_recording_marker(session_id: &str) {
+    let started_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let payload = serde_json::json!({
+        "sessionId": session_id,
+        "pid": std::process::id(),
+        "startedAt": started_at
+    });
+    if let Ok(text) = serde_json::to_string(&payload) {
+        let _ = atomic_write_bytes(&data_root_dir().join("active_recording.json"), text.as_bytes());
+    }
+}
+
+fn clear_active_recording_marker() {
+    let _ = fs::remove_file(data_root_dir().join("active_recording.json"));
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,19 +169,19 @@ impl ActiveSessionBuffer {
         total.saturating_sub(self.paused_accum_ms.saturating_add(current_pause))
     }
 
-    /// 将环形采集队列流式写入磁盘 WAV；当双路速率不均衡超过 200ms 时对短轨道自动补静音帧，避免错位与内存累积
+    /// 将 16kHz 环形采集队列流式写入磁盘 WAV；当双路速率不均衡超过 200ms 时对短轨道自动补静音帧，避免错位与内存累积
     pub fn flush_audio_frames(&mut self, flush_all: bool) -> Result<(), String> {
         let count = if flush_all {
             self.write_mic.len().max(self.write_sys.len())
-        } else if !self.capture_mic || (self.mic_frames_seen == 0 && self.write_sys.len() > 48000) {
+        } else if !self.capture_mic || (self.mic_frames_seen == 0 && self.write_sys.len() > 16000) {
             self.write_sys.len()
-        } else if !self.capture_system || (self.sys_frames_seen == 0 && self.write_mic.len() > 48000) {
+        } else if !self.capture_system || (self.sys_frames_seen == 0 && self.write_mic.len() > 16000) {
             self.write_mic.len()
         } else {
             let common = self.write_mic.len().min(self.write_sys.len());
             let max_len = self.write_mic.len().max(self.write_sys.len());
-            if max_len > common + 9600 {
-                max_len - 4800
+            if max_len > common + 3200 {
+                max_len - 1600
             } else {
                 common
             }
@@ -260,6 +280,7 @@ impl AudioCaptureManager {
         let was_paused = self.paused.load(Ordering::SeqCst);
         self.running.store(false, Ordering::SeqCst);
         self.generation.fetch_add(1, Ordering::SeqCst);
+        clear_active_recording_marker();
         let (tail_in_mic, tail_in_sys) = self.drain_incoming_samples();
 
         let mut session_buf = {
@@ -288,13 +309,11 @@ impl AudioCaptureManager {
 
         let mut emitted_chunks: Vec<VadEmittedChunk> = Vec::new();
         if app.is_some() {
-            let drain_mic_len = (buf.pending_mic.len() / 3) * 3;
-            let drain_sys_len = (buf.pending_sys.len() / 3) * 3;
-            let mic_tail: Vec<f32> = buf.pending_mic.drain(..drain_mic_len).collect();
-            let sys_tail: Vec<f32> = buf.pending_sys.drain(..drain_sys_len).collect();
-            let mic_16k = downsample_48k_box_to_16k(&mic_tail);
-            let sys_16k = downsample_48k_box_to_16k(&sys_tail);
-            emitted_chunks.extend(buf.vad.push(&mic_16k, &sys_16k, duration_ms));
+            let mic_16k: Vec<f32> = std::mem::take(&mut buf.pending_mic);
+            let sys_16k: Vec<f32> = std::mem::take(&mut buf.pending_sys);
+            if !mic_16k.is_empty() || !sys_16k.is_empty() {
+                emitted_chunks.extend(buf.vad.push(&mic_16k, &sys_16k, duration_ms));
+            }
             emitted_chunks.extend(buf.vad.flush(duration_ms));
         }
 
@@ -329,7 +348,11 @@ impl AudioCaptureManager {
     }
 }
 
-pub fn resample_to_48k_mono(samples: &[f32], src_rate: u32, src_channels: usize) -> Vec<f32> {
+/// 将任意输入采样率与声道数的 PCM 采样抗混叠降采样为统一 16kHz 单声道 f32：
+/// - 16kHz 输入（如蓝牙 HFP）：零重采样直通
+/// - 48kHz 输入（最常见系统/麦克风采集）：3-tap 低通加权 [0.25, 0.5, 0.25] 抽取防混叠
+/// - 其余高采样率（如 44.1kHz / 96kHz）：按目标步长做窗口均值抗混叠重采样
+pub fn resample_to_16k_mono(samples: &[f32], src_rate: u32, src_channels: usize) -> Vec<f32> {
     if samples.is_empty() || src_channels == 0 {
         return Vec::new();
     }
@@ -339,18 +362,44 @@ pub fn resample_to_48k_mono(samples: &[f32], src_rate: u32, src_channels: usize)
         let sum: f32 = frame.iter().copied().sum();
         mono.push(sum / src_channels as f32);
     }
-    if src_rate == 48000 || mono.is_empty() {
+    if src_rate == RECORDING_SAMPLE_RATE || mono.is_empty() {
         return mono;
     }
-    let ratio = src_rate as f64 / 48000.0;
+    if src_rate == 48000 {
+        let out_len = mono.len() / 3;
+        let mut out = Vec::with_capacity(out_len);
+        for i in 0..out_len {
+            let base = i * 3;
+            let s = mono[base] * 0.25 + mono[base + 1] * 0.5 + mono[base + 2] * 0.25;
+            out.push(s);
+        }
+        return out;
+    }
+    let ratio = src_rate as f64 / RECORDING_SAMPLE_RATE as f64;
     let out_len = ((mono.len() as f64) / ratio).max(1.0) as usize;
     let mut out = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        let pos = i as f64 * ratio;
-        let idx = (pos.floor() as usize).min(mono.len() - 1);
-        let next = (idx + 1).min(mono.len() - 1);
-        let frac = (pos - idx as f64) as f32;
-        out.push(mono[idx] * (1.0 - frac) + mono[next] * frac);
+    if ratio > 1.0 {
+        // 降采样：窗口均值低通抗混叠，防止 44.1kHz / 96kHz 抽点产生高频混叠杂音
+        for i in 0..out_len {
+            let start = (i as f64 * ratio).floor() as usize;
+            let end = (((i + 1) as f64 * ratio).ceil() as usize).min(mono.len());
+            if start >= mono.len() {
+                out.push(*mono.last().unwrap_or(&0.0));
+                continue;
+            }
+            let slice_end = end.max(start + 1).min(mono.len());
+            let slice = &mono[start..slice_end];
+            let sum: f32 = slice.iter().copied().sum();
+            out.push(sum / slice.len() as f32);
+        }
+    } else {
+        for i in 0..out_len {
+            let pos = i as f64 * ratio;
+            let idx = (pos.floor() as usize).min(mono.len() - 1);
+            let next = (idx + 1).min(mono.len() - 1);
+            let frac = (pos - idx as f64) as f32;
+            out.push(mono[idx] * (1.0 - frac) + mono[next] * frac);
+        }
     }
     out
 }
@@ -438,7 +487,7 @@ pub fn build_input_stream_for_format(
             device.build_input_stream(
                 &cfg,
                 move |data: &[f32], _| {
-                    let resampled = resample_to_48k_mono(data, rate, channels);
+                    let resampled = resample_to_16k_mono(data, rate, channels);
                     push_captured_samples(&mgr_cb, generation, is_mic, &resampled);
                 },
                 err_cb,
@@ -454,7 +503,7 @@ pub fn build_input_stream_for_format(
                         .iter()
                         .map(|&s| s as f32 / i16::MAX as f32)
                         .collect();
-                    let resampled = resample_to_48k_mono(&floats, rate, channels);
+                    let resampled = resample_to_16k_mono(&floats, rate, channels);
                     push_captured_samples(&mgr_cb, generation, is_mic, &resampled);
                 },
                 err_cb,
@@ -470,7 +519,7 @@ pub fn build_input_stream_for_format(
                         .iter()
                         .map(|&s| (s as f32 / u16::MAX as f32) * 2.0 - 1.0)
                         .collect();
-                    let resampled = resample_to_48k_mono(&floats, rate, channels);
+                    let resampled = resample_to_16k_mono(&floats, rate, channels);
                     push_captured_samples(&mgr_cb, generation, is_mic, &resampled);
                 },
                 err_cb,
@@ -567,7 +616,7 @@ pub async fn start_audio_capture(
             let wav_path = session_dir.join("audio.wav");
             let spec = WavSpec {
                 channels: 2,
-                sample_rate: 48000,
+                sample_rate: RECORDING_SAMPLE_RATE,
                 bits_per_sample: 16,
                 sample_format: SampleFormat::Int,
             };
@@ -647,6 +696,8 @@ pub async fn start_audio_capture(
             return Err(e);
         }
 
+        write_active_recording_marker(&session_id);
+
         // 定期将无锁前置缓冲搬运至落盘 WAV、刷新文件头、发射实时电平并通过双轨独立 VAD 按句封片发送
         let mgr_tick = mgr.clone();
         std::thread::spawn(move || {
@@ -666,14 +717,10 @@ pub async fn start_audio_capture(
                         if let Ok(mut guard) = mgr_tick.buffer.lock() {
                             if let Some(buf) = guard.as_mut() {
                                 let dur = buf.active_duration_ms(true);
-                                let mic_take = (buf.pending_mic.len() / 3) * 3;
-                                let sys_take = (buf.pending_sys.len() / 3) * 3;
+                                let mic_16k: Vec<f32> = std::mem::take(&mut buf.pending_mic);
+                                let sys_16k: Vec<f32> = std::mem::take(&mut buf.pending_sys);
                                 let mut chunks = Vec::new();
-                                if mic_take > 0 || sys_take > 0 {
-                                    let mic_48k: Vec<f32> = buf.pending_mic.drain(..mic_take).collect();
-                                    let sys_48k: Vec<f32> = buf.pending_sys.drain(..sys_take).collect();
-                                    let mic_16k = downsample_48k_box_to_16k(&mic_48k);
-                                    let sys_16k = downsample_48k_box_to_16k(&sys_48k);
+                                if !mic_16k.is_empty() || !sys_16k.is_empty() {
                                     chunks.extend(buf.vad.push(&mic_16k, &sys_16k, dur));
                                 }
                                 chunks.extend(buf.vad.flush(dur));
@@ -732,13 +779,13 @@ pub async fn start_audio_capture(
                             }
                         }
                         if !buf.pending_mic.is_empty() {
-                            let tail_mic = &buf.pending_mic[buf.pending_mic.len().saturating_sub(2400)..];
+                            let tail_mic = &buf.pending_mic[buf.pending_mic.len().saturating_sub(800)..];
                             buf.last_mic_rms = (compute_rms(tail_mic) * 5.0).min(1.0);
                         } else {
                             buf.last_mic_rms *= 0.72;
                         }
                         if !buf.pending_sys.is_empty() {
-                            let tail_sys = &buf.pending_sys[buf.pending_sys.len().saturating_sub(2400)..];
+                            let tail_sys = &buf.pending_sys[buf.pending_sys.len().saturating_sub(800)..];
                             buf.last_sys_rms = (compute_rms(tail_sys) * 5.0).min(1.0);
                         } else {
                             buf.last_sys_rms *= 0.72;
@@ -750,13 +797,9 @@ pub async fn start_audio_capture(
                             duration_ms: duration_ms.min(MAX_RECORDING_DURATION_MS),
                         });
 
-                        let mic_take = (buf.pending_mic.len() / 3) * 3;
-                        let sys_take = (buf.pending_sys.len() / 3) * 3;
-                        if mic_take > 0 || sys_take > 0 {
-                            let mic_48k: Vec<f32> = buf.pending_mic.drain(..mic_take).collect();
-                            let sys_48k: Vec<f32> = buf.pending_sys.drain(..sys_take).collect();
-                            let mic_16k = downsample_48k_box_to_16k(&mic_48k);
-                            let sys_16k = downsample_48k_box_to_16k(&sys_48k);
+                        if !buf.pending_mic.is_empty() || !buf.pending_sys.is_empty() {
+                            let mic_16k: Vec<f32> = std::mem::take(&mut buf.pending_mic);
+                            let sys_16k: Vec<f32> = std::mem::take(&mut buf.pending_sys);
 
                             if buf.stream_pcm_enabled && !buf.limit_reached {
                                 if !mic_16k.is_empty() {
@@ -883,7 +926,7 @@ pub async fn stop_audio_capture(
 #[cfg(test)]
 mod tests {
     use super::{
-        is_headphone_device_name, resample_to_48k_mono, should_reconnect_device, DeviceSignature,
+        is_headphone_device_name, resample_to_16k_mono, should_reconnect_device, DeviceSignature,
         MAX_RECORDING_DURATION_MS,
     };
 
@@ -916,10 +959,22 @@ mod tests {
     }
 
     #[test]
-    fn resamples_bluetooth_hfp_16k_mono_to_48k() {
-        let input = vec![0.25_f32; 160];
-        let out = resample_to_48k_mono(&input, 16000, 1);
-        assert_eq!(out.len(), 480);
+    fn resamples_to_16k_mono_across_rates() {
+        // 16kHz Bluetooth HFP passthrough
+        let hfp = vec![0.25_f32; 160];
+        let out_hfp = resample_to_16k_mono(&hfp, 16000, 1);
+        assert_eq!(out_hfp.len(), 160);
+
+        // 48kHz stereo -> 16kHz mono (3:1 anti-aliased decimation)
+        let stereo_48k = vec![0.5_f32; 480 * 2];
+        let out_48k = resample_to_16k_mono(&stereo_48k, 48000, 2);
+        assert_eq!(out_48k.len(), 160);
+        assert!((out_48k[0] - 0.5).abs() < 1e-5);
+
+        // 44.1kHz mono -> ~16kHz mono
+        let mono_44k = vec![0.3_f32; 4410];
+        let out_44k = resample_to_16k_mono(&mono_44k, 44100, 1);
+        assert!((out_44k.len() as i32 - 1600).abs() <= 2);
     }
 
     #[test]

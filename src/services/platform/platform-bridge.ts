@@ -62,12 +62,15 @@ export interface PlatformBridge {
   readSessionSummary: (sessionId: string) => Promise<{
     summaryMarkdown: string;
     summaryTemplateId?: string;
+    summaryTemplateName?: string;
+    summaryMode?: 'audio-multimodal' | 'transcript-text' | 'mcp-agent';
     summaryTargetLanguage?: string;
     updatedAt?: number;
   } | null>;
   exportSessionWav: (sessionId: string, filename: string, wavPath?: string) => Promise<boolean>;
   getPlaybackAudioUrl: (sessionId: string, wavPath?: string) => Promise<string | null>;
   readSessionWav16k: (sessionId: string) => Promise<Uint8Array | null>;
+  readSessionWavBlob?: (sessionId: string) => Promise<Blob | null>;
   readSessionWav16kStereo: (
     sessionId: string,
   ) => Promise<{ micSamples: Float32Array; sysSamples: Float32Array; hasStereo: boolean } | null>;
@@ -302,7 +305,7 @@ export async function listOrphanWavChunkSessionIds(): Promise<string[]> {
 
 export async function recoverOrphanWavSessionFromBrowserDb(
   sessionId: string,
-  sampleRate = 48000,
+  sampleRate = 16000,
 ): Promise<{ wavSizeBytes: number; durationMs: number } | null> {
   if (typeof indexedDB === 'undefined') return null;
   const chunks = await loadWavChunksFromBrowserDb(sessionId);
@@ -312,7 +315,7 @@ export async function recoverOrphanWavSessionFromBrowserDb(
     await clearWavChunksFromBrowserDb(sessionId);
     return null;
   }
-  const rate = sampleRate > 0 ? sampleRate : 48000;
+  const rate = sampleRate > 0 ? sampleRate : 16000;
   const header = buildStereoWavHeader(totalPcmBytes, rate);
   const wavBlob = new Blob([header.buffer as ArrayBuffer, ...chunks], { type: 'audio/wav' });
   await saveWavBlobToBrowserDb(sessionId, wavBlob);
@@ -370,7 +373,7 @@ export async function loadSessionWavBlobFromBrowserDb(
   let rate = sampleRate && sampleRate > 0 ? sampleRate : 0;
   if (!rate) {
     const sessions = await loadAllSessionsFromBrowserDb().catch(() => []);
-    rate = sessions.find((s) => s.id === sessionId)?.sampleRate || 48000;
+    rate = sessions.find((s) => s.id === sessionId)?.sampleRate || 16000;
   }
   const header = buildStereoWavHeader(totalPcmBytes, rate);
   return new Blob([header.buffer as ArrayBuffer, ...chunks], { type: 'audio/wav' });
@@ -411,5 +414,5 @@ export function triggerBrowserDownload(
 }
 
 export function createPlaceholderWav(): Uint8Array {
-  return encodeStereoWav(new Float32Array(480), new Float32Array(480), 48000);
+  return encodeStereoWav(new Float32Array(160), new Float32Array(160), 16000);
 }

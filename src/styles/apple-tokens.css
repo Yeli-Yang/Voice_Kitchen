@@ -361,6 +361,10 @@ button:focus-visible {
   cursor: pointer;
 }
 
+.vk-pressable:disabled {
+  cursor: not-allowed;
+}
+
 .vk-pressable:active:not(:disabled) {
   transform: scale(0.97);
 }

@@ -66,17 +66,21 @@ export function evaluateStoreCapabilities(
   const aiMultimodal = primaryAi ? primaryAi.aiMultimodal : false;
   const claudeMcpEnabled = Boolean(primaryAi && primaryAi.baseId === 'claude-code-mcp');
 
-  let modeLabel = '纯录音模式（WAV 双轨离线保存）';
+  let modeLabel = '纯录音模式（16kHz 双轨 WAV）';
   if (sttReady && aiReady) {
-    modeLabel = aiMultimodal ? '全能模式（STT 字幕 + 音频多模态 AI）' : '全能模式（STT 字幕 + 文本 AI）';
+    modeLabel = aiMultimodal
+      ? '全能模式（STT + 音频多模态 Model）'
+      : '全能模式（STT + 文本 Model）';
   } else if (sttReady) {
-    modeLabel = '仅 STT 模式（实时字幕 + MD 导出）';
+    modeLabel = '仅 STT 模式（实时字幕 + Markdown 导出）';
   } else if (aiReady && aiMultimodal) {
-    modeLabel = '直传音频 AI 模式（无需 STT 即可实时翻译与总结）';
+    modeLabel = '音频多模态 Model 模式（直传音频翻译与总结）';
   } else if (claudeMcpEnabled) {
-    modeLabel = 'MCP 协同模式（本地连接 Claude Code / Agent）';
+    modeLabel = 'MCP 协同模式（本地 Agent 联动）';
   } else if (aiReady) {
-    modeLabel = 'AI 已配（纯文本模型，建议启用本地 Whisper 配合）';
+    modeLabel = isDesktop
+      ? '仅 Model 模式（纯文本，建议配置本地 Whisper 或云端 STT）'
+      : '仅 Model 模式（纯文本，建议配置 STT）';
   }
 
   return {
@@ -168,7 +172,6 @@ interface AppState {
     clearTranslation?: boolean,
   ) => void;
   updateSegmentText: (sessionId: string, segmentId: string, text: string, translation?: string) => void;
-  updateSegmentSpeaker: (sessionId: string, segmentId: string, speakerId: string, speakerLabel: string) => void;
   updateSegmentTranslation: (sessionId: string, segmentId: string, translation: string) => void;
   clearSegmentPendingTranslation: (sessionId: string, segmentId: string) => void;
   updateSessionSummary: (
@@ -186,8 +189,6 @@ interface AppState {
     },
   ) => void;
   renameSpeaker: (sessionId: string, speakerId: string, newName: string) => void;
-  mergeSpeakers: (sessionId: string, fromSpeakerId: string, toSpeakerId: string) => void;
-  registerSpeakerName: (sessionId: string, speakerId: string, defaultLabel: string) => void;
   deleteSession: (sessionId: string) => void;
   clearSessions: (keepIds?: string[]) => void;
 }
@@ -287,7 +288,7 @@ export const useAppStore = create<AppState>()(
             ...state.customAiProviders,
             {
               id,
-              name: customName?.trim() || `自定义 AI ${state.customAiProviders.length + 1}`,
+              name: customName?.trim() || `自定义 Model ${state.customAiProviders.length + 1}`,
               format,
               config: {
                 enabled: true,
@@ -424,23 +425,26 @@ export const useAppStore = create<AppState>()(
           const headKey = deduped.find((k) => k !== LLM_NATIVE_SEARCH_ID) ?? deduped[0];
           const customHead = state.customSearchProviders.find((c) => c.id === headKey);
           const builtinHead = EXTERNAL_SEARCH_PROVIDERS.find((p) => p.id === headKey);
-          const nextWebSearch = customHead
-            ? {
-                ...state.settings.webSearch,
-                externalProvider: customHead.baseType,
-                apiKey: customHead.config.apiKey,
-                endpoint: customHead.config.endpoint,
-                maxResults: customHead.config.maxResults || 5,
-              }
-            : builtinHead
-              ? {
-                  ...state.settings.webSearch,
-                  externalProvider: builtinHead.id,
-                  apiKey: state.searchConfigs[builtinHead.id].apiKey,
-                  endpoint: state.searchConfigs[builtinHead.id].endpoint,
-                  maxResults: state.searchConfigs[builtinHead.id].maxResults || 5,
-                }
-              : state.settings.webSearch;
+          const nextWebSearch =
+            deduped.length === 0
+              ? { ...DEFAULT_WEB_SEARCH_SETTINGS }
+              : customHead
+                ? {
+                    ...state.settings.webSearch,
+                    externalProvider: customHead.baseType,
+                    apiKey: customHead.config.apiKey,
+                    endpoint: customHead.config.endpoint,
+                    maxResults: customHead.config.maxResults || 5,
+                  }
+                : builtinHead
+                  ? {
+                      ...state.settings.webSearch,
+                      externalProvider: builtinHead.id,
+                      apiKey: state.searchConfigs[builtinHead.id].apiKey,
+                      endpoint: state.searchConfigs[builtinHead.id].endpoint,
+                      maxResults: state.searchConfigs[builtinHead.id].maxResults || 5,
+                    }
+                  : state.settings.webSearch;
           return {
             searchFailoverChain: deduped,
             settings: {
@@ -460,7 +464,6 @@ export const useAppStore = create<AppState>()(
         captureMicAudio: true,
         liveSttEnabled: true,
         liveStreamingSttEnabled: true,
-        offlineVoiceprintEnabled: true,
         liveTranslateEnabled: false,
         sourceLanguage: 'auto',
         targetLanguage: 'zh-CN',
@@ -672,21 +675,6 @@ export const useAppStore = create<AppState>()(
               : s,
           ),
         })),
-      updateSegmentSpeaker: (sessionId, segmentId, speakerId, speakerLabel) =>
-        set((state) => ({
-          sessions: state.sessions.map((s) =>
-            s.id === sessionId
-              ? {
-                  ...s,
-                  segments: s.segments.map((seg) =>
-                    seg.id === segmentId
-                      ? { ...seg, speakerId, speakerLabel }
-                      : seg,
-                  ),
-                }
-              : s,
-          ),
-        })),
       updateSegmentTranslation: (sessionId, segmentId, translation) =>
         set((state) => ({
           sessions: state.sessions.map((s) =>
@@ -749,45 +737,6 @@ export const useAppStore = create<AppState>()(
                   segments: s.segments.map((seg) =>
                     seg.speakerId === speakerId ? { ...seg, speakerLabel: newName } : seg,
                   ),
-                }
-              : s,
-          ),
-        })),
-      mergeSpeakers: (sessionId, fromSpeakerId, toSpeakerId) =>
-        set((state) => {
-          if (!fromSpeakerId || !toSpeakerId || fromSpeakerId === toSpeakerId) return state;
-          return {
-            sessions: state.sessions.map((s) => {
-              if (s.id !== sessionId) return s;
-              const targetLabel =
-                s.speakerNames[toSpeakerId] ??
-                s.segments.find((seg) => seg.speakerId === toSpeakerId)?.speakerLabel ??
-                toSpeakerId;
-              const targetRole =
-                s.segments.find((seg) => seg.speakerId === toSpeakerId)?.speakerRole ??
-                (toSpeakerId === 'me' ? 'me' : 'remote');
-              const nextSpeakerNames = { ...s.speakerNames };
-              delete nextSpeakerNames[fromSpeakerId];
-              nextSpeakerNames[toSpeakerId] = targetLabel;
-              return {
-                ...s,
-                speakerNames: nextSpeakerNames,
-                segments: s.segments.map((seg) =>
-                  seg.speakerId === fromSpeakerId
-                    ? { ...seg, speakerId: toSpeakerId, speakerLabel: targetLabel, speakerRole: targetRole }
-                    : seg,
-                ),
-              };
-            }),
-          };
-        }),
-      registerSpeakerName: (sessionId, speakerId, defaultLabel) =>
-        set((state) => ({
-          sessions: state.sessions.map((s) =>
-            s.id === sessionId && !s.speakerNames[speakerId]
-              ? {
-                  ...s,
-                  speakerNames: { ...s.speakerNames, [speakerId]: defaultLabel },
                 }
               : s,
           ),

@@ -288,7 +288,7 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
           track.ready = false;
           this.opts.callbacks.onFallback?.(
             channel,
-            `Qwen-ASR 流式通道 (${channel}) 异常中断，已自动回退切片识别`,
+            `Qwen-ASR 流式通道 (${channel}) 异常中断，已切换为切片识别`,
           );
         }
       };
@@ -303,7 +303,7 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
         } else if (wasReady && !this.stopped) {
           this.opts.callbacks.onFallback?.(
             channel,
-            `Qwen-ASR 流式通道 (${channel}) 意外断开，已自动回退切片识别`,
+            `Qwen-ASR 流式通道 (${channel}) 意外断开，已切换为切片识别`,
           );
         }
       };

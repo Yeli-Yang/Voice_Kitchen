@@ -18,11 +18,7 @@ export async function transcribeAudioChunk(
     return await transcribeWithAzure(options, bridge);
   }
 
-  if (
-    providerId === 'local-whisper' ||
-    providerId === 'local-command' ||
-    (providerId === 'faster-whisper' && !config.endpoint.trim())
-  ) {
+  if (providerId === 'local-whisper' || providerId === 'local-command') {
     const isAuto = language === 'auto';
     const lang = isAuto ? null : getLanguageOption(language);
     const baseHint = isAuto ? '' : lang!.whisperPromptHint;
@@ -79,17 +75,22 @@ export async function testSttConnection(
     }
   } else if (providerId === 'custom-api') {
     if (!config.endpoint.trim()) {
-      throw new Error('请先填写自定义 STT API 地址');
+      throw new Error('请先填写自定义 STT Endpoint');
     }
     if (!config.model.trim()) {
-      throw new Error('请先输入自定义 STT 模型标识，或点击「从端点拉取模型」选择');
+      throw new Error('请先填写自定义 STT 模型名称');
     }
-  } else if (providerId === 'faster-whisper' && config.endpoint.trim() && !config.model.trim()) {
-    throw new Error('使用 faster-whisper HTTP 服务模式时，请先输入或从端点拉取模型名称');
+  } else if (providerId === 'faster-whisper') {
+    if (!config.endpoint.trim()) {
+      throw new Error('请先填写 faster-whisper 的 Endpoint');
+    }
+    if (!config.model.trim()) {
+      throw new Error('请先填写 faster-whisper 的模型名称');
+    }
   } else if (meta.requiresKey && !config.apiKey.trim()) {
     throw new Error(`请先填写 ${meta.name} 的 API Key`);
   } else if (meta.requiresModel && !config.model.trim()) {
-    throw new Error(`请先输入 ${meta.name} 的模型名称，或点击「从端点拉取模型」选择`);
+    throw new Error(`请先填写 ${meta.name} 的模型名称`);
   }
 
   // 构造 0.8s 极轻正弦提示音测试 WAV

@@ -23,8 +23,8 @@ export interface ExternalSearchProviderMeta {
 export const EXTERNAL_SEARCH_PROVIDERS: ExternalSearchProviderMeta[] = [
   {
     id: 'tavily',
-    name: 'Tavily Search',
-    shortDesc: '专为 AI 优化的联网检索，含免费额度',
+    name: 'Tavily',
+    shortDesc: '联网检索，含免费额度',
     isLocal: false,
     requiresKey: true,
     defaultEndpoint: 'https://api.tavily.com/search',
@@ -34,8 +34,8 @@ export const EXTERNAL_SEARCH_PROVIDERS: ExternalSearchProviderMeta[] = [
   },
   {
     id: 'bocha',
-    name: '博查 Bocha AI',
-    shortDesc: '中文网页与国内文档检索效果出色',
+    name: '博查',
+    shortDesc: '中文网页与国内资料检索',
     isLocal: false,
     requiresKey: true,
     defaultEndpoint: 'https://api.bochaai.com/v1/web-search',
@@ -45,8 +45,8 @@ export const EXTERNAL_SEARCH_PROVIDERS: ExternalSearchProviderMeta[] = [
   },
   {
     id: 'brave',
-    name: 'Brave Search API',
-    shortDesc: '独立网页索引，每月提供免费调用层',
+    name: 'Brave Search',
+    shortDesc: '独立网页索引，含免费额度',
     isLocal: false,
     requiresKey: true,
     defaultEndpoint: 'https://api.search.brave.com/res/v1/web/search',
@@ -56,13 +56,13 @@ export const EXTERNAL_SEARCH_PROVIDERS: ExternalSearchProviderMeta[] = [
   },
   {
     id: 'searxng',
-    name: 'SearXNG 自建实例',
-    shortDesc: '开源自托管元搜索引擎（需开启 JSON 格式）',
+    name: 'SearXNG',
+    shortDesc: '开源自托管元搜索引擎（需开启 JSON）',
     isLocal: true,
     requiresKey: false,
     defaultEndpoint: '',
     endpointPlaceholder: '例如 http://127.0.0.1:8888/search 或 https://your-searxng/search',
-    keyPlaceholder: '可选认证密钥',
+    keyPlaceholder: '可选 API Key',
     docsUrl: 'https://docs.searxng.org/',
   },
 ];
@@ -154,7 +154,7 @@ export function buildExternalSearchRequest(
   }
 
   if (cfg.externalProvider === 'bocha') {
-    if (!apiKey) throw new Error('请先填写博查 Bocha AI API Key');
+    if (!apiKey) throw new Error('请先填写博查 API Key');
     const url = cfg.endpoint.trim() || meta.defaultEndpoint;
     return {
       url,
@@ -188,7 +188,7 @@ export function buildExternalSearchRequest(
   // searxng
   const rawBase = cfg.endpoint.trim();
   if (!rawBase) {
-    throw new Error('请先填写 SearXNG 实例地址（例如 http://127.0.0.1:8888/search）');
+    throw new Error('请先填写 SearXNG Endpoint（例如 http://127.0.0.1:8888/search）');
   }
   const noQuery = rawBase.replace(/\?.*$/, '').replace(/\/+$/, '');
   const searchUrl = noQuery.endsWith('/search') ? noQuery : `${noQuery}/search`;
@@ -271,7 +271,7 @@ export async function executeExternalWebSearch(
 
   if (!resp.ok) {
     const meta = getExternalSearchProviderMeta(cfg.externalProvider);
-    throw new Error(`${meta.name} 搜索请求失败 (${resp.status}): ${resp.bodyText.slice(0, 200)}`);
+    throw new Error(`${meta.name} 搜索请求失败 (${resp.status})：${resp.bodyText.slice(0, 200)}`);
   }
 
   return parseExternalSearchResponse(cfg.externalProvider, resp.bodyText, cfg.maxResults);

@@ -3,7 +3,7 @@ import { motion } from 'motion/react';
 import { Copy, Plus, RotateCcw, Save, Search, Trash2, LayoutTemplate } from 'lucide-react';
 import { useAppStore } from '../store/app-store';
 import type { SummaryTemplate } from '../types/domain';
-import { APPLE_SPRING_CRISP } from './SpringPrimitives';
+import { APPLE_SPRING_CRISP, AppleConfirmDialog } from './SpringPrimitives';
 
 const DEFAULT_SYSTEM_PROMPT = '你是专业语音记录整理助手，请输出结构化、人类阅读友好的 Markdown 总结。';
 const DEFAULT_USER_PROMPT =
@@ -45,6 +45,13 @@ export function TemplatesView() {
   const [searchQuery, setSearchQuery] = useState('');
   const [creatingNew, setCreatingNew] = useState(false);
   const [savedHint, setSavedHint] = useState<string | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    destructive?: boolean;
+    onConfirm: () => void;
+  } | null>(null);
 
   const activeTemplate = templates.find((t) => t.id === selectedTemplateId) ?? templates[0];
   const [draft, setDraft] = useState<TemplateDraft>(() => toDraft(activeTemplate));
@@ -68,58 +75,62 @@ export function TemplatesView() {
     return tpl.name.toLowerCase().includes(q) || tpl.description.toLowerCase().includes(q);
   });
 
-  const confirmDiscardIfDirty = (): boolean => {
-    if (!isDirty) return true;
-    return window.confirm('当前模板有尚未保存的修改，确定放弃修改并继续吗？');
+  const runWithDiscardGuard = (action: () => void) => {
+    if (!isDirty) {
+      action();
+      return;
+    }
+    setConfirmDialog({
+      title: '放弃未保存的修改？',
+      message: '当前模板有尚未保存的更改，继续将丢弃这些修改。',
+      confirmLabel: '放弃并继续',
+      destructive: true,
+      onConfirm: () => {
+        setConfirmDialog(null);
+        action();
+      },
+    });
   };
 
   const handleSelectTemplate = (id: string) => {
     if (!creatingNew && id === activeTemplate?.id) return;
-    if (!confirmDiscardIfDirty()) return;
-    setCreatingNew(false);
-    setSavedHint(null);
-    setSelectedTemplateId(id);
+    runWithDiscardGuard(() => {
+      setCreatingNew(false);
+      setSavedHint(null);
+      setSelectedTemplateId(id);
+    });
   };
 
   const handleStartNew = () => {
-    if (!confirmDiscardIfDirty()) return;
-    setCreatingNew(true);
-    setSavedHint(null);
-    setDraft({
-      name: '',
-      description: '',
-      systemPrompt: DEFAULT_SYSTEM_PROMPT,
-      userPromptTemplate: DEFAULT_USER_PROMPT,
+    runWithDiscardGuard(() => {
+      setCreatingNew(true);
+      setSavedHint(null);
+      setDraft({
+        name: '',
+        description: '',
+        systemPrompt: DEFAULT_SYSTEM_PROMPT,
+        userPromptTemplate: DEFAULT_USER_PROMPT,
+      });
     });
   };
 
   const handleDuplicate = () => {
-    if (!activeTemplate || !confirmDiscardIfDirty()) return;
-    setCreatingNew(true);
-    setSavedHint(null);
-    setDraft({
-      name: `${activeTemplate.name}（副本）`,
-      description: activeTemplate.description,
-      systemPrompt: activeTemplate.systemPrompt,
-      userPromptTemplate: activeTemplate.userPromptTemplate,
+    if (!activeTemplate) return;
+    runWithDiscardGuard(() => {
+      setCreatingNew(true);
+      setSavedHint(null);
+      setDraft({
+        name: `${activeTemplate.name}（副本）`,
+        description: activeTemplate.description,
+        systemPrompt: activeTemplate.systemPrompt,
+        userPromptTemplate: activeTemplate.userPromptTemplate,
+      });
     });
   };
 
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
+  const commitSave = (finalUserPrompt: string) => {
     const trimmedName = draft.name.trim();
     if (!trimmedName) return;
-
-    let finalUserPrompt = draft.userPromptTemplate;
-    if (!finalUserPrompt.includes('{{content}}')) {
-      const ok = window.confirm(
-        '当前用户提示词模板缺少 {{content}} 占位符，将无法把录音内容发送给 AI。是否自动在末尾追加 {{content}} 并保存？',
-      );
-      if (!ok) return;
-      finalUserPrompt = `${finalUserPrompt.trimEnd()}${finalUserPrompt.trim() ? '\n\n' : ''}录音内容：\n{{content}}`;
-      setDraft((prev) => ({ ...prev, userPromptTemplate: finalUserPrompt }));
-    }
-
     if (creatingNew || !activeTemplate) {
       const newId = addTemplate({
         name: trimmedName,
@@ -141,30 +152,64 @@ export function TemplatesView() {
     }
   };
 
-  const handleDelete = (tpl: SummaryTemplate) => {
-    const label = tpl.isBuiltin ? `内置模板「${tpl.name}」` : `模板「${tpl.name}」`;
-    if (!window.confirm(`确定要删除${label}吗？内置模板日后可通过「恢复默认」一键找回。`)) {
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = draft.name.trim();
+    if (!trimmedName || (!isDirty && !creatingNew)) return;
+
+    const finalUserPrompt = draft.userPromptTemplate;
+    if (!finalUserPrompt.includes('{{content}}')) {
+      setConfirmDialog({
+        title: '缺少 {{content}} 占位符',
+        message:
+          '当前 User Prompt 缺少 {{content}} 占位符，将无法把录音内容发送给 Model。是否在末尾自动追加 {{content}} 并保存？',
+        confirmLabel: '自动追加并保存',
+        onConfirm: () => {
+          setConfirmDialog(null);
+          const appended = `${finalUserPrompt.trimEnd()}${finalUserPrompt.trim() ? '\n\n' : ''}录音内容：\n{{content}}`;
+          setDraft((prev) => ({ ...prev, userPromptTemplate: appended }));
+          commitSave(appended);
+        },
+      });
       return;
     }
-    if (creatingNew && tpl.id === activeTemplate?.id) {
-      setCreatingNew(false);
-    }
-    deleteTemplate(tpl.id);
-    setSavedHint(`已删除模板「${tpl.name}」`);
+
+    commitSave(finalUserPrompt);
+  };
+
+  const handleDelete = (tpl: SummaryTemplate) => {
+    setConfirmDialog({
+      title: tpl.isBuiltin ? `删除内置模板「${tpl.name}」` : `删除模板「${tpl.name}」`,
+      message: tpl.isBuiltin
+        ? `确定删除内置模板「${tpl.name}」吗？日后可通过「恢复默认」一键找回。`
+        : `确定删除自定义模板「${tpl.name}」吗？删除后无法恢复。`,
+      confirmLabel: '删除',
+      destructive: true,
+      onConfirm: () => {
+        setConfirmDialog(null);
+        if (creatingNew && tpl.id === activeTemplate?.id) {
+          setCreatingNew(false);
+        }
+        deleteTemplate(tpl.id);
+        setSavedHint(`已删除模板「${tpl.name}」`);
+      },
+    });
   };
 
   const handleResetBuiltin = () => {
-    if (!confirmDiscardIfDirty()) return;
-    if (
-      !window.confirm(
-        '确定恢复内置默认模板吗？已修改或删除的内置模板将恢复默认内容，您自己新建的模板会保留。',
-      )
-    ) {
-      return;
-    }
-    resetBuiltinTemplates();
-    setCreatingNew(false);
-    setSavedHint('已恢复内置默认模板');
+    setConfirmDialog({
+      title: '恢复内置默认模板',
+      message: isDirty
+        ? '将放弃当前未保存的修改，并恢复已修改或删除的内置模板（您新建的自定义模板会保留）。确定继续吗？'
+        : '已修改或删除的内置模板将恢复默认内容，您新建的自定义模板会保留。确定继续吗？',
+      confirmLabel: '恢复默认',
+      onConfirm: () => {
+        setConfirmDialog(null);
+        resetBuiltinTemplates();
+        setCreatingNew(false);
+        setSavedHint('已恢复内置默认模板');
+      },
+    });
   };
 
   const appendPlaceholder = (token: string) => {
@@ -178,9 +223,9 @@ export function TemplatesView() {
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full min-h-0">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full min-h-0 overflow-y-auto lg:overflow-hidden">
       {/* 左侧模板列表 */}
-      <div className="lg:col-span-4 vk-card p-4 flex flex-col min-h-0">
+      <div className="lg:col-span-4 vk-card p-4 flex flex-col min-h-0 max-h-[42vh] lg:max-h-none">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-2">
             <h2 className="vk-section-title text-base">模板管理</h2>
@@ -270,7 +315,7 @@ export function TemplatesView() {
                         e.stopPropagation();
                         handleDelete(tpl);
                       }}
-                      className="p-1 rounded-lg hover:bg-red-500/10 shrink-0"
+                      className="vk-pressable p-1 rounded-lg hover:opacity-75 shrink-0"
                       style={{ color: 'var(--vk-red)' }}
                       aria-label={`删除模板 ${tpl.name}`}
                       title="删除模板"
@@ -295,7 +340,7 @@ export function TemplatesView() {
             <LayoutTemplate className="w-10 h-10 opacity-30" />
             <div className="text-sm font-medium">当前没有任何总结模板</div>
             <p className="text-xs max-w-sm" style={{ color: 'var(--vk-text-secondary)' }}>
-              您可以新建自定义模板，或一键恢复内置默认模板（通用会议 / 技术支持 / Eli5）。
+              您可以新建自定义模板，或一键恢复内置默认模板（通用会议 / 技术支持 / ELI5）。
             </p>
             <div className="flex items-center gap-2 mt-1">
               <button
@@ -394,7 +439,8 @@ export function TemplatesView() {
                 )}
                 <button
                   type="submit"
-                  className="vk-pressable px-4 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5"
+                  disabled={(!isDirty && !creatingNew) || !draft.name.trim()}
+                  className="vk-pressable px-4 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-60"
                   style={{ background: isDirty || creatingNew ? 'var(--vk-accent)' : 'var(--vk-green)' }}
                 >
                   <Save className="w-3.5 h-3.5" />
@@ -426,8 +472,7 @@ export function TemplatesView() {
                       setDraft((prev) => ({ ...prev, name: e.target.value }));
                     }}
                     placeholder="例如：产品周会总结"
-                    className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
-                    style={{ borderColor: 'var(--vk-border)' }}
+                    className="vk-input w-full px-3 py-2 rounded-xl text-xs"
                   />
                 </label>
 
@@ -442,15 +487,14 @@ export function TemplatesView() {
                       setDraft((prev) => ({ ...prev, description: e.target.value }));
                     }}
                     placeholder="简短描述该模板的适用场景与输出结构"
-                    className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
-                    style={{ borderColor: 'var(--vk-border)' }}
+                    className="vk-input w-full px-3 py-2 rounded-xl text-xs"
                   />
                 </label>
               </div>
 
               <label className="block text-xs space-y-1">
                 <span className="font-semibold" style={{ color: 'var(--vk-text-secondary)' }}>
-                  系统角色指令 (System Prompt)
+                  System Prompt
                 </span>
                 <textarea
                   rows={3}
@@ -460,15 +504,14 @@ export function TemplatesView() {
                     setDraft((prev) => ({ ...prev, systemPrompt: e.target.value }));
                   }}
                   placeholder={DEFAULT_SYSTEM_PROMPT}
-                  className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs leading-relaxed"
-                  style={{ borderColor: 'var(--vk-border)' }}
+                  className="vk-input w-full px-3 py-2 rounded-xl text-xs leading-relaxed"
                 />
               </label>
 
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-semibold" style={{ color: 'var(--vk-text-secondary)' }}>
-                    用户提示词模板 (User Prompt)
+                    User Prompt
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-[11px]" style={{ color: 'var(--vk-text-tertiary)' }}>
@@ -479,7 +522,7 @@ export function TemplatesView() {
                         key={token}
                         type="button"
                         onClick={() => appendPlaceholder(token)}
-                        className="px-2 py-0.5 rounded-lg text-[11px] font-mono border hover:opacity-80"
+                        className="vk-pressable px-2 py-0.5 rounded-lg text-[11px] font-mono border hover:opacity-80"
                         style={{
                           borderColor: 'var(--vk-border)',
                           background: 'var(--vk-surface-subtle)',
@@ -498,14 +541,23 @@ export function TemplatesView() {
                     setSavedHint(null);
                     setDraft((prev) => ({ ...prev, userPromptTemplate: e.target.value }));
                   }}
-                  className="w-full px-3 py-2.5 rounded-xl border bg-transparent text-xs font-mono leading-relaxed"
-                  style={{ borderColor: 'var(--vk-border)' }}
+                  className="vk-input w-full px-3 py-2.5 rounded-xl text-xs font-mono leading-relaxed"
                 />
               </div>
             </div>
           </motion.form>
         )}
       </div>
+
+      <AppleConfirmDialog
+        open={Boolean(confirmDialog)}
+        title={confirmDialog?.title ?? ''}
+        message={confirmDialog?.message ?? ''}
+        confirmLabel={confirmDialog?.confirmLabel ?? '确定'}
+        destructive={confirmDialog?.destructive}
+        onConfirm={() => confirmDialog?.onConfirm()}
+        onCancel={() => setConfirmDialog(null)}
+      />
     </div>
   );
 }

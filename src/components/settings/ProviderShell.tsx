@@ -25,7 +25,7 @@ export function VerifyStatusBadge(props: {
           checkingTone === 'indigo' ? 'vk-badge-indigo' : 'vk-badge-accent'
         }`}
       >
-        <Loader2 className="w-3 h-3 animate-spin" />
+        <Loader2 className="w-3 h-3 animate-spin motion-reduce:animate-none" />
         自动检测中…
       </span>
     );
@@ -133,6 +133,9 @@ export function ProviderDetailHeader(props: {
   clearTitle?: string;
   onClearConfig?: () => void;
   inChainIdx: number;
+  canAddToChain?: boolean;
+  addDisabledReason?: string;
+  masterDisabled?: boolean;
   onToggleChain: () => void;
   deleteLabel?: string;
   onDeleteCustom?: () => void;
@@ -149,8 +152,8 @@ export function ProviderDetailHeader(props: {
     checkingTone = 'accent',
     extraBadges,
     docsUrl,
-    docsLabel = '获取密钥',
-    docsTitle = '前往服务商控制台获取密钥',
+    docsLabel = '获取 API Key',
+    docsTitle = '前往服务商控制台获取 API Key',
     onOpenDocs,
     showRecheck = true,
     recheckTitle = '立即重新检测连通性',
@@ -159,10 +162,15 @@ export function ProviderDetailHeader(props: {
     clearTitle = '清空当前配置并移出 Fallback 链',
     onClearConfig,
     inChainIdx,
+    canAddToChain = true,
+    addDisabledReason = '请先完成必要配置后再加入 Fallback',
+    masterDisabled = false,
     onToggleChain,
     deleteLabel = '删除自定义配置',
     onDeleteCustom,
   } = props;
+
+  const addBlocked = inChainIdx < 0 && !canAddToChain;
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -183,7 +191,7 @@ export function ProviderDetailHeader(props: {
         <VerifyStatusBadge checking={checking} verified={verified} checkingTone={checkingTone} />
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {!isCustom && docsUrl && onOpenDocs && (
           <button
             type="button"
@@ -205,7 +213,9 @@ export function ProviderDetailHeader(props: {
             className="vk-pressable p-1.5 rounded-lg border disabled:opacity-50"
             style={{ borderColor: 'var(--vk-border)' }}
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${checking ? 'animate-spin motion-reduce:animate-none' : ''}`}
+            />
           </button>
         )}
         {showClearConfig && onClearConfig && (
@@ -221,17 +231,36 @@ export function ProviderDetailHeader(props: {
         )}
         <button
           type="button"
+          disabled={addBlocked}
+          title={addBlocked ? addDisabledReason : undefined}
           onClick={onToggleChain}
-          className="vk-pressable inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border"
+          className="vk-pressable inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border disabled:opacity-45"
           style={{
-            borderColor: inChainIdx >= 0 ? 'var(--vk-green)' : 'var(--vk-border)',
-            background: inChainIdx >= 0 ? 'var(--vk-green-soft)' : 'var(--vk-surface-solid)',
-            color: inChainIdx >= 0 ? 'var(--vk-green)' : 'var(--vk-text-primary)',
+            borderColor:
+              inChainIdx >= 0
+                ? masterDisabled
+                  ? 'var(--vk-border)'
+                  : 'var(--vk-green)'
+                : 'var(--vk-border)',
+            background:
+              inChainIdx >= 0
+                ? masterDisabled
+                  ? 'var(--vk-surface-subtle)'
+                  : 'var(--vk-green-soft)'
+                : 'var(--vk-surface-solid)',
+            color:
+              inChainIdx >= 0
+                ? masterDisabled
+                  ? 'var(--vk-text-secondary)'
+                  : 'var(--vk-green)'
+                : 'var(--vk-text-primary)',
           }}
         >
           {inChainIdx >= 0 ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
           {inChainIdx >= 0
-            ? `应用中 (${inChainIdx === 0 ? 'main' : `fallback：${inChainIdx}`})`
+            ? masterDisabled
+              ? '已入链（已停用）'
+              : `已启用（${inChainIdx === 0 ? '主用' : `Fallback ${inChainIdx}`}）`
             : '加入 Fallback'}
         </button>
         {isCustom && onDeleteCustom && (

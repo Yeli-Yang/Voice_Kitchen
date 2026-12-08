@@ -9,15 +9,21 @@ import { AppleSelect, LocalBadge, MultimodalBadge } from '../SpringPrimitives';
 interface StudioTopBarProps {
   caps: SystemCapabilities;
   sttDisplay: {
+    ready: boolean;
+    status: 'ready' | 'disabled' | 'unconfigured';
     name: string;
     isLocal: boolean;
     backupCount: number;
   };
   aiDisplay: {
+    ready: boolean;
+    status: 'ready' | 'disabled' | 'unconfigured';
     name: string;
     isLocal: boolean;
     backupCount: number;
   };
+  recordingStatus: 'idle' | 'starting' | 'recording' | 'paused';
+  retranscribingSessionId: string | null;
   sourceLanguage: SourceLanguageCode;
   targetLanguage: SupportedLanguageCode;
   isDesktop: boolean;
@@ -31,6 +37,8 @@ export function StudioTopBar({
   caps,
   sttDisplay,
   aiDisplay,
+  recordingStatus,
+  retranscribingSessionId,
   sourceLanguage,
   targetLanguage,
   isDesktop,
@@ -39,6 +47,17 @@ export function StudioTopBar({
   onChangeSourceLanguage,
   onChangeTargetLanguage,
 }: StudioTopBarProps) {
+  const statusPill =
+    recordingStatus === 'recording'
+      ? { className: 'vk-badge-red', label: '录音中', pulse: true }
+      : recordingStatus === 'paused'
+        ? { className: 'vk-badge-orange', label: '已暂停', pulse: false }
+        : recordingStatus === 'starting'
+          ? { className: 'vk-badge-orange', label: '正在启动', pulse: true }
+          : retranscribingSessionId
+            ? { className: 'vk-badge-accent', label: '转写中', pulse: true }
+            : { className: 'vk-badge-green', label: '录音就绪', pulse: false };
+
   return (
     <>
       <div
@@ -46,48 +65,101 @@ export function StudioTopBar({
         className="vk-glass-chrome rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
       >
         <div className="flex flex-wrap items-center gap-2">
-          <span className="vk-badge-green inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium">
-            <span className="w-1.5 h-1.5 rounded-full bg-current" />
-            录音就绪
+          <span
+            className={`${statusPill.className} inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full bg-current ${
+                statusPill.pulse ? 'animate-pulse motion-reduce:animate-none' : ''
+              }`}
+            />
+            {statusPill.label}
           </span>
           <button
             type="button"
             onClick={() => onOpenSettings('stt')}
+            title={
+              sttDisplay.status === 'disabled'
+                ? 'STT 总开关已停用，点击前往开启'
+                : sttDisplay.status === 'unconfigured'
+                  ? '尚未配置 STT 服务，点击前往配置'
+                  : '管理 STT 服务商'
+            }
             className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium"
             style={{
-              background: caps.sttReady ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
-              color: caps.sttReady ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
+              background:
+                sttDisplay.status === 'ready'
+                  ? 'var(--vk-accent-soft)'
+                  : sttDisplay.status === 'disabled'
+                    ? 'var(--vk-orange-soft)'
+                    : 'var(--vk-surface-subtle)',
+              color:
+                sttDisplay.status === 'ready'
+                  ? 'var(--vk-accent)'
+                  : sttDisplay.status === 'disabled'
+                    ? 'var(--vk-orange)'
+                    : 'var(--vk-text-secondary)',
             }}
           >
-            STT: {sttDisplay.name}
-            {sttDisplay.backupCount > 0 && (
+            STT：
+            {sttDisplay.status === 'ready'
+              ? sttDisplay.name
+              : sttDisplay.status === 'disabled'
+                ? '已停用'
+                : '未配置'}
+            {sttDisplay.status === 'ready' && sttDisplay.backupCount > 0 && (
               <span className="opacity-75">+{sttDisplay.backupCount}</span>
             )}
-            {sttDisplay.isLocal && <LocalBadge />}
-            {!caps.sttReady && <span className="opacity-75">(未配置)</span>}
+            {sttDisplay.status === 'ready' && sttDisplay.isLocal && <LocalBadge />}
           </button>
           <button
             type="button"
             onClick={() => onOpenSettings('ai')}
+            title={
+              aiDisplay.status === 'disabled'
+                ? 'Model 总开关已停用，点击前往开启'
+                : aiDisplay.status === 'unconfigured'
+                  ? '尚未配置 Model，点击前往配置'
+                  : '管理 Model 服务商'
+            }
             className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium"
             style={{
-              background: caps.aiReady ? 'var(--vk-indigo-soft)' : 'var(--vk-surface-subtle)',
-              color: caps.aiReady ? 'var(--vk-indigo)' : 'var(--vk-text-secondary)',
+              background:
+                aiDisplay.status === 'ready'
+                  ? 'var(--vk-indigo-soft)'
+                  : aiDisplay.status === 'disabled'
+                    ? 'var(--vk-orange-soft)'
+                    : 'var(--vk-surface-subtle)',
+              color:
+                aiDisplay.status === 'ready'
+                  ? 'var(--vk-indigo)'
+                  : aiDisplay.status === 'disabled'
+                    ? 'var(--vk-orange)'
+                    : 'var(--vk-text-secondary)',
             }}
           >
-            AI: {aiDisplay.name}
-            {aiDisplay.backupCount > 0 && (
+            Model：
+            {aiDisplay.status === 'ready'
+              ? aiDisplay.name
+              : aiDisplay.status === 'disabled'
+                ? '已停用'
+                : '未配置'}
+            {aiDisplay.status === 'ready' && aiDisplay.backupCount > 0 && (
               <span className="opacity-75">+{aiDisplay.backupCount}</span>
             )}
-            {aiDisplay.isLocal && <LocalBadge />}
-            {caps.aiMultimodal && <MultimodalBadge />}
+            {aiDisplay.status === 'ready' && aiDisplay.isLocal && <LocalBadge />}
+            {aiDisplay.status === 'ready' && caps.aiMultimodal && <MultimodalBadge />}
           </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div
             className="inline-flex items-center gap-1.5 text-xs"
-            title="默认自动识别中/英/意/日及多语混说；与目标翻译语言一致的句子会自动免译"
+            title={
+              recordingStatus !== 'idle'
+                ? '录音中切换源语言仅对后续切片生效；流式 STT 需重新开始录音生效'
+                : '默认自动识别中/英/意/日及多语混说；与目标语言一致的句子会自动跳过翻译'
+            }
           >
             <span className="vk-text-secondary font-medium shrink-0">源：</span>
             <AppleSelect
@@ -112,7 +184,7 @@ export function StudioTopBar({
 
       {/* 能力模式透明提示条 */}
       <div className="vk-text-secondary flex items-center justify-between px-1 text-xs">
-        <span>当前协作模式：{caps.modeLabel}</span>
+        <span>当前模式：{caps.modeLabel}</span>
         {isDesktop && <span>快捷键：{globalShortcut}</span>}
       </div>
     </>

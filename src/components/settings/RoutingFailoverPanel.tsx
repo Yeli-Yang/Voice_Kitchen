@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   ArrowDown,
@@ -37,6 +37,7 @@ interface ChainItemView {
   key: string;
   name: string;
   subtitle: string;
+  badge?: string;
   verified?: boolean;
   hasError?: boolean;
 }
@@ -100,7 +101,7 @@ function FailoverLane(props: {
             className="px-2 py-0.5 rounded-full text-[11px] font-medium"
             style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-secondary)' }}
           >
-            {chain.length > 0 ? `${chain.length} 节点` : '未配置'}
+            {disabled ? '已停用' : chain.length > 0 ? `${chain.length} 个节点` : '未配置'}
           </span>
         </div>
         <div className="flex items-center gap-3">
@@ -111,7 +112,7 @@ function FailoverLane(props: {
             className="text-xs font-medium hover:underline"
             style={{ color: accentColor }}
           >
-            管理提供商 →
+            管理服务商 →
           </button>
         </div>
       </div>
@@ -123,7 +124,7 @@ function FailoverLane(props: {
               className="px-3.5 py-3 rounded-xl border border-dashed text-xs flex flex-wrap items-center justify-between gap-2"
               style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
             >
-              <span>当前链路为空；可从下方点选已就绪提供商加入，或先去配置新提供商。</span>
+              <span>Fallback 链为空；可从下方点选已就绪服务商加入，或前往配置。</span>
               <button
                 type="button"
                 onClick={onGoConfigure}
@@ -151,8 +152,18 @@ function FailoverLane(props: {
                     <div className="min-w-0">
                       <div className="font-semibold truncate flex items-center gap-1.5">
                         <span className="truncate">{item.name}</span>
+                        {item.badge && (
+                          <span className="vk-badge-indigo px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0">
+                            {item.badge}
+                          </span>
+                        )}
                         {item.hasError ? (
-                          <AlertCircle className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-orange)' }} />
+                          <span
+                            title="连通性检测失败，请前往服务商页检查"
+                            className="inline-flex shrink-0"
+                          >
+                            <AlertCircle className="w-3.5 h-3.5" style={{ color: 'var(--vk-red)' }} />
+                          </span>
                         ) : item.verified ? (
                           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-green)' }} />
                         ) : null}
@@ -201,7 +212,7 @@ function FailoverLane(props: {
 
           {pool.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
-              <span style={{ color: 'var(--vk-text-tertiary)' }}>已就绪备选：</span>
+              <span style={{ color: 'var(--vk-text-tertiary)' }}>可加入 Fallback：</span>
               {pool.map((item) => (
                 <button
                   key={item.key}
@@ -249,17 +260,23 @@ export function RoutingFailoverPanel(props: {
   const isBusyRecording = recordingStatus !== 'idle';
   const isBusySummarizing = Boolean(summarizingSessionId);
 
+  useEffect(() => {
+    if (!isBusyRecording && !isBusySummarizing) {
+      setLiveChangeNotice(null);
+    }
+  }, [isBusyRecording, isBusySummarizing]);
+
   const notifyIfBusy = (scope: 'stt' | 'ai' | 'search') => {
     if (isBusyRecording && isBusySummarizing) {
-      setLiveChangeNotice('当前正在录音或总结，新的 Fallback 配置将在下一次录音/总结时生效。');
+      setLiveChangeNotice('当前正在录音或生成总结，新的 Fallback 配置将在下次生效。');
     } else if (isBusyRecording) {
       setLiveChangeNotice(
         scope === 'stt'
-          ? '当前正在录音，新的 STT Fallback 链路将在下一次录音时生效。'
-          : '当前正在录音，新的 Fallback 配置将在下一次录音/总结时生效。',
+          ? '当前正在录音，新的 STT Fallback 链将在下次录音时生效。'
+          : '当前正在录音，新的 Fallback 配置将在下次生效。',
       );
     } else if (isBusySummarizing && scope !== 'stt') {
-      setLiveChangeNotice('当前正在生成总结，新的 Fallback 配置将在下一次总结时生效。');
+      setLiveChangeNotice('当前正在生成总结，新的 Fallback 配置将在下次总结时生效。');
     }
   };
 
@@ -284,8 +301,11 @@ export function RoutingFailoverPanel(props: {
     notifyIfBusy('search');
   };
 
-  // STT chain & pool
+  // STT chain & pool（Web 端过滤仅桌面端可用的节点）
+  const allStt = listAllSttProviders(slice, bridge.isDesktop);
+  const allowedSttKeys = new Set(allStt.map((e) => e.key));
   const sttChainItems: ChainItemView[] = sttFailoverChain
+    .filter((key) => allowedSttKeys.has(key))
     .map((key) => resolveSttProvider(slice, key))
     .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
     .map((entry) => ({
@@ -297,7 +317,7 @@ export function RoutingFailoverPanel(props: {
     }));
 
   const sttInChain = new Set(sttChainItems.map((c) => c.key));
-  const sttPoolItems: ChainItemView[] = listAllSttProviders(slice, bridge.isDesktop)
+  const sttPoolItems: ChainItemView[] = allStt
     .filter((entry) => !sttInChain.has(entry.key) && isSttEntryFailoverEligible(entry, bridge.isDesktop))
     .map((entry) => ({
       key: entry.key,
@@ -306,8 +326,17 @@ export function RoutingFailoverPanel(props: {
       verified: entry.config.verified,
     }));
 
-  // AI chain & pool
+  // AI chain & pool（Web 端过滤仅桌面端可用的节点）
+  const allAi = listAllAiProviders(slice, bridge.isDesktop);
+  const allowedAiKeys = new Set(allAi.map((e) => e.key));
+  const translationPreferredKey = settings.translationAiProviderKey?.trim() || '';
+  const translationPreferredEntry =
+    translationPreferredKey && allowedAiKeys.has(translationPreferredKey)
+      ? resolveAiProvider(slice, translationPreferredKey)
+      : null;
+
   const aiChainItems: ChainItemView[] = aiFailoverChain
+    .filter((key) => allowedAiKeys.has(key))
     .map((key) => resolveAiProvider(slice, key))
     .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
     .map((entry) => {
@@ -315,19 +344,20 @@ export function RoutingFailoverPanel(props: {
       const transModel = entry.config.translationModel?.trim();
       const subtitle =
         transModel && transModel !== entry.config.model
-          ? `${baseModel} · 译: ${transModel}`
+          ? `${baseModel} · 译：${transModel}`
           : baseModel;
       return {
         key: entry.key,
         name: entry.name,
         subtitle,
+        badge: translationPreferredKey === entry.key ? '翻译首选' : undefined,
         verified: entry.config.verified,
         hasError: entry.config.verified === false,
       };
     });
 
   const aiInChain = new Set(aiChainItems.map((c) => c.key));
-  const aiPoolItems: ChainItemView[] = listAllAiProviders(slice, bridge.isDesktop)
+  const aiPoolItems: ChainItemView[] = allAi
     .filter((entry) => !aiInChain.has(entry.key) && isAiEntryFailoverEligible(entry, bridge.isDesktop))
     .map((entry) => ({
       key: entry.key,
@@ -345,7 +375,7 @@ export function RoutingFailoverPanel(props: {
       name: entry.name,
       subtitle:
         entry.baseType === LLM_NATIVE_SEARCH_ID
-          ? '随当前大模型内置联网检索'
+          ? '使用当前 Model 原生联网'
           : entry.config.endpoint || '',
       verified: entry.config.verified,
       hasError: entry.config.verified === false,
@@ -363,7 +393,7 @@ export function RoutingFailoverPanel(props: {
       name: entry.name,
       subtitle:
         entry.baseType === LLM_NATIVE_SEARCH_ID
-          ? '随当前大模型内置联网检索'
+          ? '使用当前 Model 原生联网'
           : entry.config.endpoint || '',
       verified: entry.config.verified,
     }));
@@ -442,14 +472,18 @@ export function RoutingFailoverPanel(props: {
                 checked={settings.liveStreamingSttEnabled ?? true}
                 onChange={(val) => updateSettings({ liveStreamingSttEnabled: val })}
               />
-              <span>流式 STT（Azure / Qwen-ASR / 本地 Whisper）</span>
+              <span>
+                {bridge.isDesktop
+                  ? '流式 STT（Azure / Qwen-ASR / 本地 Whisper）'
+                  : '流式 STT（Azure / Qwen-ASR）'}
+              </span>
             </div>
           </div>
         }
       />
 
       <FailoverLane
-        title="AI Fallback"
+        title="Model Fallback"
         icon={Sparkles}
         accentColor="var(--vk-indigo)"
         softBg="var(--vk-indigo-soft)"
@@ -465,12 +499,40 @@ export function RoutingFailoverPanel(props: {
           >
             <AppleSwitch
               size="sm"
-              ariaLabel="启用 AI Fallback"
+              ariaLabel="启用 Model Fallback"
               checked={aiEnabled}
               onChange={handleToggleAi}
             />
             <span>启用</span>
           </div>
+        }
+        footer={
+          translationPreferredEntry ? (
+            <div
+              className="pt-2 border-t flex items-center justify-between gap-2 text-xs"
+              style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
+            >
+              <span className="truncate">
+                实时翻译首选：
+                <strong style={{ color: 'var(--vk-indigo)' }}>
+                  {translationPreferredEntry.name}
+                  {translationPreferredEntry.config.translationModel?.trim()
+                    ? ` · ${translationPreferredEntry.config.translationModel.trim()}`
+                    : translationPreferredEntry.config.model
+                      ? ` · ${translationPreferredEntry.config.model}`
+                      : ''}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => updateSettings({ translationAiProviderKey: '' })}
+                className="text-[11px] hover:underline shrink-0"
+                style={{ color: 'var(--vk-text-tertiary)' }}
+              >
+                恢复跟随主用
+              </button>
+            </div>
+          ) : undefined
         }
       />
 

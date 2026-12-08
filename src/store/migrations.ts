@@ -289,7 +289,7 @@ export function mergeHydratedAppState<
           : 'openai';
       mergedCustomAi.push({
         id: migratedId,
-        name: legacyAiId === 'custom-claude' ? '自定义大模型 (Claude)' : '自定义大模型',
+        name: legacyAiId === 'custom-claude' ? '自定义 Model (Claude)' : '自定义 Model',
         format: inferredFormat,
         config: { ...legacyCfg, customFormat: inferredFormat },
       });

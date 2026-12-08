@@ -44,6 +44,8 @@ import {
   listAllSearchProviders,
   listAllSttProviders,
   resolveAiProvider,
+  resolvePrimaryAiDisplay,
+  resolvePrimarySttDisplay,
   resolveSearchProvider,
   resolveSttProvider,
 } from '../src/services/provider-registry';
@@ -91,7 +93,7 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
         getLabel: (i: string) => i,
         run: async () => 'never',
       }),
-    ).rejects.toThrow('Fallback 链路中没有可用服务商');
+    ).rejects.toThrow('Fallback 链中没有可用服务商');
   });
 
   it('supports adding multiple custom STT/AI/Search providers, chaining them, and pruning deleted ones', () => {
@@ -1049,5 +1051,123 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
 
     // MCP provider display name is simply "MCP"
     expect(AI_PROVIDERS.find((p) => p.id === 'claude-code-mcp')?.name).toBe('MCP');
+  });
+
+  it('treats empty Fallback chains as authoritative (no resurrection) and distinguishes disabled vs unconfigured display status', () => {
+    const store = useAppStore.getState();
+    const prev = {
+      sttEnabled: store.sttEnabled,
+      aiEnabled: store.aiEnabled,
+      activeSttId: store.activeSttId,
+      activeAiId: store.activeAiId,
+      sttFailoverChain: store.sttFailoverChain,
+      aiFailoverChain: store.aiFailoverChain,
+      searchFailoverChain: store.searchFailoverChain,
+      sttConfigs: store.sttConfigs,
+      aiConfigs: store.aiConfigs,
+      searchConfigs: store.searchConfigs,
+      settings: store.settings,
+    };
+
+    try {
+      store.updateSttConfig('openai', { apiKey: 'sk-stt-valid', model: 'gpt-4o-transcribe', verified: true });
+      store.updateAiConfig('gemini', { apiKey: 'AIza-valid', model: 'gemini-2.5-flash', verified: true });
+      store.updateSearchConfig('tavily', { apiKey: 'tvly-valid', verified: true });
+      useAppStore.setState({
+        sttEnabled: true,
+        aiEnabled: true,
+        activeSttId: 'openai',
+        activeAiId: 'gemini',
+        sttFailoverChain: [],
+        aiFailoverChain: [],
+        searchFailoverChain: [],
+      });
+
+      const emptyState = useAppStore.getState();
+      expect(getEffectiveSttChain(emptyState, true)).toEqual([]);
+      expect(getEffectiveAiChain(emptyState, true)).toEqual([]);
+      expect(getEffectiveSearchChain(emptyState, true)).toEqual([]);
+
+      expect(resolvePrimarySttDisplay(emptyState, true).status).toBe('unconfigured');
+      expect(resolvePrimaryAiDisplay(emptyState, true).status).toBe('unconfigured');
+
+      useAppStore.setState({
+        sttEnabled: false,
+        aiEnabled: false,
+        sttFailoverChain: ['openai'],
+        aiFailoverChain: ['gemini'],
+      });
+      const disabledState = useAppStore.getState();
+      expect(resolvePrimarySttDisplay(disabledState, true).status).toBe('disabled');
+      expect(resolvePrimaryAiDisplay(disabledState, true).status).toBe('disabled');
+
+      useAppStore.setState({ sttEnabled: true, aiEnabled: true });
+      const readyState = useAppStore.getState();
+      expect(resolvePrimarySttDisplay(readyState, true).status).toBe('ready');
+      expect(resolvePrimaryAiDisplay(readyState, true).status).toBe('ready');
+    } finally {
+      useAppStore.setState(prev);
+    }
+  });
+
+  it('forwards audioFormat mp3 into audio completion even when external web search runs', async () => {
+    let capturedBody = '';
+    const mockBridge = {
+      isDesktop: false,
+      platformName: 'web',
+      proxyHttp: async (req: { bodyText?: string }) => {
+        if (req.bodyText) {
+          capturedBody = req.bodyText;
+        }
+        return {
+          ok: true,
+          status: 200,
+          bodyText: JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '# 总结\n内容正常' }] } }],
+          }),
+        };
+      },
+    } as unknown as PlatformBridge;
+
+    const fakeMp3 = new Uint8Array([0xff, 0xfb, 0x10, 0x00, 0x11, 0x22, 0x33, 0x44]);
+    const res = await summarizeSessionWithAi({
+      opts: {
+        providerId: 'gemini',
+        config: {
+          enabled: true,
+          customFormat: 'openai',
+          apiKey: 'AIzaTestKey123456',
+          endpoint: 'https://generativelanguage.googleapis.com/v1beta',
+          model: 'gemini-2.5-flash',
+        },
+        bridge: mockBridge,
+      },
+      template: BUILTIN_TEMPLATES[0],
+      sourceLang: 'zh-CN',
+      targetLang: 'zh-CN',
+      segments: [],
+      wavBytes: fakeMp3,
+      audioFormat: 'mp3',
+      preferMultimodalAudio: true,
+      webSearch: {
+        enabled: true,
+        settings: {
+          mode: 'external-only',
+          externalProvider: 'tavily',
+          apiKey: 'tvly-test',
+          endpoint: '',
+          maxResults: 3,
+        },
+        externalSearchReadyOverride: true,
+        precomputedSearchQueries: ['Voice Kitchen'],
+        externalSearchRunner: async () => [
+          { title: 'Docs', url: 'https://example.com/docs', snippet: 'Reference' },
+        ],
+      },
+    });
+
+    expect(res.mode).toBe('audio-multimodal');
+    expect(res.webSearchUsed).toBe('external');
+    expect(capturedBody).toContain('"mimeType":"audio/mp3"');
   });
 });

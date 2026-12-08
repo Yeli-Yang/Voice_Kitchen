@@ -25,10 +25,10 @@ import { useRuntimeStore } from '../store/runtime-store';
 import { APPLE_SPRING_CRISP, AppleSelect } from './SpringPrimitives';
 
 const INTERVAL_OPTIONS: Array<{ hours: number; label: string }> = [
-  { hours: 0, label: '仅手动检查' },
-  { hours: 6, label: '每 6 小时' },
-  { hours: 12, label: '每 12 小时' },
-  { hours: 24, label: '每 24 小时' },
+  { hours: 0, label: '自动检查：关闭' },
+  { hours: 6, label: '自动检查：每 6 小时' },
+  { hours: 12, label: '自动检查：每 12 小时' },
+  { hours: 24, label: '自动检查：每 24 小时' },
 ];
 
 export function AboutView() {
@@ -95,7 +95,9 @@ export function AboutView() {
                 className="px-2.5 py-0.5 rounded-full font-medium"
                 style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-secondary)' }}
               >
-                {bridge.isDesktop ? `桌面端 (${bridge.platformName})` : 'Web 版'}
+                {bridge.isDesktop
+                  ? `桌面端（${bridge.platformName === 'macos' ? 'macOS' : 'Windows'}）`
+                  : 'Web 版'}
               </span>
             </div>
             {formattedBuildTime && (
@@ -176,7 +178,7 @@ export function AboutView() {
                 value={String(intervalHours)}
                 options={INTERVAL_OPTIONS.map((opt) => ({
                   value: String(opt.hours),
-                  label: `定时：${opt.label}`,
+                  label: opt.label,
                 }))}
                 onChange={(val) => updateSettings({ updateCheckIntervalHours: Number(val) })}
               />
@@ -188,7 +190,9 @@ export function AboutView() {
                 className="vk-pressable px-3 py-1.5 rounded-xl font-medium border inline-flex items-center gap-1.5 disabled:opacity-50"
                 style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)' }}
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${updateChecking ? 'animate-spin' : ''}`} />
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${updateChecking ? 'animate-spin motion-reduce:animate-none' : ''}`}
+                />
                 {updateChecking ? '检查中…' : '立即检查更新'}
               </button>
             </div>
@@ -221,15 +225,15 @@ export function AboutView() {
                   {updateInfo.canOneClickUpdate && (
                     <button
                       type="button"
-                      disabled={
-                        updateApplying ||
-                        (recordingStatus !== 'idle' && updateInfo.source === 'desktop-github')
-                      }
+                      disabled={updateApplying || recordingStatus !== 'idle'}
+                      title={recordingStatus !== 'idle' ? '请先停止录音后再更新' : undefined}
                       onClick={() => void runSharedOneClickUpdate(updateInfo)}
                       className="vk-pressable px-3.5 py-1.5 rounded-xl font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-50"
                       style={{ background: 'var(--vk-accent)' }}
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${updateApplying ? 'animate-spin' : ''}`} />
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${updateApplying ? 'animate-spin motion-reduce:animate-none' : ''}`}
+                      />
                       {updateApplying
                         ? updateInfo.source === 'desktop-github'
                           ? `下载中 ${updateProgress?.percent ?? 0}%`
@@ -248,7 +252,7 @@ export function AboutView() {
                         background: 'var(--vk-surface-solid)',
                       }}
                     >
-                      发布详情
+                      更新日志
                     </button>
                   )}
                 </div>

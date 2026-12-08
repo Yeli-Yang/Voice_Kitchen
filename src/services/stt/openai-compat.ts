@@ -54,18 +54,17 @@ export async function transcribeWithRestMultipart(
   const url = config.endpoint.trim() || meta.defaultEndpoint || '';
 
   if (!url) {
-    throw new Error(`${meta.name} 缺少 API 端点地址`);
+    throw new Error(`${meta.name} 缺少 Endpoint`);
   }
 
   const modelName = config.model.trim() || (meta.requiresModel ? '' : meta.defaultModel || 'whisper-1');
   if (!modelName) {
-    throw new Error(`请先输入 ${meta.name} 的模型名称，或点击「从端点拉取模型」选择语音模型`);
+    throw new Error(`请先填写 ${meta.name} 的模型名称`);
   }
 
   if (providerId === 'elevenlabs') {
     const extraFields: Record<string, string> = {
       model_id: modelName,
-      diarize: 'true',
     };
     if (!isAuto && lang) {
       extraFields.language_code = lang.whisperCode;

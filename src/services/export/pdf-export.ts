@@ -5,10 +5,17 @@ import { formatTimestamp } from '../../utils/time';
 /**
  * 构建支持完整中文/英文/意大利语排版与 Apple 字体美学的打印 HTML 并触发矢量 PDF 导出。
  */
+function formatSummaryModeLabel(mode?: RecordingSession['summaryMode']): string {
+  if (mode === 'audio-multimodal') return '音频直传';
+  if (mode === 'mcp-agent') return 'Agent 联动';
+  return '转写稿总结';
+}
+
 export function buildSummaryPrintableHtml(session: RecordingSession): string {
-  const markdown = session.summaryMarkdown || '_暂无 AI 总结内容_';
+  const markdown = session.summaryMarkdown || '_暂无总结内容_';
   const renderedHtml = renderSafeMarkdown(markdown);
   const created = new Date(session.createdAt).toLocaleString();
+  const modeLabel = formatSummaryModeLabel(session.summaryMode);
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -70,12 +77,12 @@ export function buildSummaryPrintableHtml(session: RecordingSession): string {
 <body>
   <div class="header">
     <h1>${escapeHtml(session.title)}</h1>
-    <div class="meta">录制时间：${escapeHtml(created)} · 时长：${formatTimestamp(session.durationMs)} · 模式：${escapeHtml(session.summaryMode ?? 'transcript-text')}</div>
+    <div class="meta">录制时间：${escapeHtml(created)} · 时长：${formatTimestamp(session.durationMs)} · 方式：${escapeHtml(modeLabel)}</div>
   </div>
   <main>${renderedHtml}</main>
   <div class="footer">
     <span>由 Voice Kitchen 生成</span>
-    <span>无损音频 · 隐私本地优先</span>
+    <span>本地优先 · 隐私可控</span>
   </div>
 </body>
 </html>`;

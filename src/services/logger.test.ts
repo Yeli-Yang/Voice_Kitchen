@@ -17,13 +17,18 @@ describe('frontend logger', () => {
 
   it('redacts sensitive keys, bearer tokens, secret prefixes, and query params', () => {
     const raw =
-      'Bearer secret_jwt_token_value sk-1234567890abcdef https://example.com/v1?api_key=abc123&mode=fast';
+      'Bearer secret_jwt_token_value sk-1234567890abcdef gsk_abcdefghijklmnop xai-1234567890abcdef tvly-1234567890abcdef xi_1234567890abcdef https://example.com/v1?api_key=abc123&mode=fast';
     const clean = redactLogString(raw);
     expect(clean).not.toContain('secret_jwt_token_value');
     expect(clean).not.toContain('1234567890abcdef');
+    expect(clean).not.toContain('abcdefghijklmnop');
     expect(clean).not.toContain('abc123');
     expect(clean).toContain('Bearer [REDACTED]');
     expect(clean).toContain('sk-[REDACTED]');
+    expect(clean).toContain('gsk_[REDACTED]');
+    expect(clean).toContain('xai-[REDACTED]');
+    expect(clean).toContain('tvly-[REDACTED]');
+    expect(clean).toContain('xi_[REDACTED]');
     expect(clean).toContain('api_key=[REDACTED]&mode=fast');
 
     const obj = redactLogValue({

@@ -69,7 +69,7 @@ export function FallbackRoleBadge({ index }: { index: number }) {
           : { background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }
       }
     >
-      {isMain ? 'main' : `fallback：${index}`}
+      {isMain ? '主用' : `Fallback ${index}`}
     </span>
   );
 }
@@ -210,6 +210,12 @@ export function AppleSelect({
     const curIdx = options.findIndex((opt) => opt.value === value && !opt.disabled);
     setHighlightIdx(curIdx >= 0 ? curIdx : 0);
   }, [open, value, options.length]);
+
+  useEffect(() => {
+    if (disabled && open) {
+      setOpen(false);
+    }
+  }, [disabled, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -429,9 +435,9 @@ export function DraggablePillShell({ children, className = '' }: DraggablePillSh
     const pillW = rect && rect.width > 40 ? rect.width : 300;
     const pillH = rect && rect.height > 24 ? rect.height : 64;
     return {
-      minX: -Math.max(120, w - pillW - 32),
+      minX: -Math.max(0, w - pillW - 16),
       maxX: 16,
-      minY: -Math.max(120, h - pillH - 96),
+      minY: -Math.max(0, h - pillH - 96),
       maxY: 72,
     };
   };
@@ -479,8 +485,16 @@ export function DraggablePillShell({ children, className = '' }: DraggablePillSh
     const midY = (b.minY + b.maxY) / 2;
     const snapX = projX < midX ? b.minX : b.maxX;
     const snapY = projY < midY ? b.minY : b.maxY;
-    animate(x, snapX, { ...APPLE_SPRING_MOMENTUM, velocity: vx });
-    animate(y, snapY, { ...APPLE_SPRING_MOMENTUM, velocity: vy });
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduceMotion) {
+      animate(x, snapX, { duration: 0.16 });
+      animate(y, snapY, { duration: 0.16 });
+    } else {
+      animate(x, snapX, { ...APPLE_SPRING_MOMENTUM, velocity: vx });
+      animate(y, snapY, { ...APPLE_SPRING_MOMENTUM, velocity: vy });
+    }
     dragState.current = null;
     setDragging(false);
   };
@@ -497,5 +511,115 @@ export function DraggablePillShell({ children, className = '' }: DraggablePillSh
     >
       {children}
     </motion.div>
+  );
+}
+
+export interface AppleConfirmDialogProps {
+  open: boolean;
+  title: string;
+  description?: string;
+  message?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  destructive?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}
+
+/**
+ * 统一 Apple 风格确认弹窗（替代阻塞式 window.confirm）：
+ * 支持深浅色材质、Esc 关闭、点击遮罩取消及无障碍 dialog 语义。
+ */
+export function AppleConfirmDialog({
+  open,
+  title,
+  description,
+  message,
+  confirmLabel = '确认',
+  cancelLabel = '取消',
+  destructive = false,
+  onConfirm,
+  onCancel,
+}: AppleConfirmDialogProps) {
+  const bodyText = description ?? message ?? '';
+  const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    confirmBtnRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onCancel]);
+
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.15 }}
+          onClick={onCancel}
+          className="fixed inset-0 z-[10000] flex items-center justify-center p-4"
+          style={{ background: 'rgba(0, 0, 0, 0.36)', backdropFilter: 'blur(4px)' }}
+          role="dialog"
+          aria-modal="true"
+          aria-label={title}
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 6 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 4 }}
+            transition={APPLE_SPRING_CRISP}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border p-5 space-y-4 shadow-2xl"
+            style={{
+              background: 'var(--vk-surface-solid)',
+              borderColor: 'var(--vk-border)',
+              color: 'var(--vk-text-primary)',
+            }}
+          >
+            <div className="space-y-1.5">
+              <h4 className="vk-section-title text-sm">{title}</h4>
+              <p
+                className="text-xs leading-relaxed whitespace-pre-line"
+                style={{ color: 'var(--vk-text-secondary)' }}
+              >
+                {bodyText}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onCancel}
+                className="vk-pressable vk-btn-secondary px-3.5 py-1.5 rounded-xl text-xs font-medium"
+              >
+                {cancelLabel}
+              </button>
+              <button
+                ref={confirmBtnRef}
+                type="button"
+                onClick={onConfirm}
+                className="vk-pressable px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white"
+                style={{
+                  background: destructive ? 'var(--vk-red)' : 'var(--vk-accent)',
+                }}
+              >
+                {confirmLabel}
+              </button>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>,
+    document.body,
   );
 }

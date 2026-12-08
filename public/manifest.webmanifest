@@ -1,7 +1,7 @@
 {
   "name": "Voice Kitchen",
   "short_name": "Voice Kitchen",
-  "description": "Apple Design 风格的双轨录音、实时 STT、AI 实时翻译与智能总结工作台",
+  "description": "双轨录音、实时 STT 转写、实时翻译与 AI 总结工作台",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f5f5f7",

@@ -171,41 +171,60 @@ export function useSttAutoVerify(params: {
     };
   }, [providerKey]);
 
+  const runDiscovery = useCallback(async (): Promise<string | null> => {
+    if (!meta.supportsModelDiscovery) return null;
+    if (baseId === 'local-whisper' && !bridge.isDesktop) return null;
+    if (meta.requiresKey && !config.apiKey.trim()) return null;
+    if (baseId === 'custom-api' && !isLikelyCompleteEndpointUrl(config.endpoint)) return null;
+    if (baseId === 'faster-whisper' && !isLikelyCompleteEndpointUrl(config.endpoint)) return null;
+
+    const mySeq = ++discoverSeqRef.current;
+    sttDiscoveryFingerprints.set(providerKey, credFp);
+    setDiscovering(true);
+    setDiscoverNote(null);
+    try {
+      const models = await fetchSttProviderModels(baseId, config, bridge);
+      if (discoverSeqRef.current !== mySeq) return null;
+      const preferred = models.find((m) => m.isSpeechModel) ?? models[0];
+      const nextModel = config.model.trim() || preferred?.id || '';
+      const patch: Partial<SttProviderConfig> = {
+        cachedModels: models,
+        ...(!config.model.trim() && preferred ? { model: preferred.id } : {}),
+      };
+      patchConfig(patch);
+      setDiscoverNote(
+        models.length > 0
+          ? `已获取 ${models.length} 个模型`
+          : 'Endpoint 未返回模型列表，请手动输入',
+      );
+      return nextModel || null;
+    } catch (err) {
+      if (discoverSeqRef.current !== mySeq) return null;
+      sttDiscoveryFingerprints.delete(providerKey);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const shortMsg = rawMsg.length > 48 ? `${rawMsg.slice(0, 48)}…` : rawMsg;
+      setDiscoverNote(`自动拉取失败（${shortMsg}），请手动输入`);
+      return null;
+    } finally {
+      if (discoverSeqRef.current === mySeq) setDiscovering(false);
+    }
+  }, [providerKey, baseId, config, credFp, meta.supportsModelDiscovery, meta.requiresKey, bridge, patchConfig]);
+
   // 自动拉取可用语音模型列表
   useEffect(() => {
     if (!meta.supportsModelDiscovery) return;
     if (baseId === 'local-whisper' && !bridge.isDesktop) return;
     if (meta.requiresKey && !config.apiKey.trim()) return;
     if (baseId === 'custom-api' && !isLikelyCompleteEndpointUrl(config.endpoint)) return;
-    if (baseId === 'faster-whisper' && !config.endpoint.trim() && !bridge.isDesktop) return;
-    if (baseId === 'faster-whisper' && config.endpoint.trim() && !isLikelyCompleteEndpointUrl(config.endpoint)) return;
+    if (baseId === 'faster-whisper' && !isLikelyCompleteEndpointUrl(config.endpoint)) return;
     if (sttDiscoveryFingerprints.get(providerKey) === credFp) return;
 
-    const mySeq = ++discoverSeqRef.current;
     const timer = setTimeout(() => {
-      sttDiscoveryFingerprints.set(providerKey, credFp);
-      setDiscovering(true);
-      void fetchSttProviderModels(baseId, config, bridge)
-        .then((models) => {
-          if (discoverSeqRef.current !== mySeq) return;
-          const patch: Partial<SttProviderConfig> = { cachedModels: models };
-          if (!config.model.trim() && models.length > 0) {
-            const preferred = models.find((m) => m.isSpeechModel) ?? models[0];
-            patch.model = preferred.id;
-          }
-          patchConfig(patch);
-          setDiscoverNote(`已自动发现 ${models.length} 个模型`);
-        })
-        .catch(() => {
-          if (discoverSeqRef.current !== mySeq) return;
-        })
-        .finally(() => {
-          if (discoverSeqRef.current === mySeq) setDiscovering(false);
-        });
+      void runDiscovery();
     }, 650);
 
     return () => clearTimeout(timer);
-  }, [providerKey, baseId, credFp, bridge.isDesktop]);
+  }, [providerKey, baseId, credFp, config.apiKey, config.endpoint, meta.supportsModelDiscovery, meta.requiresKey, bridge.isDesktop, runDiscovery]);
 
   const runCheck = useCallback(async () => {
     // local-command 需要系统弹窗确认，不自动后台执行任意命令
@@ -222,17 +241,48 @@ export function useSttAutoVerify(params: {
       return;
     }
 
-    if (!isSttConfigComplete(baseId, config, bridge.isDesktop)) {
+    if (baseId === 'local-whisper' && bridge.isDesktop) {
+      const mySeq = ++reqSeqRef.current;
+      sttAttemptedFingerprints.set(providerKey, fp);
+      setChecking(true);
+      try {
+        const st = bridge.getLocalWhisperStatus ? await bridge.getLocalWhisperStatus() : null;
+        if (reqSeqRef.current !== mySeq) return;
+        if (st && st.installed && st.models.length > 0) {
+          const keptModel = st.models.includes(config.model.trim()) ? config.model.trim() : st.models[0];
+          patchConfig({
+            model: keptModel,
+            cachedModels: st.models.map((m) => ({ id: m, source: 'local', isSpeechModel: true })),
+            verified: true,
+            verifiedAt: Date.now(),
+            lastCheckMessage: '本地 Whisper 已就绪（离线可用）',
+            lastCheckError: undefined,
+          });
+          appendToChainIfMissing();
+        } else {
+          patchConfig({
+            cachedModels: undefined,
+            verified: undefined,
+            verifiedAt: Date.now(),
+            lastCheckMessage: undefined,
+            lastCheckError: '本地 Whisper 尚未安装，请先点击「一键下载安装」',
+          });
+        }
+      } catch (err) {
+        if (reqSeqRef.current !== mySeq) return;
+        patchConfig({
+          verified: false,
+          verifiedAt: Date.now(),
+          lastCheckMessage: undefined,
+          lastCheckError: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        if (reqSeqRef.current === mySeq) setChecking(false);
+      }
       return;
     }
 
-    if (baseId === 'local-whisper' && bridge.isDesktop) {
-      patchConfig({
-        verified: true,
-        verifiedAt: Date.now(),
-        lastCheckMessage: '本地内置 Whisper 已就绪（无需网络）',
-        lastCheckError: undefined,
-      });
+    if (!isSttConfigComplete(baseId, config, bridge.isDesktop)) {
       return;
     }
 
@@ -283,8 +333,20 @@ export function useSttAutoVerify(params: {
 
   const recheckNow = useCallback(() => {
     sttAttemptedFingerprints.delete(providerKey);
+    sttDiscoveryFingerprints.delete(providerKey);
+    if (meta.supportsModelDiscovery && baseId !== 'local-whisper' && !config.model.trim()) {
+      void runDiscovery().then((discoveredModel) => {
+        if (!discoveredModel) {
+          setDiscoverNote((prev) => prev || '未获取到模型，请先手动输入模型名后再检测');
+        }
+      });
+      return;
+    }
+    if (meta.supportsModelDiscovery && baseId !== 'local-whisper' && !config.cachedModels?.length) {
+      void runDiscovery();
+    }
     void runCheck();
-  }, [providerKey, runCheck]);
+  }, [providerKey, baseId, config.model, config.cachedModels?.length, meta.supportsModelDiscovery, runDiscovery, runCheck]);
 
   return { checking, discovering, discoverNote, recheckNow };
 }
@@ -384,7 +446,7 @@ export function useAiAutoVerify(params: {
       setDiscoverNote(
         models.length > 0
           ? `已获取 ${models.length} 个模型`
-          : '端点未返回模型列表，请手动输入模型名',
+          : 'Endpoint 未返回模型列表，请手动输入模型名',
       );
       return nextModel || null;
     } catch (err) {
@@ -528,7 +590,7 @@ export function useAiAutoVerify(params: {
     if (!config.model.trim()) {
       void runDiscovery().then((discoveredModel) => {
         if (!discoveredModel) {
-          setDiscoverNote((prev) => prev || '未获取到模型，请先手动输入总结模型名称后再检测');
+          setDiscoverNote((prev) => prev || '未获取到模型，请先手动输入总结模型后再检测');
         }
       });
       return;

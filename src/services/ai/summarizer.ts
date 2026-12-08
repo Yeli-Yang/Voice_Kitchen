@@ -30,7 +30,7 @@ import {
   isExternalSearchReady,
 } from './web-search';
 
-const MAX_INLINE_AUDIO_BYTES = 18 * 1024 * 1024; // ~9.5 min 16kHz mono WAV，保留 base64 膨胀余量
+const MAX_INLINE_AUDIO_BYTES = Math.floor(14.8 * 1024 * 1024); // 保留 Base64 膨胀余量（< Gemini 20MB / 本地代理 25MB；自适应 MP3 2 小时 ~14.4MB）
 const MAX_SUMMARY_TRANSCRIPT_CHARS = 120_000;
 const NATIVE_SEARCH_UNSUPPORTED_ERR_RE =
   /(deepseek_web_search|web_search|google_search|browser_search|search_parameters|enable_search|unknown tool|unsupported tool|tool.*not supported|not support.*tool|not support.*search)/i;
@@ -39,7 +39,7 @@ const WEB_SEARCH_SYSTEM_GROUNDING =
 
 function appendTruncationNoticeIfNeeded(markdown: string, truncated?: boolean): string {
   if (!truncated) return markdown;
-  return `${markdown.trimEnd()}\n\n> ⚠️ **提示**：本次 AI 总结已触及模型单次输出长度上限，结尾可能被截断；建议更换输出上限更高的模型或精简模板。`;
+  return `${markdown.trimEnd()}\n\n> ⚠️ **提示**：本次总结已触及模型输出长度上限，结尾可能被截断；建议更换输出上限更高的模型或精简模板。`;
 }
 
 export async function extractSearchQueriesFromText(
@@ -103,6 +103,7 @@ export async function summarizeSessionWithAi(params: {
   targetLang: SupportedLanguageCode;
   segments: TranscriptSegment[];
   wavBytes?: Uint8Array;
+  audioFormat?: 'wav' | 'mp3';
   preferMultimodalAudio: boolean;
   glossaryEntries?: GlossaryEntry[];
   webSearch?: {
@@ -125,10 +126,12 @@ export async function summarizeSessionWithAi(params: {
 
   const transcriptText = formatSummaryTranscript(params.segments);
 
+  const audioFmt = params.audioFormat ?? 'wav';
+  const minAudioBytes = audioFmt === 'mp3' ? 0 : 44;
   const canUseInlineAudio = Boolean(
     params.preferMultimodalAudio &&
       params.wavBytes &&
-      params.wavBytes.byteLength > 44 &&
+      params.wavBytes.byteLength > minAudioBytes &&
       params.wavBytes.byteLength <= MAX_INLINE_AUDIO_BYTES,
   );
 
@@ -139,12 +142,12 @@ export async function summarizeSessionWithAi(params: {
     !transcriptText.trim()
   ) {
     throw new Error(
-      `当前录音 16kHz 音频体积约 ${(params.wavBytes.byteLength / (1024 * 1024)).toFixed(1)}MB（超过 18MB 内联多模态上限），请先在「录音室」或「历史记录」点击「重新转写」生成逐字稿后再总结。`,
+      `当前音频体积约 ${(params.wavBytes.byteLength / (1024 * 1024)).toFixed(1)}MB（超过内联多模态上限），请先在「录音室」或「历史记录」点击「重新转写」生成转写稿后再总结。`,
     );
   }
 
   if (!canUseInlineAudio && !transcriptText.trim()) {
-    throw new Error('没有可用的转写文本，且当前模型未启用原始音频多模态直传。');
+    throw new Error('没有可用的转写稿，且当前 Model 未启用音频直传。');
   }
 
   const webSearchEnabled = Boolean(params.webSearch?.enabled);
@@ -199,7 +202,10 @@ export async function summarizeSessionWithAi(params: {
         sysPrompt,
         prompt,
         params.wavBytes,
-        { enableNativeWebSearch: options.enableNativeWebSearch },
+        {
+          enableNativeWebSearch: options.enableNativeWebSearch,
+          audioFormat: params.audioFormat ?? 'wav',
+        },
       );
       const parsed = parseSummaryTitleTag(res.text);
       return {
@@ -247,7 +253,7 @@ export async function summarizeSessionWithAi(params: {
     citations: WebSearchCitation[];
   }> => {
     if (!externalReady) {
-      throw new Error('未配置可用的外置搜索引擎，请在「服务与配置 -> 联网搜索」配置 Tavily / 博查 / Brave / SearXNG。');
+      throw new Error('未配置可用的外置搜索，请在「服务与配置 → 联网搜索」配置 Tavily / 博查 / Brave Search / SearXNG。');
     }
 
     let queries: string[] = params.webSearch?.precomputedSearchQueries ?? [];
@@ -260,6 +266,7 @@ export async function summarizeSessionWithAi(params: {
           '从录音中提取 1 到 3 个最核心的技术主题或专有名词检索词。仅返回 JSON 字符串数组。',
           '提取需要联网核查的关键词数组。',
           params.wavBytes,
+          audioFmt,
         );
         const cleaned = rawTopic.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
         try {
@@ -334,7 +341,7 @@ export async function summarizeSessionWithAi(params: {
     }
     if (!transcriptText.trim()) {
       throw new Error(
-        'OpenAI 原生联网仅支持 Responses 文本接口，当前录音尚无转写文本。请先转写，或开启外置搜索引擎（Tavily / 博查 / Brave / SearXNG）。',
+        'OpenAI 原生联网仅支持文本输入，当前录音尚无转写稿。请先重新转写，或配置外置搜索（Tavily / 博查 / Brave Search / SearXNG）。',
       );
     }
   }
@@ -345,11 +352,11 @@ export async function summarizeSessionWithAi(params: {
 
   if (!useNative) {
     if (webSettings.mode === 'native-only') {
-      throw new Error(`${nativeCap.label}；请改为「智能双模式」或配置外置搜索引擎。`);
+      throw new Error(`${nativeCap.label}；请在「服务与配置 → 联网搜索」配置外置搜索。`);
     }
     if (!externalReady) {
       throw new Error(
-        `${nativeCap.label}，且当前尚未配置外置搜索引擎 API Key。请在「服务与配置 -> 联网搜索」配置 Tavily / 博查 / Brave / SearXNG，或切换支持原生联网的模型（如 Gemini / Claude / DeepSeek / 通义 / xAI / OpenAI）。`,
+        `${nativeCap.label}，且当前尚未配置外置搜索 API Key。请在「服务与配置 → 联网搜索」配置外置搜索，或切换支持原生联网的 Model。`,
       );
     }
     return await runExternalPath();

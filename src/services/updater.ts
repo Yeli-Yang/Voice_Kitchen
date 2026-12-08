@@ -47,7 +47,7 @@ export function compareSemver(a: string, b: string): number {
 }
 
 export function getCurrentAppVersion(): string {
-  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.4.3';
+  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.4.4';
 }
 
 export function getCurrentBuildTime(): string {
@@ -103,7 +103,7 @@ export async function checkForAppUpdate(): Promise<UpdateInfo> {
       currentVersion: res.currentVersion,
       latestVersion: res.latestVersion,
       source: 'desktop-github',
-      canOneClickUpdate: Boolean(res.downloadUrl),
+      canOneClickUpdate: Boolean(res.downloadUrl && res.checksumUrl),
       releaseUrl: res.releaseUrl,
       releaseNotes: res.releaseNotes,
       assetName: res.assetName ?? undefined,
@@ -129,7 +129,7 @@ export async function checkForAppUpdate(): Promise<UpdateInfo> {
           latestVersion: remoteVersion || currentVersion,
           source: 'web-deploy',
           canOneClickUpdate: true,
-          releaseNotes: '检测到 Web 站点已部署最新版本，点击「一键更新」立即刷新加载新资源。',
+          releaseNotes: '检测到 Web 版已部署新版本，点击「立即更新」刷新加载。',
         };
       }
     }

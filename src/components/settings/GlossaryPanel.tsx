@@ -298,7 +298,7 @@ export function GlossaryPanel() {
           <div>
             <h3 className="vk-section-title text-sm">术语与热词</h3>
             <p className="vk-text-tertiary text-[11px]">
-              已启用 {enabledGroupCount}/{groups.length} 组 · 生效 {activeEntries.length} 条（自动按需过滤，几乎不增 Token）
+              已启用 {enabledGroupCount}/{groups.length} 组 · 生效 {activeEntries.length} 条（按上下文自动匹配）
             </p>
           </div>
         </div>
@@ -380,7 +380,7 @@ export function GlossaryPanel() {
           style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
         >
           <div className="space-y-1">
-            <div className="font-semibold text-xs">暂无自定义术语词库</div>
+            <div className="font-semibold text-xs">暂无术语词库</div>
             <p className="vk-text-secondary text-[11px] max-w-md mx-auto leading-relaxed">
               可直接拖拽或导入多个 <code>.csv</code> / <code>.tsv</code> / <code>.txt</code> 文件（每个文件自动生成独立分组开关），也可新建分组按产品或项目自行维护。支持 <code>原文=译文</code>、标准引号 CSV（自动跳过表头与去重）及单列热词。
             </p>
@@ -399,7 +399,7 @@ export function GlossaryPanel() {
               type="button"
               onClick={handleCreateGroup}
               className="vk-pressable vk-btn-secondary px-3 py-1.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5"
-              style={{ background: 'var(--vk-surface)' }}
+              style={{ background: 'var(--vk-surface-solid)' }}
             >
               <FolderPlus className="w-3.5 h-3.5" />
               新建空白分组
@@ -421,14 +421,18 @@ export function GlossaryPanel() {
               return (
                 <div
                   key={group.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => setSelectedGroupId(group.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedGroupId(group.id);
+                    }
+                  }}
                   className="p-3 rounded-xl border flex items-center justify-between gap-2.5 cursor-pointer select-none transition-colors"
                   style={{
-                    borderColor: isSelected
-                      ? 'var(--vk-accent)'
-                      : group.enabled
-                        ? 'var(--vk-border-strong, var(--vk-border))'
-                        : 'var(--vk-border)',
+                    borderColor: isSelected ? 'var(--vk-accent)' : 'var(--vk-border)',
                     background: isSelected
                       ? 'var(--vk-accent-soft)'
                       : 'var(--vk-surface-subtle)',
@@ -440,7 +444,7 @@ export function GlossaryPanel() {
                       <span
                         className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0"
                         style={{
-                          background: 'var(--vk-surface)',
+                          background: 'var(--vk-surface-solid)',
                           color: 'var(--vk-text-secondary)',
                         }}
                       >
@@ -468,7 +472,7 @@ export function GlossaryPanel() {
           {selectedGroup && selectedParsed && (
             <div
               className="rounded-2xl border p-4 space-y-3"
-              style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface)' }}
+              style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)' }}
             >
               {/* 分组名称与组内工具栏 */}
               <div className="flex flex-wrap items-center justify-between gap-2">

@@ -1,3 +1,4 @@
+import { buildGlossarySttHint, resolveActiveGlossaryEntries } from '../../config/glossaries';
 import { detectTextLanguage } from '../../config/languages';
 import { evaluateStoreCapabilities, useAppStore } from '../../store/app-store';
 import { useRuntimeStore } from '../../store/runtime-store';
@@ -8,7 +9,13 @@ import {
   VAD_FRAME_SAMPLES,
   type VadEmittedChunk,
 } from '../audio/vad-segmenter';
-import { computeRms, encodeMono16kWav } from '../audio/wav-encoder';
+import {
+  computeRms,
+  encodeMono16kWav,
+  parseWavDataHeader,
+  readWavSample,
+  resampleLinear,
+} from '../audio/wav-encoder';
 import { persistSessionById } from '../export/session-export';
 import { executeFailoverChain } from '../failover';
 import { getPlatformBridge } from '../platform';
@@ -45,17 +52,20 @@ function sliceTrackFallback(
 export async function retranscribeSession(sessionId: string): Promise<number> {
   const runtime = useRuntimeStore.getState();
   if (runtime.recordingStatus !== 'idle') {
-    throw new Error('请先结束当前录音，再执行重新转写');
+    throw new Error('请先停止当前录音，再执行重新转写');
   }
   if (runtime.retranscribingSessionId) {
     throw new Error('已有会话正在重新转写，请稍候完成');
+  }
+  if (runtime.summarizingSessionId === sessionId) {
+    throw new Error('当前录音正在生成总结，请等待完成后再重新转写');
   }
   const state = useAppStore.getState();
   const bridge = getPlatformBridge();
   const caps = evaluateStoreCapabilities(state, bridge.isDesktop);
   const sttChain = getEffectiveSttChain(state, bridge.isDesktop);
   if (!caps.sttReady || sttChain.length === 0) {
-    throw new Error('请先在「服务与配置」中启用并配置可用的语音转写 (STT) 服务');
+    throw new Error('请先在「服务与配置 → STT」配置并启用 STT 服务');
   }
 
   const session = state.sessions.find((s) => s.id === sessionId);
@@ -80,14 +90,33 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
       if (!wav16k || wav16k.byteLength <= 44) {
         throw new Error('未找到有效的本地录音音频文件');
       }
-      const pcmBytes = wav16k.subarray(44);
-      const totalSamples = Math.floor(pcmBytes.byteLength / 2);
-      const samples = new Float32Array(totalSamples);
-      const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, pcmBytes.byteLength);
-      for (let i = 0; i < totalSamples; i++) {
-        samples[i] = view.getInt16(i * 2, true) / 32768;
+      const hdr = parseWavDataHeader(wav16k);
+      if (hdr) {
+        const bytesPerSample = Math.max(1, Math.floor(hdr.bitsPerSample / 8));
+        const blockAlign = hdr.channels * bytesPerSample;
+        const dataEnd = Math.min(wav16k.byteLength, hdr.dataOffset + hdr.dataSize);
+        const frames = Math.floor(Math.max(0, dataEnd - hdr.dataOffset) / blockAlign);
+        const view = new DataView(wav16k.buffer, wav16k.byteOffset + hdr.dataOffset, frames * blockAlign);
+        const monoRaw = new Float32Array(frames);
+        for (let i = 0; i < frames; i++) {
+          let sum = 0;
+          const base = i * blockAlign;
+          for (let ch = 0; ch < hdr.channels; ch++) {
+            sum += readWavSample(view, base + ch * bytesPerSample, hdr.audioFormat, hdr.bitsPerSample);
+          }
+          monoRaw[i] = sum / hdr.channels;
+        }
+        micTrack = hdr.sampleRate === 16000 ? monoRaw : resampleLinear(monoRaw, hdr.sampleRate, 16000);
+      } else {
+        const pcmBytes = wav16k.subarray(44);
+        const totalSamples = Math.floor(pcmBytes.byteLength / 2);
+        const samples = new Float32Array(totalSamples);
+        const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, pcmBytes.byteLength);
+        for (let i = 0; i < totalSamples; i++) {
+          samples[i] = view.getInt16(i * 2, true) / 32768;
+        }
+        micTrack = samples;
       }
-      micTrack = samples;
     }
 
     const totalLen = Math.max(micTrack.length, sysTrack.length);
@@ -124,9 +153,14 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
 
     const allJobs = [...micChunks, ...sysChunks].sort((a, b) => a.startMs - b.startMs);
     if (allJobs.length === 0) {
-      throw new Error('音频中未检测到有效人声，已保留原有逐字稿');
+      throw new Error('音频中未检测到有效人声，已保留原有转写稿');
     }
 
+    const glossaryHint = buildGlossarySttHint(
+      resolveActiveGlossaryEntries({
+        glossaryGroups: state.settings.glossaryGroups,
+      }),
+    );
     const primaryBase = sttChain[0]?.baseId ?? state.activeSttId;
     const concurrency = primaryBase === 'local-whisper' || primaryBase === 'local-command' ? 1 : 2;
     const results: TranscriptSegment[] = [];
@@ -141,7 +175,7 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
           doneCount += 1;
           continue;
         }
-        runtime.setPipelineStatus(`正在双轨重新转写 (${doneCount + 1}/${allJobs.length})…`);
+        runtime.setPipelineStatus(`正在重新转写（${doneCount + 1}/${allJobs.length}）…`);
         const sliceWav = encodeMono16kWav(item.samples, 16000);
         const { result: res, used: usedStt } = await executeFailoverChain({
           items: sttChain,
@@ -153,11 +187,12 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
                 config: p.config,
                 language: session.sourceLanguage,
                 wav16kMono: sliceWav,
+                glossaryHint: glossaryHint || undefined,
               },
               bridge,
             ),
           onFailover: (from, to) => {
-            runtime.setPipelineStatus(`STT ${from} 失败，已自动切换至备选 ${to}`, null);
+            runtime.setPipelineStatus(`STT ${from} 失败，已切换 Fallback：${to}`, null);
           },
         });
         doneCount += 1;
@@ -189,12 +224,12 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
     if (results.length === 0 && session.segments.length > 0) {
-      throw new Error('重新转写未识别出有效文字，已自动保留原有逐字稿');
+      throw new Error('重新转写未识别出有效文字，已自动保留原有转写稿');
     }
 
     useAppStore.getState().replaceSessionSegments(sessionId, results, true);
     await persistSessionById(sessionId, bridge);
-    runtime.setPipelineStatus(`双轨重新转写完成，共生成 ${results.length} 条字幕`, null);
+    runtime.setPipelineStatus(`重新转写完成，共生成 ${results.length} 条转写`, null);
     return results.length;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

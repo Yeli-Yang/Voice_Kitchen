@@ -165,14 +165,54 @@ function readSession(sessionId: string): SessionJson | null {
   }
 }
 
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return code === 'EPERM';
+  }
+}
+
+/**
+ * 判断指定会话是否仍处于录制中：
+ * - 优先读取桌面端维护的 active_recording.json（启动录音时写入、停录/退出时移除），支持超过 15s 的长静音不误判；
+ * - 若标记不存在，仅当旧版未写入标记且 session.durationMs === 0 且刚更新（<15s）时回退兼容。
+ */
+function isRecordingSessionActive(
+  sessionId: string,
+  session: SessionJson,
+  sessionMtimeMs: number,
+): boolean {
+  const markerPath = join(DATA_DIR, 'active_recording.json');
+  if (existsSync(markerPath)) {
+    try {
+      const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as {
+        sessionId?: string;
+        pid?: number;
+      };
+      if (marker.sessionId !== sessionId) return false;
+      if (typeof marker.pid === 'number' && marker.pid > 0) {
+        return isProcessAlive(marker.pid);
+      }
+      return true;
+    } catch {
+      // ignore corrupted marker and fall through
+    }
+  }
+  return session.durationMs === 0 && Date.now() - sessionMtimeMs < 15_000;
+}
+
 const server = new McpServer({
   name: 'voice-kitchen-mcp',
-  version: '1.4.3',
+  version: '1.4.4',
 });
 
 server.tool(
   'list_recordings',
-  '列出Voice Kitchen本地录制会话（含时长、语言与转写片段数）',
+  '列出 Voice Kitchen 本地录制会话（含时长、语言与转写片段数）',
   { limit: z.number().int().min(1).max(100).optional() },
   async ({ limit = 20 }) => {
     ensureDirs();
@@ -198,6 +238,7 @@ server.tool(
               }
               const queueMap = new Map(readLiveQueue(s.id).map((q) => [q.segmentId, q]));
               const pendingSegmentCount = (s.segments || []).filter((seg) => {
+                if (seg.speakerId === 'system') return false;
                 if (seg.translation) return false;
                 if (seg.language && s.targetLanguage && seg.language === s.targetLanguage) {
                   return false;
@@ -215,7 +256,8 @@ server.tool(
                 title: s.title,
                 createdAt: new Date(s.createdAt).toISOString(),
                 updatedAt: new Date(mtimeMs).toISOString(),
-                isRecentlyActive: Date.now() - mtimeMs < 15_000,
+                isRecentlyActive:
+                  isRecordingSessionActive(s.id, s, mtimeMs) || Date.now() - mtimeMs < 15_000,
                 durationMs: s.durationMs,
                 sourceLanguage: s.sourceLanguage,
                 targetLanguage: s.targetLanguage,
@@ -268,7 +310,7 @@ server.tool(
 
 server.tool(
   'get_audio_path',
-  '获取指定录音会话的无损 WAV 音频本地路径',
+  '获取指定录音会话的 16kHz 双声道 WAV 音频本地路径',
   { sessionId: z.string().min(1) },
   async ({ sessionId }) => {
     if (!isValidSessionId(sessionId)) return invalidSessionResponse(sessionId);
@@ -290,7 +332,7 @@ server.tool(
 
 server.tool(
   'list_templates',
-  '列出Voice Kitchen内置及自定义的 AI 总结模板',
+  '列出 Voice Kitchen 内置及自定义的 AI 总结模板',
   {},
   async () => {
     const customFile = join(DATA_DIR, 'templates.json');
@@ -329,6 +371,16 @@ server.tool(
         description: '面向客户工程师的会议小结格式（Hi XXX, / 问题描述 / 排查过程 / 排查结论 / 下一步）',
         formatHint:
           '开头 Hi XXX, 与感谢语；使用 =========== 分隔“问题描述（50字左右）”“排查过程（尽量精简、避免确认/确定等绝对用词）”“排查结论（200字以内，附官方文档依据）”“下一步（50字以内，配置变更或部署需提醒删除/收费）”。',
+      },
+      {
+        id: 'eli5-simple',
+        name: 'ELI5 极简总结',
+        description: '大白话极简提炼，三分钟看懂核心内容与下一步行动',
+        sections: [
+          '1. 一句话看懂（用最简单的大白话说清核心）',
+          '2. 发生了什么（3-5 条关键事实）',
+          '3. 接下来要做什么（明确行动项）',
+        ],
       },
     ];
     return {
@@ -378,10 +430,11 @@ function computePendingSegmentsState(sessionId: string) {
   } catch {
     // ignore
   }
-  const recordingActive = Date.now() - mtimeMs < 15_000;
+  const recordingActive = isRecordingSessionActive(sessionId, session, mtimeMs);
   const queueMap = new Map(readLiveQueue(sessionId).map((item) => [item.segmentId, item]));
   const segments = session.segments || [];
   const pending = segments.filter((s) => {
+    if (s.speakerId === 'system') return false;
     if (s.translation) return false;
     if (s.language && session.targetLanguage && s.language === session.targetLanguage) {
       return false;
@@ -553,7 +606,7 @@ server.tool(
 
 server.tool(
   'push_live_translations',
-  '将 Agent 翻译好的片段写回Voice Kitchen实时队列，悬浮窗与主界面会即时刷新译文',
+  '将 Agent 翻译好的片段写回 Voice Kitchen 实时队列，悬浮窗与主界面会即时刷新译文',
   {
     sessionId: z.string().min(1),
     translations: z.array(

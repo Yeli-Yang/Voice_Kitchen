@@ -79,7 +79,6 @@ export interface SttProviderMeta {
   requiresKey: boolean;
   requiresModel?: boolean;
   supportsModelDiscovery?: boolean;
-  supportsDiarization: boolean;
   supportsStreaming: boolean;
   docsUrl?: string;
   fields: Array<{
@@ -254,7 +253,6 @@ export interface SystemSettings {
   captureMicAudio: boolean;
   liveSttEnabled: boolean;
   liveStreamingSttEnabled?: boolean;
-  offlineVoiceprintEnabled?: boolean;
   liveTranslateEnabled: boolean;
   sourceLanguage: SourceLanguageCode;
   targetLanguage: SupportedLanguageCode;

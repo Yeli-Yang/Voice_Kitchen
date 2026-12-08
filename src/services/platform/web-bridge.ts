@@ -101,6 +101,9 @@ export function createWebBridge(): PlatformBridge {
       if (!wavBlob) return null;
       return await downsampleWavBlobTo16kMono(wavBlob);
     },
+    async readSessionWavBlob(sessionId) {
+      return await loadSessionWavBlobFromBrowserDb(sessionId);
+    },
     async readSessionWav16kStereo(sessionId) {
       const wavBlob = await loadSessionWavBlobFromBrowserDb(sessionId);
       if (!wavBlob) return null;
@@ -122,7 +125,7 @@ export function createWebBridge(): PlatformBridge {
     async updateGlobalShortcut() {},
     async setOverlayVisible() {},
     async runLocalStt() {
-      throw new Error('Web 网页端无法直接执行本机 CLI / 内置 Whisper 引擎，请切换到云端 STT 或使用桌面端安装包。');
+      throw new Error('Web 版不支持本机 CLI / 本地 Whisper，请切换云端 STT 或使用桌面端。');
     },
     async proxyHttp(params): Promise<PlatformHttpResponse> {
       // 1. 回环地址（如本地 Ollama / faster-whisper HTTP）直接由浏览器请求，不经过远程 Workers 代理
@@ -197,7 +200,7 @@ export function createWebBridge(): PlatformBridge {
     },
     async getMcpInstallPaths() {
       return {
-        dataDir: 'Browser IndexedDB (Web 端无需配置本地 MCP)',
+        dataDir: 'Browser IndexedDB（Web 版无需配置本地 MCP）',
         defaultMcpEntry: 'mcp-server/dist/index.js',
       };
     },

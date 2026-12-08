@@ -22,8 +22,8 @@ interface StudioControlDockProps {
   liveSttEnabled: boolean;
   liveTranslateEnabled: boolean;
   recordingStatus: 'idle' | 'starting' | 'recording' | 'paused';
-  retranscribing: boolean;
   retranscribingSessionId: string | null;
+  summarizingSessionId: string | null;
   sttReady: boolean;
   activeSession?: RecordingSession;
   onToggleLiveStt: () => void;
@@ -41,8 +41,8 @@ export function StudioControlDock({
   liveSttEnabled,
   liveTranslateEnabled,
   recordingStatus,
-  retranscribing,
   retranscribingSessionId,
+  summarizingSessionId,
   sttReady,
   activeSession,
   onToggleLiveStt,
@@ -55,6 +55,29 @@ export function StudioControlDock({
   onExportMd,
   onSummaryOrPdf,
 }: StudioControlDockProps) {
+  const isRetranscribingCurrent = Boolean(
+    activeSession && retranscribingSessionId === activeSession.id,
+  );
+  const isAnyRetranscribing = Boolean(retranscribingSessionId);
+  const isSummarizingCurrent = Boolean(activeSession && summarizingSessionId === activeSession.id);
+  const retranscribeDisabled =
+    !activeSession ||
+    recordingStatus !== 'idle' ||
+    isAnyRetranscribing ||
+    isSummarizingCurrent ||
+    !sttReady;
+
+  const retranscribeTitle = !activeSession
+    ? '暂无可重新转写的录音'
+    : recordingStatus !== 'idle'
+      ? '请先停止录音后再重新转写'
+      : isAnyRetranscribing
+        ? '正在重新转写，请稍候'
+        : isSummarizingCurrent
+          ? '正在生成总结，完成后可重新转写'
+          : !sttReady
+            ? '请先启用并配置 STT 服务'
+            : '使用当前 STT 按双声道重新转写（自动保留撤销备份）';
   return (
     <div
       data-tour="studio-bottom-bar"
@@ -101,7 +124,7 @@ export function StudioControlDock({
           title="开启桌面/浏览器置顶悬浮窗"
         >
           <PictureInPicture2 className="w-4 h-4" />
-          置顶窗
+          悬浮窗
         </button>
       </div>
 
@@ -137,7 +160,12 @@ export function StudioControlDock({
         )}
         <button
           type="button"
-          disabled={recordingStatus === 'idle' && Boolean(retranscribingSessionId)}
+          disabled={recordingStatus === 'idle' && isAnyRetranscribing}
+          title={
+            recordingStatus === 'idle' && isAnyRetranscribing
+              ? '正在重新转写，完成后可开始录音'
+              : undefined
+          }
           onClick={onToggleRecord}
           className="vk-pressable px-6 py-2.5 rounded-full text-sm font-semibold flex items-center gap-2 shadow-md disabled:opacity-45"
           style={{
@@ -163,7 +191,7 @@ export function StudioControlDock({
             </>
           ) : (
             <>
-              <Square className="w-4 h-4 fill-current" /> 结束录音
+              <Square className="w-4 h-4 fill-current" /> 停止录音
             </>
           )}
         </button>
@@ -173,40 +201,46 @@ export function StudioControlDock({
       <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
-          disabled={
-            !activeSession ||
-            recordingStatus !== 'idle' ||
-            retranscribing ||
-            Boolean(retranscribingSessionId) ||
-            !sttReady
-          }
+          disabled={retranscribeDisabled}
           onClick={onRetranscribe}
           className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
           style={{ borderColor: 'var(--vk-border)' }}
-          title="使用当前 STT 服务对已有录音按双轨分声道重新转写（自动保留撤销备份）"
+          title={retranscribeTitle}
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${retranscribing ? 'animate-spin' : ''}`} />
-          {retranscribing ? '重转中' : '重新转写'}
+          <RefreshCw
+            className={`w-3.5 h-3.5 ${
+              isRetranscribingCurrent ? 'animate-spin motion-reduce:animate-none' : ''
+            }`}
+          />
+          {isRetranscribingCurrent ? '转写中…' : '重新转写'}
         </button>
-        {Boolean(activeSession?.previousSegmentsBackup?.length) && recordingStatus === 'idle' && (
-          <button
-            type="button"
-            onClick={onRestorePrevious}
-            className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
-            style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-orange)' }}
-            title="撤销上次重新转写，恢复原有逐字稿"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            撤销重转
-          </button>
-        )}
+        {Boolean(activeSession?.previousSegmentsBackup?.length) &&
+          recordingStatus === 'idle' &&
+          !isAnyRetranscribing && (
+            <button
+              type="button"
+              onClick={onRestorePrevious}
+              className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
+              style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-orange)' }}
+              title="撤销上次重新转写，恢复原有转写稿"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              撤销重转
+            </button>
+          )}
         <button
           type="button"
           disabled={!activeSession || recordingStatus !== 'idle'}
           onClick={onExportWav}
           className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
           style={{ borderColor: 'var(--vk-border)' }}
-          title={recordingStatus !== 'idle' ? '录音结束后可导出' : '导出无损 WAV 音频'}
+          title={
+            !activeSession
+              ? '暂无录音可导出'
+              : recordingStatus !== 'idle'
+                ? '停止录音后可导出'
+                : '导出 WAV 音频'
+          }
         >
           <FileAudio className="w-3.5 h-3.5" />
           WAV
@@ -217,7 +251,13 @@ export function StudioControlDock({
           onClick={onExportMd}
           className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
           style={{ borderColor: 'var(--vk-border)' }}
-          title={recordingStatus !== 'idle' ? '录音结束后可导出' : '导出 Markdown (.md)'}
+          title={
+            !activeSession
+              ? '暂无录音可导出'
+              : recordingStatus !== 'idle'
+                ? '停止录音后可导出'
+                : '导出 Markdown'
+          }
         >
           <FileText className="w-3.5 h-3.5" />
           MD
@@ -225,6 +265,15 @@ export function StudioControlDock({
         <button
           type="button"
           disabled={!activeSession || recordingStatus !== 'idle'}
+          title={
+            !activeSession
+              ? '暂无录音会话'
+              : recordingStatus !== 'idle'
+                ? '停止录音后可总结或导出'
+                : activeSession.summaryMarkdown
+                  ? '导出总结 PDF'
+                  : '前往总结工坊'
+          }
           onClick={onSummaryOrPdf}
           className="vk-pressable px-3 py-2 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1 disabled:opacity-40"
           style={{ background: 'var(--vk-accent)' }}

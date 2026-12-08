@@ -26,7 +26,7 @@ export async function transcribeWithChineseCloud(
     const url = config.endpoint.trim() || meta.defaultEndpoint!;
     const model = config.model.trim();
     if (!model) {
-      throw new Error(`请先输入 ${meta.name} 的模型名称，或从端点拉取模型`);
+      throw new Error(`请先填写 ${meta.name} 的模型名称`);
     }
     // 自建 Qwen-ASR 若使用 OpenAI Whisper 兼容的 /audio/transcriptions 端点，自动走 multipart 协议
     if (/\/audio\/transcriptions(?:$|\?)/i.test(url)) {
@@ -95,7 +95,7 @@ export async function transcribeWithChineseCloud(
     });
 
     if (!resp.ok) {
-      throw new Error(`豆包语音请求失败 (${resp.status}): ${resp.bodyText.slice(0, 200)}`);
+      throw new Error(`豆包语音请求失败 (${resp.status})：${resp.bodyText.slice(0, 200)}`);
     }
 
     const json = JSON.parse(resp.bodyText) as { result?: { text?: string } };
@@ -146,13 +146,13 @@ export async function transcribeWithChineseCloud(
     });
 
     if (!resp.ok) {
-      throw new Error(`腾讯云 ASR 请求失败 (${resp.status}): ${resp.bodyText.slice(0, 200)}`);
+      throw new Error(`腾讯云 STT 请求失败 (${resp.status})：${resp.bodyText.slice(0, 200)}`);
     }
     const json = JSON.parse(resp.bodyText) as {
       Response?: { Result?: string; Error?: { Message?: string } };
     };
     if (json.Response?.Error) {
-      throw new Error(`腾讯云 ASR 错误: ${json.Response.Error.Message}`);
+      throw new Error(`腾讯云 STT 错误：${json.Response.Error.Message}`);
     }
     return { text: (json.Response?.Result || '').trim() };
   }
@@ -166,7 +166,7 @@ export async function transcribeWithChineseCloud(
     });
   }
 
-  throw new Error(`未支持的中文云端 STT: ${providerId}`);
+  throw new Error(`暂不支持的云端 STT：${providerId}`);
 }
 
 export interface IflytekWpgsResult {
@@ -362,7 +362,7 @@ async function transcribeWithIflytekWs(params: {
           ws.close();
           if (!settled) {
             settled = true;
-            reject(new Error(`科大讯飞错误 (${msg.code}): ${msg.message}`));
+            reject(new Error(`科大讯飞错误 (${msg.code})：${msg.message}`));
           }
           return;
         }

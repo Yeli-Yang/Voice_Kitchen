@@ -25,6 +25,7 @@ import { evaluateStoreCapabilities, useAppStore } from '../store/app-store';
 import { useProviderSlice } from '../store/useProviderSlice';
 import { useRuntimeStore } from '../store/runtime-store';
 import type { RecordingSession } from '../types/domain';
+import { AppleConfirmDialog } from './SpringPrimitives';
 
 export function HistoryView() {
   const providerSlice = useProviderSlice();
@@ -50,7 +51,7 @@ export function HistoryView() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
-  const [retranscribingId, setRetranscribingId] = useState<string | null>(null);
+  const [retranscribeTarget, setRetranscribeTarget] = useState<RecordingSession | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<{
@@ -142,29 +143,28 @@ export function HistoryView() {
       const ok = await exportSessionMarkdownFile(session, bridge);
       setNotice(ok ? `已导出 ${session.title}.md` : '已取消导出 Markdown');
     } catch (err) {
-      setNotice(`导出 MD 失败：${err instanceof Error ? err.message : String(err)}`);
+      setNotice(`导出 Markdown 失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
-  const handleRetranscribe = async (session: RecordingSession) => {
-    if (retranscribingSessionId) return;
-    if (
-      session.segments.length > 0 &&
-      !window.confirm(
-        `确定要重新转写「${session.title}」吗？当前逐字稿（含手工修改与译文）将被覆盖（系统会自动保留一份上一版本供撤销）。`,
-      )
-    ) {
-      return;
-    }
-    setRetranscribingId(session.id);
+  const executeRetranscribe = async (session: RecordingSession) => {
+    setRetranscribeTarget(null);
+    if (retranscribingSessionId || recordingStatus !== 'idle') return;
     try {
       const count = await retranscribeSession(session.id);
-      setNotice(`“${session.title}” 双轨重新转写完成，共生成 ${count} 条字幕`);
+      setNotice(`「${session.title}」双轨重新转写完成，共生成 ${count} 条转写`);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : '重新转写失败');
-    } finally {
-      setRetranscribingId(null);
     }
+  };
+
+  const handleRetranscribe = (session: RecordingSession) => {
+    if (retranscribingSessionId || recordingStatus !== 'idle') return;
+    if (session.segments.length > 0) {
+      setRetranscribeTarget(session);
+      return;
+    }
+    void executeRetranscribe(session);
   };
 
   const commitPendingDelete = async (item: { session: RecordingSession; timer: ReturnType<typeof setTimeout> }) => {
@@ -246,7 +246,7 @@ export function HistoryView() {
         <div>
           <h2 className="vk-section-title text-lg">历史录音与导出</h2>
           <p className="text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
-            音频导出为无损 WAV；转写导出为 Markdown (.md)；总结导出为 PDF。
+            音频导出为 WAV；转写稿导出为 Markdown；总结导出为 PDF。
           </p>
         </div>
 
@@ -306,7 +306,7 @@ export function HistoryView() {
               type="button"
               disabled={clearingAll}
               onClick={() => setConfirmClearAll(false)}
-              className="px-2.5 py-1 rounded-lg border"
+              className="vk-pressable px-2.5 py-1 rounded-lg border"
               style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)', color: 'var(--vk-text-primary)' }}
             >
               取消
@@ -331,7 +331,7 @@ export function HistoryView() {
             <button
               type="button"
               onClick={handleUndoDelete}
-              className="px-2.5 py-1 rounded-lg font-semibold text-white"
+              className="vk-pressable px-2.5 py-1 rounded-lg font-semibold text-white"
               style={{ background: 'var(--vk-orange)' }}
             >
               撤销删除
@@ -339,7 +339,7 @@ export function HistoryView() {
             <button
               type="button"
               onClick={() => void commitPendingDelete(pendingDelete)}
-              className="underline"
+              className="vk-pressable underline"
             >
               立即删除
             </button>
@@ -389,7 +389,7 @@ export function HistoryView() {
           >
             <span>
               {sessions.length === 0
-                ? '暂无录音记录。开始一段录音后，所有双轨音频、逐字稿与总结都会保存在此处。'
+                ? '暂无录音记录。开始一段录音后，所有双轨音频、转写稿与总结都会保存在此处。'
                 : '没有匹配搜索条件的录音记录。'}
             </span>
             {sessions.length === 0 && (
@@ -513,17 +513,34 @@ export function HistoryView() {
                   <button
                     type="button"
                     disabled={
-                      isRecordingThis ||
+                      recordingStatus !== 'idle' ||
                       !caps.sttReady ||
                       Boolean(retranscribingSessionId) ||
-                      retranscribingId === session.id
+                      summarizingSessionId === session.id
                     }
-                    onClick={() => void handleRetranscribe(session)}
+                    onClick={() => handleRetranscribe(session)}
                     className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
                     style={{ borderColor: 'var(--vk-border)' }}
-                    title="使用当前配置的 STT 重新全轨转写"
+                    title={
+                      recordingStatus !== 'idle'
+                        ? '请先停止录音后再重新转写'
+                        : !caps.sttReady
+                          ? '请先启用并配置 STT 服务'
+                          : retranscribingSessionId
+                            ? '正在重新转写，请稍候'
+                            : summarizingSessionId === session.id
+                              ? '正在生成总结，完成后可重新转写'
+                              : '使用当前 STT 按双声道重新转写'
+                    }
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${retranscribingId === session.id ? 'animate-spin' : ''}`} /> 重转写
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        retranscribingSessionId === session.id
+                          ? 'animate-spin motion-reduce:animate-none'
+                          : ''
+                      }`}
+                    />
+                    {retranscribingSessionId === session.id ? '转写中…' : '重新转写'}
                   </button>
                   <button
                     type="button"
@@ -536,8 +553,9 @@ export function HistoryView() {
                   </button>
                   <button
                     type="button"
+                    disabled={isRecordingThis}
                     onClick={() => void handleExportMd(session)}
-                    className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
+                    className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
                     style={{ borderColor: 'var(--vk-border)' }}
                   >
                     <FileText className="w-3.5 h-3.5" /> MD
@@ -559,7 +577,7 @@ export function HistoryView() {
                         setActiveSessionId(session.id);
                         setActiveTab('summary');
                       }}
-                      title={recordingStatus !== 'idle' ? '录音结束后可生成总结' : '前往总结工坊'}
+                      title={recordingStatus !== 'idle' ? '停止录音后可生成总结' : '前往总结工坊'}
                       className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
                       style={{ borderColor: 'var(--vk-accent)', color: 'var(--vk-accent)' }}
                     >
@@ -570,7 +588,7 @@ export function HistoryView() {
                     type="button"
                     disabled={protectedIds.has(session.id)}
                     onClick={() => void handleDeleteSession(session)}
-                    className="vk-pressable p-1.5 rounded-xl hover:bg-red-500/10 disabled:opacity-30"
+                    className="vk-pressable p-1.5 rounded-xl hover:opacity-75 disabled:opacity-30"
                     style={{ color: 'var(--vk-red)' }}
                     aria-label={`删除 ${session.title}`}
                     title={
@@ -587,6 +605,21 @@ export function HistoryView() {
           })
         )}
       </div>
+
+      <AppleConfirmDialog
+        open={Boolean(retranscribeTarget)}
+        title="确认重新转写"
+        message={
+          retranscribeTarget
+            ? `确定重新转写「${retranscribeTarget.title}」吗？当前转写稿（含手工修改与译文）将被覆盖，系统会自动保留上一版本供随时撤销。`
+            : ''
+        }
+        confirmLabel="开始重新转写"
+        onConfirm={() => {
+          if (retranscribeTarget) void executeRetranscribe(retranscribeTarget);
+        }}
+        onCancel={() => setRetranscribeTarget(null)}
+      />
     </div>
   );
 }

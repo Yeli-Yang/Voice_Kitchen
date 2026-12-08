@@ -115,7 +115,7 @@ export async function fetchAzureSpeechToken(
   bridge: PlatformBridge,
 ): Promise<string> {
   if (!config.apiKey.trim()) {
-    throw new Error('缺少 Azure 订阅密钥 (Key)');
+    throw new Error('缺少 Azure API Key');
   }
   const url = buildAzureStsTokenUrl(providerId, config.region, config.endpoint);
   const resp = await bridge.proxyHttp({
@@ -157,7 +157,7 @@ export async function transcribeWithAzure(
 ): Promise<SttTranscribeResult> {
   const { providerId, config, language, wav16kMono } = options;
   if (!config.apiKey.trim()) {
-    throw new Error('缺少 Azure 订阅密钥 (Key)');
+    throw new Error('缺少 Azure API Key');
   }
   const lang = getLanguageOption(language).azureCode;
   const url = buildAzureSttUrl(
@@ -189,7 +189,7 @@ export async function transcribeWithAzure(
   };
 
   if (data.RecognitionStatus && data.RecognitionStatus !== 'Success' && data.RecognitionStatus !== 'NoMatch') {
-    throw new Error(`Azure 识别状态异常: ${data.RecognitionStatus}`);
+    throw new Error(`Azure 识别状态异常：${data.RecognitionStatus}`);
   }
 
   const text = (data.DisplayText || data.NBest?.[0]?.Display || '').trim();

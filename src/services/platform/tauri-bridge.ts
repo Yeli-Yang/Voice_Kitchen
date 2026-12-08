@@ -203,6 +203,8 @@ export function createTauriBridge(): PlatformBridge {
       return await invoke<{
         summaryMarkdown: string;
         summaryTemplateId?: string;
+        summaryTemplateName?: string;
+        summaryMode?: 'audio-multimodal' | 'transcript-text' | 'mcp-agent';
         summaryTargetLanguage?: string;
         updatedAt?: number;
       } | null>('read_session_summary', {

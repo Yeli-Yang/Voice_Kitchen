@@ -781,7 +781,7 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     });
     expect(promptsSeen[0]).toContain('请重点确认生产环境发布检查清单。');
     expect(promptsSeen[0]).not.toContain('实时识别队列繁忙被跳过');
-    expect(summaryRes.markdown).toContain('单次输出长度上限');
+    expect(summaryRes.markdown).toContain('输出长度上限');
 
     // N10: unrelated HTTP 400 (context_length_exceeded) must NOT silently invoke external search
     let externalCalled = false;

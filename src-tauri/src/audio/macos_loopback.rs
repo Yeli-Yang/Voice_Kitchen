@@ -53,7 +53,7 @@ pub fn spawn_macos_capture(
         }
         let state = unsafe { &*(ctx as *const TapCallbackCtx) };
         let slice = unsafe { std::slice::from_raw_parts(mono_samples, count) };
-        let resampled = super::resample_to_48k_mono(slice, sample_rate.max(8000), 1);
+        let resampled = super::resample_to_16k_mono(slice, sample_rate.max(8000), 1);
         super::push_captured_samples(&state.mgr, state.generation, false, &resampled);
     }
 

@@ -78,7 +78,7 @@ export async function runAiTextCompletionRich(
   const model = opts.config.model.trim();
   if (!model) {
     throw new Error(
-      `请先在「服务与配置 -> AI 大模型」中输入 ${meta.name} 的模型名称，或点击「拉取模型列表」从端点选择`,
+      `请先在「服务与配置 → Model」中填写或选择 ${meta.name} 的模型名称`,
     );
   }
 
@@ -310,9 +310,7 @@ export async function runAiTextCompletionStream(
     });
     if (!resp.ok || !resp.body) {
       const errText = await resp.text().catch(() => '');
-      const httpErr = new Error(
-        `SSE HTTP ${resp.status}${errText ? `: ${errText.slice(0, 180)}` : ''}`,
-      );
+      const httpErr = new Error(formatHttpProviderError(meta.name, resp.status, errText));
       (httpErr as Error & { status?: number }).status = resp.status;
       throw httpErr;
     }
@@ -398,14 +396,14 @@ export async function runAiTextCompletionStream(
 }
 
 /**
- * 原生语音多模态直传：将 WAV 音频字节流直接发给支持音频多模态的 AI 模型（支持 Gemini / Qwen-Omni 原生联网）。
+ * 原生语音多模态直传：将 MP3 / WAV 音频字节流直接发给支持音频多模态的 Model（支持 Gemini / Qwen-Omni 原生联网）。
  */
 export async function runAiAudioCompletionRich(
   opts: AiRunOptions,
   systemPrompt: string,
   userPrompt: string,
   wavBytes: Uint8Array,
-  webOpts?: AiWebSearchCompletionOptions,
+  webOpts?: AiWebSearchCompletionOptions & { audioFormat?: 'wav' | 'mp3' },
 ): Promise<AiCompletionResult> {
   const meta = getAiProviderMeta(opts.providerId);
   const format =
@@ -413,9 +411,11 @@ export async function runAiAudioCompletionRich(
       ? opts.config.customFormat
       : meta.format;
   if (format === 'claude' || format === 'mcp') {
-    throw new Error(`${meta.name}（Claude Messages / MCP 格式）暂不支持直接接收音频多模态载荷，请取消勾选音频直传并先转写后总结。`);
+    throw new Error(`${meta.name}（Claude Messages / MCP 格式）暂不支持音频直传，请关闭「音频直传」并先转写后再总结。`);
   }
   const audioBase64 = uint8ArrayToBase64(wavBytes);
+  const audioFormat = webOpts?.audioFormat ?? 'wav';
+  const audioMimeType = audioFormat === 'mp3' ? 'audio/mp3' : 'audio/wav';
   const enableNative = Boolean(webOpts?.enableNativeWebSearch);
 
   if (format === 'gemini') {
@@ -423,7 +423,7 @@ export async function runAiAudioCompletionRich(
     const model = opts.config.model.trim();
     if (!model) {
       throw new Error(
-        `请先在「服务与配置 -> AI 大模型」中输入 ${meta.name} 的模型名称，或点击「拉取模型列表」从端点选择`,
+        `请先在「服务与配置 → Model」中填写或选择 ${meta.name} 的模型名称`,
       );
     }
     const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
@@ -433,7 +433,7 @@ export async function runAiAudioCompletionRich(
         {
           role: 'user',
           parts: [
-            { inlineData: { mimeType: 'audio/wav', data: audioBase64 } },
+            { inlineData: { mimeType: audioMimeType, data: audioBase64 } },
             { text: userPrompt },
           ],
         },
@@ -456,7 +456,7 @@ export async function runAiAudioCompletionRich(
       bodyText: JSON.stringify(body),
     });
     if (!resp.ok) {
-      throw new Error(`Gemini 音频多模态请求失败 (${resp.status}): ${resp.bodyText.slice(0, 220)}`);
+      throw new Error(formatHttpProviderError(meta.name, resp.status, resp.bodyText));
     }
     const json = JSON.parse(resp.bodyText) as {
       candidates?: Array<{
@@ -489,13 +489,16 @@ export async function runAiAudioCompletionRich(
 
   const isQwenOmni = opts.providerId === 'qwen-omni';
   const audioPart = isQwenOmni
-    ? { type: 'input_audio', input_audio: { data: `data:audio/wav;base64,${audioBase64}`, format: 'wav' } }
-    : { type: 'input_audio', input_audio: { data: audioBase64, format: 'wav' } };
+    ? {
+        type: 'input_audio',
+        input_audio: { data: `data:${audioMimeType};base64,${audioBase64}`, format: audioFormat },
+      }
+    : { type: 'input_audio', input_audio: { data: audioBase64, format: audioFormat } };
 
   const openaiCompatModel = opts.config.model.trim();
   if (!openaiCompatModel) {
     throw new Error(
-      `请先在「服务与配置 -> AI 大模型」中输入 ${meta.name} 的模型名称，或点击「拉取模型列表」从端点选择`,
+      `请先在「服务与配置 → Model」中填写或选择 ${meta.name} 的模型名称`,
     );
   }
 
@@ -530,7 +533,7 @@ export async function runAiAudioCompletionRich(
     bodyText: JSON.stringify(body),
   });
   if (!resp.ok) {
-    throw new Error(`${meta.name} 音频多模态请求失败 (${resp.status}): ${resp.bodyText.slice(0, 220)}`);
+    throw new Error(formatHttpProviderError(meta.name, resp.status, resp.bodyText));
   }
   return { text: parseSseChatContent(resp.bodyText), citations: [] };
 }
@@ -540,8 +543,11 @@ export async function runAiAudioCompletion(
   systemPrompt: string,
   userPrompt: string,
   wavBytes: Uint8Array,
+  audioFormat: 'wav' | 'mp3' = 'wav',
 ): Promise<string> {
-  const res = await runAiAudioCompletionRich(opts, systemPrompt, userPrompt, wavBytes);
+  const res = await runAiAudioCompletionRich(opts, systemPrompt, userPrompt, wavBytes, {
+    audioFormat,
+  });
   return res.text;
 }
 

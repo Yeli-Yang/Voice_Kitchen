@@ -420,6 +420,15 @@ pub async fn download_and_install_update(
             }
         }
     }
+    let expected = match expected_sha256 {
+        Some(hash) => hash,
+        None => {
+            return Err(
+                "未获取到可信的 SHA256SUMS.txt 校验指纹，出于安全策略已中止自动安装，请前往 GitHub Releases 手动核验后下载"
+                    .into(),
+            );
+        }
+    };
 
     let mut resp = client
         .get(download_url.trim())
@@ -489,16 +498,6 @@ pub async fn download_and_install_update(
     drop(file);
 
     let computed_sha256 = hasher.finalize_hex();
-    let expected = match expected_sha256 {
-        Some(hash) => hash,
-        None => {
-            let _ = fs::remove_file(&part_path);
-            return Err(
-                "未获取到可信的 SHA256SUMS.txt 校验指纹，出于安全策略已中止自动安装，请前往 GitHub Releases 手动核验后下载"
-                    .into(),
-            );
-        }
-    };
     if computed_sha256 != expected {
         let _ = fs::remove_file(&part_path);
         logger::error(
@@ -549,11 +548,15 @@ pub async fn download_and_install_update(
         let ps_cmd = format!(
             "Start-Process -FilePath '{escaped}' -ArgumentList '/S', '/UPDATE' -Verb RunAs"
         );
-        let status = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map_err(|e| format!("启动安装程序失败: {e}"))?;
+        let status = tokio::task::spawn_blocking(move || {
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(|e| format!("启动安装程序失败: {e}"))
+        })
+        .await
+        .map_err(|e| format!("启动安装程序失败: {e}"))??;
         if !status.success() {
             logger::warn(
                 "updater",

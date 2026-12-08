@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { DownloadCloud, Loader2, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { AlertCircle, DownloadCloud, Loader2, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
 import { getSttProviderMeta } from '../../config/stt-providers';
 import { getPlatformBridge } from '../../services/platform';
 import {
   isLocalSttProvider,
+  isSttConfigComplete,
   listAllSttProviders,
 } from '../../services/provider-registry';
 import { normalizeAzureEndpoint } from '../../services/stt/azure';
@@ -14,6 +15,7 @@ import { useProviderSlice } from '../../store/useProviderSlice';
 import type { SttProviderConfig, SttProviderId } from '../../types/domain';
 import {
   APPLE_SPRING_CRISP,
+  AppleConfirmDialog,
   AppleSelect,
   LocalBadge,
 } from '../SpringPrimitives';
@@ -23,18 +25,26 @@ import { clearProviderVerifyCache, useSttAutoVerify } from './useAutoVerify';
 export function SttProvidersPanel() {
   const bridge = getPlatformBridge();
   const slice = useProviderSlice();
-  const { activeSttId, sttFailoverChain } = slice;
+  const { activeSttId, sttEnabled, sttFailoverChain } = slice;
+  const setSttEnabled = useAppStore((s) => s.setSttEnabled);
   const updateSttConfig = useAppStore((s) => s.updateSttConfig);
   const addCustomSttProvider = useAppStore((s) => s.addCustomSttProvider);
   const updateCustomSttProvider = useAppStore((s) => s.updateCustomSttProvider);
   const deleteCustomSttProvider = useAppStore((s) => s.deleteCustomSttProvider);
   const setSttFailoverChain = useAppStore((s) => s.setSttFailoverChain);
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
+  const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
 
   const allProviders = listAllSttProviders(slice, bridge.isDesktop);
-  const [selectedKey, setSelectedKey] = useState<string>(allProviders[0]?.key ?? activeSttId);
+  const [selectedKey, setSelectedKey] = useState<string>(
+    () =>
+      sttFailoverChain.find((k) => allProviders.some((p) => p.key === k)) ??
+      allProviders[0]?.key ??
+      activeSttId,
+  );
   const [cmdMsg, setCmdMsg] = useState<string | null>(null);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [confirmUninstallWhisper, setConfirmUninstallWhisper] = useState(false);
   const [whisperStatus, setWhisperStatus] = useState<{
     installed: boolean;
     binaryReady: boolean;
@@ -46,17 +56,39 @@ export function SttProvidersPanel() {
   const [whisperProgress, setWhisperProgress] = useState<{ percent: number; message: string } | null>(null);
 
   useEffect(() => {
+    if (recordingStatus === 'idle') {
+      setFallbackNotice(null);
+    }
+  }, [recordingStatus]);
+
+  useEffect(() => {
     if (!bridge.isDesktop || !bridge.getLocalWhisperStatus) return;
-    void bridge.getLocalWhisperStatus().then((st) => {
-      setWhisperStatus(st);
-      if (st.installed && st.models.length > 0) {
-        updateSttConfig('local-whisper', {
-          cachedModels: st.models.map((m) => ({ id: m, source: 'local', isSpeechModel: true })),
-          model: st.models[0],
-          verified: true,
-        });
-      }
-    }).catch(() => {});
+    void bridge
+      .getLocalWhisperStatus()
+      .then((st) => {
+        setWhisperStatus(st);
+        const store = useAppStore.getState();
+        if (st.installed && st.models.length > 0) {
+          const existingModel = store.sttConfigs['local-whisper']?.model?.trim() ?? '';
+          const keptModel = st.models.includes(existingModel) ? existingModel : st.models[0];
+          store.updateSttConfig('local-whisper', {
+            cachedModels: st.models.map((m) => ({ id: m, source: 'local', isSpeechModel: true })),
+            model: keptModel,
+            verified: true,
+          });
+        } else {
+          store.updateSttConfig('local-whisper', {
+            cachedModels: undefined,
+            verified: undefined,
+            lastCheckMessage: undefined,
+            lastCheckError: undefined,
+          });
+          if (store.sttFailoverChain.includes('local-whisper')) {
+            store.setSttFailoverChain(store.sttFailoverChain.filter((k) => k !== 'local-whisper'));
+          }
+        }
+      })
+      .catch(() => {});
   }, [bridge]);
 
   useEffect(() => {
@@ -68,6 +100,9 @@ export function SttProvidersPanel() {
   const current = allProviders.find((p) => p.key === selectedKey) ?? allProviders[0];
   const meta = getSttProviderMeta(current.baseId);
   const inChainIdx = sttFailoverChain.indexOf(current.key);
+  const isCurrentComplete = isSttConfigComplete(current.baseId, current.config, bridge.isDesktop);
+  const canUninstallWhisper =
+    !whisperInstalling && recordingStatus === 'idle' && !retranscribingSessionId;
 
   const { checking, discovering, discoverNote, recheckNow } = useSttAutoVerify({
     providerKey: current.key,
@@ -95,10 +130,11 @@ export function SttProvidersPanel() {
     if (inChainIdx >= 0) {
       setSttFailoverChain(sttFailoverChain.filter((k) => k !== current.key));
     } else {
+      if (!isCurrentComplete) return;
       setSttFailoverChain([...sttFailoverChain, current.key]);
     }
     if (recordingStatus !== 'idle') {
-      setFallbackNotice('当前正在录音，STT Fallback 链的调整将在下一次录音时生效。');
+      setFallbackNotice('当前正在录音，STT Fallback 链的调整将在下次录音时生效。');
     }
   };
 
@@ -127,9 +163,29 @@ export function SttProvidersPanel() {
     if (inChainIdx >= 0) {
       setSttFailoverChain(sttFailoverChain.filter((k) => k !== current.key));
       if (recordingStatus !== 'idle') {
-        setFallbackNotice('当前正在录音，STT Fallback 链的调整将在下一次录音时生效。');
+        setFallbackNotice('当前正在录音，STT Fallback 链的调整将在下次录音时生效。');
       }
     }
+  };
+
+  const handleUninstallWhisper = () => {
+    setConfirmUninstallWhisper(false);
+    if (!bridge.uninstallLocalWhisper) return;
+    void bridge
+      .uninstallLocalWhisper()
+      .then((st) => {
+        setWhisperStatus(st);
+        updateSttConfig('local-whisper', {
+          cachedModels: undefined,
+          verified: undefined,
+          lastCheckMessage: undefined,
+          lastCheckError: undefined,
+        });
+        clearProviderVerifyCache('stt', 'local-whisper');
+        setSttFailoverChain(sttFailoverChain.filter((k) => k !== 'local-whisper'));
+        setCmdMsg('已卸载本地 Whisper 引擎与模型。');
+      })
+      .catch((err) => setCmdMsg(err instanceof Error ? err.message : String(err)));
   };
 
   const azurePreview =
@@ -143,7 +199,7 @@ export function SttProvidersPanel() {
       <div className="lg:col-span-4 vk-card p-3 space-y-2">
         <div className="flex items-center justify-between px-1">
           <span className="text-xs font-semibold" style={{ color: 'var(--vk-text-secondary)' }}>
-            STT 提供商 ({allProviders.length})
+            STT 服务商 ({allProviders.length})
           </span>
           <button
             type="button"
@@ -166,7 +222,7 @@ export function SttProvidersPanel() {
               <ProviderListItem
                 key={item.key}
                 name={item.name}
-                subtitle={item.isCustom ? item.config.endpoint || '自定义 REST 接口' : pMeta.shortDesc}
+                subtitle={item.isCustom ? item.config.endpoint || '自定义 Endpoint' : pMeta.shortDesc}
                 selected={item.key === current.key}
                 verified={item.config.verified}
                 chainIdx={sttFailoverChain.indexOf(item.key)}
@@ -202,30 +258,66 @@ export function SttProvidersPanel() {
           verified={current.config.verified}
           checkingTone="accent"
           docsUrl={meta.docsUrl}
-          docsLabel="获取密钥"
-          docsTitle="前往服务商控制台获取密钥"
+          docsLabel="获取 API Key"
+          docsTitle="前往服务商控制台获取 API Key"
           onOpenDocs={meta.docsUrl ? () => void bridge.openExternalUrl(meta.docsUrl!) : undefined}
           recheckTitle="立即重新检测连通性"
           onRecheck={recheckNow}
-          clearTitle="清空当前提供商配置并移出 Fallback 链"
+          clearTitle="清空当前服务商配置并移出 Fallback 链"
           onClearConfig={handleClearConfig}
           inChainIdx={inChainIdx}
+          canAddToChain={isCurrentComplete}
+          addDisabledReason={
+            current.baseId === 'local-whisper'
+              ? '请先完成本地 Whisper 下载安装后再加入 Fallback'
+              : '请先填写完整的必要配置后再加入 Fallback'
+          }
+          masterDisabled={!sttEnabled}
           onToggleChain={toggleInChain}
           deleteLabel="删除自定义 STT"
           onDeleteCustom={() => {
             const fallbackKey =
               allProviders.find((p) => p.key !== current.key)?.key ?? activeSttId;
+            clearProviderVerifyCache('stt', current.key);
             deleteCustomSttProvider(current.key);
             setSelectedKey(fallbackKey);
           }}
         />
 
-        {fallbackNotice && (
+        {!sttEnabled && (
           <div
-            className="px-3 py-2 rounded-xl text-xs font-medium"
+            className="px-3 py-2 rounded-xl text-xs font-medium flex flex-wrap items-center justify-between gap-2"
             style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
           >
-            {fallbackNotice}
+            <span className="inline-flex items-center gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              STT 总开关已停用，当前配置不会在录音时生效。
+            </span>
+            <button
+              type="button"
+              onClick={() => setSttEnabled(true)}
+              className="vk-pressable px-2.5 py-1 rounded-lg font-semibold text-white shrink-0"
+              style={{ background: 'var(--vk-orange)' }}
+            >
+              立即启用
+            </button>
+          </div>
+        )}
+
+        {fallbackNotice && (
+          <div
+            className="px-3 py-2 rounded-xl text-xs font-medium flex items-center justify-between gap-2"
+            style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
+          >
+            <span>{fallbackNotice}</span>
+            <button
+              type="button"
+              onClick={() => setFallbackNotice(null)}
+              aria-label="关闭提示"
+              className="vk-pressable p-0.5 rounded-md hover:opacity-75 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -244,7 +336,14 @@ export function SttProvidersPanel() {
                       </span>
                     )}
                     {!discovering && discoverNote && (
-                      <span className="text-[11px]" style={{ color: 'var(--vk-text-tertiary)' }}>
+                      <span
+                        className="text-[11px]"
+                        style={{
+                          color: /无法|未获取|失败/.test(discoverNote)
+                            ? 'var(--vk-orange)'
+                            : 'var(--vk-text-tertiary)',
+                        }}
+                      >
                         {discoverNote}
                       </span>
                     )}
@@ -274,8 +373,7 @@ export function SttProvidersPanel() {
                     value={current.config.model}
                     onChange={(e) => handlePatch({ model: e.target.value })}
                     placeholder={field.placeholder}
-                    className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
-                    style={{ borderColor: 'var(--vk-border)' }}
+                    className="vk-input w-full px-3 py-2 rounded-xl text-xs"
                   />
                 </div>
               );
@@ -291,8 +389,7 @@ export function SttProvidersPanel() {
                   value={current.config[field.key]}
                   onChange={(e) => handlePatch({ [field.key]: e.target.value })}
                   placeholder={field.placeholder}
-                  className="w-full px-3 py-2 rounded-xl border bg-transparent text-xs"
-                  style={{ borderColor: 'var(--vk-border)' }}
+                  className="vk-input w-full px-3 py-2 rounded-xl text-xs"
                 />
               </label>
             );
@@ -309,38 +406,26 @@ export function SttProvidersPanel() {
                 <div className="font-semibold">
                   {whisperStatus?.installed
                     ? '本地 Whisper 已就绪（离线可用）'
-                    : '本地 Whisper 尚未安装（按需一键下载，安装包免捆绑）'}
+                    : '本地 Whisper 尚未安装（按需一键下载）'}
                 </div>
                 <div style={{ color: 'var(--vk-text-secondary)' }}>
                   {whisperStatus?.installed
                     ? `已检测模型：${whisperStatus.models.join('、') || 'ggml-base-q5_1'}`
-                    : '将自动下载对应架构的 Whisper 推理引擎与 Base 模型 (~57MB，支持 HuggingFace / 国内镜像回退)。'}
+                    : '将自动下载 Whisper 推理引擎与 Base 模型（约 57 MB，支持 HuggingFace 与国内镜像自动切换）。'}
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 {whisperStatus?.installed ? (
                   <button
                     type="button"
-                    disabled={whisperInstalling}
-                    onClick={() => {
-                      if (!bridge.uninstallLocalWhisper) return;
-                      if (!window.confirm('确定卸载并清理本地 Whisper 引擎与模型文件吗？')) return;
-                      void bridge
-                        .uninstallLocalWhisper()
-                        .then((st) => {
-                          setWhisperStatus(st);
-                          updateSttConfig('local-whisper', {
-                            cachedModels: undefined,
-                            verified: undefined,
-                            lastCheckMessage: undefined,
-                            lastCheckError: undefined,
-                          });
-                          setSttFailoverChain(sttFailoverChain.filter((k) => k !== 'local-whisper'));
-                          setCmdMsg('已卸载本地 Whisper 引擎与模型。');
-                        })
-                        .catch((err) => setCmdMsg(err instanceof Error ? err.message : String(err)));
-                    }}
-                    className="vk-pressable inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border font-medium"
+                    disabled={!canUninstallWhisper}
+                    title={
+                      !canUninstallWhisper
+                        ? '录音或重新转写进行中，暂不可卸载本地 Whisper'
+                        : undefined
+                    }
+                    onClick={() => setConfirmUninstallWhisper(true)}
+                    className="vk-pressable inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border font-medium disabled:opacity-45"
                     style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-red)' }}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -391,7 +476,7 @@ export function SttProvidersPanel() {
                     style={{ background: 'var(--vk-accent)' }}
                   >
                     {whisperInstalling ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
                     ) : (
                       <DownloadCloud className="w-3.5 h-3.5" />
                     )}
@@ -458,7 +543,7 @@ export function SttProvidersPanel() {
             className="px-3 py-2 rounded-xl text-xs"
             style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}
           >
-            已自动转换 Azure 令牌端点为语音识别端点：<code>{azurePreview.baseUrl}</code>
+            已自动将 Azure 令牌地址转换为语音识别 Endpoint：<code>{azurePreview.baseUrl}</code>
           </div>
         )}
 
@@ -474,6 +559,16 @@ export function SttProvidersPanel() {
           </div>
         )}
       </motion.div>
+
+      <AppleConfirmDialog
+        open={confirmUninstallWhisper}
+        title="卸载本地 Whisper"
+        message="将删除本地 Whisper 推理引擎与已下载的模型文件，并从 STT Fallback 链中移出，后续可随时重新下载。"
+        confirmLabel="卸载"
+        destructive
+        onConfirm={handleUninstallWhisper}
+        onCancel={() => setConfirmUninstallWhisper(false)}
+      />
     </div>
   );
 }

@@ -348,7 +348,7 @@ describe('v1.2 Updater & Azure Streaming', () => {
       'eli5-simple',
     ]);
     expect(merged.find((t) => t.id === 'general-meeting')?.name).toBe('用户改过的会议模板');
-    expect(merged.find((t) => t.id === 'eli5-simple')?.name).toBe('Eli5');
+    expect(merged.find((t) => t.id === 'eli5-simple')?.name).toBe('ELI5');
 
     const mergedWithDeleted = mergePersistedTemplates([editedMeeting], true, ['tech-support']);
     expect(mergedWithDeleted.map((t) => t.id)).toEqual(['general-meeting', 'eli5-simple']);

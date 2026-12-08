@@ -229,6 +229,10 @@ pub fn redact_str(raw: &str) -> String {
     s = redact_prefix_token(&s, "ghp_", 12);
     s = redact_prefix_token(&s, "github_pat_", 12);
     s = redact_prefix_token(&s, "xoxb-", 10);
+    s = redact_prefix_token(&s, "gsk_", 10);
+    s = redact_prefix_token(&s, "xai-", 10);
+    s = redact_prefix_token(&s, "tvly-", 10);
+    s = redact_prefix_token(&s, "xi_", 10);
     s = redact_query_secrets(&s);
     s
 }
@@ -678,6 +682,14 @@ pub fn error(module: &str, event: &str, msg: &str, data: Option<Value>) {
     log_rust("ERROR", module, event, msg, data);
 }
 
+pub fn close_file_handle() {
+    if let Some(state) = LOGGER_STATE.get() {
+        if let Ok(mut guard) = state.lock() {
+            guard.log_file = None;
+        }
+    }
+}
+
 pub fn log_dir_string() -> String {
     if let Some(state) = LOGGER_STATE.get() {
         if let Ok(guard) = state.lock() {
@@ -723,13 +735,18 @@ mod tests {
 
     #[test]
     fn redacts_secrets_in_strings_and_json() {
-        let raw = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc key sk-1234567890abcdef1234 url=https://api.test.com/v1?api_key=secret999&lang=zh";
+        let raw = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc key sk-1234567890abcdef1234 gsk_abcdefghijklmnop xai-1234567890abcdef tvly-1234567890abcdef xi_1234567890abcdef url=https://api.test.com/v1?api_key=secret999&lang=zh";
         let clean = redact_str(raw);
         assert!(!clean.contains("eyJhbGciOiJIUzI1NiJ9"));
         assert!(!clean.contains("1234567890abcdef1234"));
+        assert!(!clean.contains("abcdefghijklmnop"));
         assert!(!clean.contains("secret999"));
         assert!(clean.contains("Bearer [REDACTED]"));
         assert!(clean.contains("sk-[REDACTED]"));
+        assert!(clean.contains("gsk_[REDACTED]"));
+        assert!(clean.contains("xai-[REDACTED]"));
+        assert!(clean.contains("tvly-[REDACTED]"));
+        assert!(clean.contains("xi_[REDACTED]"));
         assert!(clean.contains("api_key=[REDACTED]&lang=zh"));
 
         let obj = json!({

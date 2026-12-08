@@ -3,7 +3,7 @@ import type { SpeakerRole } from '../../types/domain';
 /**
  * 生成标准 44 字节立体声 16-bit PCM WAV 头（便于流式分块组合为 Blob 而无需在内存重建整段数组）。
  */
-export function buildStereoWavHeader(dataByteLength: number, sampleRate = 48000): Uint8Array {
+export function buildStereoWavHeader(dataByteLength: number, sampleRate = 16000): Uint8Array {
   const numChannels = 2;
   const bitsPerSample = 16;
   const bytesPerSample = bitsPerSample / 8;
@@ -35,7 +35,7 @@ export function buildStereoWavHeader(dataByteLength: number, sampleRate = 48000)
 export function encodeStereoWav(
   leftChannel: Float32Array,
   rightChannel: Float32Array,
-  sampleRate = 48000,
+  sampleRate = 16000,
 ): Uint8Array {
   const frameCount = Math.max(leftChannel.length, rightChannel.length);
   const numChannels = 2;
@@ -254,7 +254,7 @@ function parseWavChannels(wavBytes: Uint8Array): ParsedWavChannels | null {
   return { sampleRate, bitsPerSample, channels, tracks };
 }
 
-interface WavDataHeader {
+export interface WavDataHeader {
   audioFormat: number;
   channels: number;
   sampleRate: number;
@@ -263,7 +263,7 @@ interface WavDataHeader {
   dataSize: number;
 }
 
-function parseWavDataHeader(headerBytes: Uint8Array): WavDataHeader | null {
+export function parseWavDataHeader(headerBytes: Uint8Array): WavDataHeader | null {
   if (headerBytes.byteLength < 44) return null;
   const view = new DataView(headerBytes.buffer, headerBytes.byteOffset, headerBytes.byteLength);
   const riff = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
@@ -304,7 +304,7 @@ function parseWavDataHeader(headerBytes: Uint8Array): WavDataHeader | null {
   return null;
 }
 
-function readWavSample(view: DataView, pos: number, audioFormat: number, bitsPerSample: number): number {
+export function readWavSample(view: DataView, pos: number, audioFormat: number, bitsPerSample: number): number {
   if (audioFormat === 3 && bitsPerSample === 32) {
     return view.getFloat32(pos, true);
   }

@@ -80,7 +80,8 @@ function DesktopOverlaySync() {
       lastSentAt = Date.now();
       const rt = useRuntimeStore.getState();
       const app = useAppStore.getState();
-      const activeSession = app.sessions.find((s) => s.id === app.activeSessionId);
+      const activeSession =
+        app.sessions.find((s) => s.id === app.activeSessionId) ?? app.sessions[0];
       const recentSegments = activeSession?.segments.slice(-25) ?? [];
       const interimSegments = Object.values(rt.interimSegments).filter(Boolean);
       void import('@tauri-apps/api/event').then(({ emit }) =>
@@ -94,6 +95,7 @@ function DesktopOverlaySync() {
           recentSegments,
           interimSegments,
           pipelineError: rt.pipelineError,
+          retranscribingSessionId: rt.retranscribingSessionId,
           theme: resolveThemeName(app.settings.theme),
         }),
       );
@@ -285,7 +287,7 @@ export function App() {
     }
   };
 
-  // 仅在启动时同步一次系统设置（托盘/快捷键）至桌面原生后端，避免设置面板变更时重复 IPC 调用
+  // 仅在启动时同步一次系统设置（托盘/快捷键/本地 Whisper 真实安装态）至桌面原生后端
   const desktopInitSyncedRef = useRef(false);
   useEffect(() => {
     if (!isDesktop || desktopInitSyncedRef.current) return;
@@ -301,6 +303,39 @@ export function App() {
             `快捷键注册失败：${err instanceof Error ? err.message : String(err)}`,
           );
       });
+    }
+    if (bridge.getLocalWhisperStatus) {
+      void bridge
+        .getLocalWhisperStatus()
+        .then((st) => {
+          const store = useAppStore.getState();
+          if (st.installed && st.models.length > 0) {
+            const existingModel = store.sttConfigs['local-whisper']?.model?.trim() ?? '';
+            const keptModel = st.models.includes(existingModel) ? existingModel : st.models[0];
+            store.updateSttConfig('local-whisper', {
+              cachedModels: st.models.map((m) => ({
+                id: m,
+                source: 'local',
+                isSpeechModel: true,
+              })),
+              model: keptModel,
+              verified: true,
+            });
+          } else {
+            store.updateSttConfig('local-whisper', {
+              cachedModels: undefined,
+              verified: undefined,
+              lastCheckMessage: undefined,
+              lastCheckError: undefined,
+            });
+            if (store.sttFailoverChain.includes('local-whisper')) {
+              store.setSttFailoverChain(
+                store.sttFailoverChain.filter((k) => k !== 'local-whisper'),
+              );
+            }
+          }
+        })
+        .catch(() => {});
     }
   }, [isDesktop, minimizeToTray, globalShortcut]);
 
@@ -320,8 +355,12 @@ export function App() {
         e.preventDefault();
         const status = useRuntimeStore.getState().recordingStatus;
         if (status === 'idle') {
-          void startRecordingSession().catch(() => {});
-        } else if (status !== 'starting') {
+          void startRecordingSession().catch((err) => {
+            useRuntimeStore
+              .getState()
+              .setPipelineStatus(null, err instanceof Error ? err.message : String(err));
+          });
+        } else {
           void stopRecordingSession().catch(() => {});
         }
       }
@@ -363,7 +402,11 @@ export function App() {
       await register('vk-toggle-recording-shortcut', () => {
         const status = useRuntimeStore.getState().recordingStatus;
         if (status === 'idle') {
-          void startRecordingSession().catch(() => {});
+          void startRecordingSession().catch((err) => {
+            useRuntimeStore
+              .getState()
+              .setPipelineStatus(null, err instanceof Error ? err.message : String(err));
+          });
         } else {
           void stopRecordingSession().catch(() => {});
         }
@@ -383,7 +426,11 @@ export function App() {
         const s = useAppStore.getState();
         switch (ev.payload) {
           case 'start':
-            void startRecordingSession().catch(() => {});
+            void startRecordingSession().catch((err) => {
+              useRuntimeStore
+                .getState()
+                .setPipelineStatus(null, err instanceof Error ? err.message : String(err));
+            });
             break;
           case 'pause':
             void pauseRecordingSession().catch(() => {});
@@ -431,25 +478,52 @@ export function App() {
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab('about')}
-                className="md:hidden vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-medium"
-                style={{
-                  background: activeTab === 'about' ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
-                  borderColor: 'var(--vk-border)',
-                  color: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
-                }}
-              >
-                <Info className="w-3.5 h-3.5" />
-                <span>v{currentVersion}</span>
-                {hasAppUpdate && (
-                  <span
-                    className="w-1.5 h-1.5 rounded-full"
-                    style={{ background: 'var(--vk-accent)' }}
-                  />
-                )}
-              </button>
+              <div className="md:hidden flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next =
+                      theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system';
+                    updateSettings({ theme: next });
+                  }}
+                  aria-label="切换外观主题"
+                  title={`当前主题：${theme === 'system' ? '自动' : theme === 'light' ? '浅色' : '深色'}（点击切换）`}
+                  className="vk-pressable p-1.5 rounded-xl border"
+                  style={{
+                    background: 'var(--vk-surface-subtle)',
+                    borderColor: 'var(--vk-border)',
+                    color: 'var(--vk-text-secondary)',
+                  }}
+                >
+                  {theme === 'light' ? (
+                    <Sun className="w-3.5 h-3.5" />
+                  ) : theme === 'dark' ? (
+                    <Moon className="w-3.5 h-3.5" />
+                  ) : (
+                    <Monitor className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-tour="nav-about"
+                  onClick={() => setActiveTab('about')}
+                  className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-medium"
+                  style={{
+                    background: activeTab === 'about' ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
+                    borderColor: 'var(--vk-border)',
+                    color: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
+                  }}
+                >
+                  <Info className="w-3.5 h-3.5" />
+                  <span>v{currentVersion}</span>
+                  {hasAppUpdate && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full"
+                      style={{ background: 'var(--vk-accent)' }}
+                    />
+                  )}
+                </button>
+              </div>
             </div>
 
             <nav className="flex md:flex-col gap-1 overflow-x-auto pb-1 md:pb-0" aria-label="主导航">
@@ -567,7 +641,7 @@ export function App() {
 
           {/* Web 端录音时若未弹出系统 PiP 窗，自动显示页内可拖拽悬浮胶囊 */}
           {!isDesktop && showFloatingPill && recordingStatus !== 'idle' && !pipContainer && (
-            <div className="fixed bottom-24 right-8 z-50">
+            <div className="fixed bottom-28 right-5 sm:right-8 z-50">
               <DraggablePillShell>
                 <FloatingPill />
               </DraggablePillShell>

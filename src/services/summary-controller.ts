@@ -2,6 +2,13 @@ import { supportsNativeWebSearch } from '../config/ai-providers';
 import { resolveActiveGlossaryEntries } from '../config/glossaries';
 import { summarizeSessionWithAi } from './ai/ai-client';
 import { executeExternalWebSearch, LLM_NATIVE_SEARCH_ID } from './ai/web-search';
+import {
+  encodeWavBlobToAdaptiveMonoMp3,
+  encodeWavToAdaptiveMonoMp3,
+  estimateAdaptiveMp3Bytes,
+  MAX_INLINE_MP3_BYTES,
+} from './audio/mp3-encoder';
+import { downsampleWavTo16kMono } from './audio/wav-encoder';
 import { executeFailoverChain } from './failover';
 import { getPlatformBridge } from './platform';
 import {
@@ -11,7 +18,7 @@ import {
 } from './provider-registry';
 import { evaluateStoreCapabilities, useAppStore } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
-import { logError, logInfo } from './logger';
+import { logError, logInfo, logWarn } from './logger';
 import type { SupportedLanguageCode } from '../types/domain';
 
 const GENERIC_SUMMARY_TITLE_RE =
@@ -126,6 +133,9 @@ export async function runSessionSummary(params: {
   if (runtime.recordingStatus !== 'idle') {
     throw new Error('录音尚未结束，请先停止录音后再生成总结');
   }
+  if (runtime.retranscribingSessionId === params.sessionId) {
+    throw new Error('当前录音正在重新转写，请等待完成后再生成总结');
+  }
   const session = store.sessions.find((s) => s.id === params.sessionId);
   if (!session) {
     throw new Error('未找到目标录音会话');
@@ -142,18 +152,19 @@ export async function runSessionSummary(params: {
   const searchChain = getEffectiveSearchChain(store, bridge.isDesktop);
 
   if (!caps.aiReady || aiChain.length === 0) {
-    throw new Error('尚未配置可用的 AI 大模型服务，请先在「服务与配置」完成设置');
+    throw new Error('尚未配置可用 Model，请前往「服务与配置 → Model」完成配置');
   }
 
-  let useAudioMultimodal = caps.aiMultimodal && params.preferMultimodal;
-  const estWav16kBytes = Math.round((session.durationMs / 1000) * 32000) + 44;
+  const anyMultimodalInChain = aiChain.some((item) => item.aiMultimodal);
+  let useAudioMultimodal = anyMultimodalInChain && params.preferMultimodal;
+  const estMp3Bytes = estimateAdaptiveMp3Bytes(session.durationMs);
   const hasTranscriptText = session.segments.some(
     (s) => s.speakerId !== 'system' && Boolean(s.text.trim()),
   );
-  if (useAudioMultimodal && estWav16kBytes > 18 * 1024 * 1024) {
+  if (useAudioMultimodal && estMp3Bytes > MAX_INLINE_MP3_BYTES) {
     if (!hasTranscriptText) {
       throw new Error(
-        `当前录音预估 16kHz 音频约 ${(estWav16kBytes / (1024 * 1024)).toFixed(1)}MB（超过 18MB 内联多模态上限），请先在「录音室」或「历史记录」点击「重新转写」生成逐字稿后再总结。`,
+        `当前录音压缩后预估体积约 ${(estMp3Bytes / (1024 * 1024)).toFixed(1)}MB（超过单次内联多模态上限），请先在「录音室」或「历史记录」点击「重新转写」生成转写稿后再总结。`,
       );
     }
     useAudioMultimodal = false;
@@ -183,13 +194,88 @@ export async function runSessionSummary(params: {
   });
 
   try {
-    const wavBytes = useAudioMultimodal
-      ? (await bridge.readSessionWav16k(session.id)) ?? undefined
-      : undefined;
+    let summaryAudioBytes: Uint8Array | undefined;
+    let summaryAudioFormat: 'mp3' | 'wav' = 'wav';
+    if (useAudioMultimodal) {
+      // 优先经 Blob 分块流式编码（桌面端通过 asset:// fetch、Web 端直读 IndexedDB Blob），避免 2 小时录音堆内存峰值 OOM
+      let wavBlob: Blob | null = null;
+      if (bridge.readSessionWavBlob) {
+        wavBlob = await bridge.readSessionWavBlob(session.id).catch(() => null);
+      } else if (bridge.isDesktop) {
+        try {
+          const playbackUrl = await bridge.getPlaybackAudioUrl(session.id, session.wavPath);
+          if (playbackUrl) {
+            const resp = await fetch(playbackUrl);
+            if (resp.ok) {
+              wavBlob = await resp.blob();
+            }
+          }
+        } catch {
+          wavBlob = null;
+        }
+      }
+
+      if (wavBlob && wavBlob.size > 44) {
+        try {
+          const encoded = await encodeWavBlobToAdaptiveMonoMp3(wavBlob);
+          summaryAudioBytes = encoded.bytes;
+          summaryAudioFormat = 'mp3';
+          logInfo('summary', 'Stream-encoded WAV blob to adaptive mono MP3', {
+            event: 'summary.audio_encoded',
+            sessionId: session.id,
+            data: {
+              rawWavBytes: wavBlob.size,
+              mp3Bytes: encoded.bytes.byteLength,
+              bitrateKbps: encoded.bitrateKbps,
+              durationSec: Math.round(encoded.durationSec),
+            },
+          });
+        } catch (encErr) {
+          const errMsg = encErr instanceof Error ? encErr.message : String(encErr);
+          logWarn('summary', 'Stream MP3 encoding failed; falling back to 16kHz mono WAV', {
+            event: 'summary.audio_encode_fallback',
+            sessionId: session.id,
+            data: { error: errMsg, rawWavBytes: wavBlob.size },
+          });
+          const wav16kFallback = await bridge.readSessionWav16k(session.id).catch(() => null);
+          if (wav16kFallback) {
+            summaryAudioBytes = wav16kFallback;
+            summaryAudioFormat = 'wav';
+          }
+        }
+      } else {
+        const rawWavBytes = await bridge.readSessionWav16k(session.id);
+        if (rawWavBytes && rawWavBytes.byteLength > 44) {
+          try {
+            const encoded = await encodeWavToAdaptiveMonoMp3(rawWavBytes);
+            summaryAudioBytes = encoded.bytes;
+            summaryAudioFormat = 'mp3';
+            logInfo('summary', 'Encoded audio to adaptive mono MP3 for multimodal summary', {
+              event: 'summary.audio_encoded',
+              sessionId: session.id,
+              data: {
+                rawWavBytes: rawWavBytes.byteLength,
+                mp3Bytes: encoded.bytes.byteLength,
+                bitrateKbps: encoded.bitrateKbps,
+                durationSec: Math.round(encoded.durationSec),
+              },
+            });
+          } catch (encErr) {
+            const errMsg = encErr instanceof Error ? encErr.message : String(encErr);
+            logWarn('summary', 'MP3 encoding failed; falling back to 16kHz mono WAV', {
+              event: 'summary.audio_encode_fallback',
+              sessionId: session.id,
+              data: { error: errMsg, rawWavBytes: rawWavBytes.byteLength },
+            });
+            summaryAudioBytes = downsampleWavTo16kMono(rawWavBytes);
+            summaryAudioFormat = 'wav';
+          }
+        }
+      }
+    }
 
     const activeGlossary = resolveActiveGlossaryEntries({
       glossaryGroups: store.settings.glossaryGroups,
-      customGlossaryText: store.settings.customGlossaryText,
     });
     const allowSummaryThinking = Boolean(store.settings.summaryThinkingEnabled);
 
@@ -212,7 +298,8 @@ export async function runSessionSummary(params: {
             sourceLang: session.sourceLanguage,
             targetLang: params.targetLanguage,
             segments: session.segments,
-            wavBytes: allowAudioForEntry ? wavBytes : undefined,
+            wavBytes: allowAudioForEntry ? summaryAudioBytes : undefined,
+            audioFormat: summaryAudioFormat,
             preferMultimodalAudio: allowAudioForEntry,
             glossaryEntries: activeGlossary,
             webSearch: {
@@ -251,7 +338,8 @@ export async function runSessionSummary(params: {
                 sourceLang: session.sourceLanguage,
                 targetLang: params.targetLanguage,
                 segments: session.segments,
-                wavBytes: allowAudioForEntry ? wavBytes : undefined,
+                wavBytes: allowAudioForEntry ? summaryAudioBytes : undefined,
+                audioFormat: summaryAudioFormat,
                 preferMultimodalAudio: allowAudioForEntry,
                 glossaryEntries: activeGlossary,
                 webSearch: {
@@ -273,7 +361,8 @@ export async function runSessionSummary(params: {
               sourceLang: session.sourceLanguage,
               targetLang: params.targetLanguage,
               segments: session.segments,
-              wavBytes: allowAudioForEntry ? wavBytes : undefined,
+              wavBytes: allowAudioForEntry ? summaryAudioBytes : undefined,
+              audioFormat: summaryAudioFormat,
               preferMultimodalAudio: allowAudioForEntry,
               glossaryEntries: activeGlossary,
               webSearch: {

@@ -13,7 +13,7 @@ export function formatHttpProviderError(
   if (status === 429) {
     return `${providerName} 请求受限 (${status})：已触发速率限制或额度耗尽，请稍后重试。${snippet}`;
   }
-  return `${providerName} 请求失败 (${status}): ${snippet}`;
+  return `${providerName} 请求失败 (${status})：${snippet}`;
 }
 
 /**

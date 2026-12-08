@@ -18,7 +18,7 @@ export function buildMarkdownTranscript(session: RecordingSession): string {
     `- **录制时间**：${created}`,
     `- **音频时长**：${formatTimestamp(session.durationMs)}`,
     `- **源语言 / 目标语言**：${srcLang} → ${tgtLang}`,
-    `- **音轨**：${session.hasMicAudio ? '麦克风(我方)' : ''}${session.hasMicAudio && session.hasSystemAudio ? ' + ' : ''}${session.hasSystemAudio ? '系统内录(对方)' : ''}`,
+    `- **音轨**：${session.hasMicAudio ? '麦克风（我方）' : ''}${session.hasMicAudio && session.hasSystemAudio ? ' + ' : ''}${session.hasSystemAudio ? '系统音频（对方）' : ''}`,
     '',
     '---',
     '',

@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { LLM_NATIVE_SEARCH_ID } from '../services/ai/web-search';
 import { getLanguageOption, SUPPORTED_LANGUAGES } from '../config/languages';
@@ -61,6 +62,8 @@ export function SummaryView() {
   const summarizingTargetLanguage = useRuntimeStore((s) => s.summarizingTargetLanguage);
   const summarizingWebSearch = useRuntimeStore((s) => s.summarizingWebSearch);
   const summarizingError = useRuntimeStore((s) => s.summarizingError);
+  const setSummarizingState = useRuntimeStore((s) => s.setSummarizingState);
+  const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
   const recordingSessionId = useRuntimeStore((s) => s.recordingSessionId);
   const bridge = getPlatformBridge();
@@ -81,11 +84,14 @@ export function SummaryView() {
 
   const caps = evaluateStoreCapabilities(providerSlice, bridge.isDesktop);
   const aiChain = getEffectiveAiChain(providerSlice, bridge.isDesktop);
+  const httpAiChain = aiChain.filter((entry) => entry.baseId !== 'claude-code-mcp');
+  const hasHttpModel = httpAiChain.length > 0;
+  const isMcpOnly = aiChain.length > 0 && !hasHttpModel;
   const primaryAiEntry = aiChain[0];
   const aiDisplay = resolvePrimaryAiDisplay(providerSlice, bridge.isDesktop);
   const isMcpMode = primaryAiEntry?.baseId === 'claude-code-mcp';
 
-  const willUseAudioMultimodal = caps.aiMultimodal && preferMultimodal;
+  const willUseAudioMultimodal = caps.aiMultimodal && hasHttpModel && preferMultimodal;
 
   // 切换选中会话时，自动同步该会话上次总结的模板与目标语言（若无则使用用户上次记住的总结默认语言，初始为中文）
   useEffect(() => {
@@ -100,11 +106,12 @@ export function SummaryView() {
       setSelectedTemplateId(activeSession.summaryTemplateId);
     }
     setLocalError(null);
+    setSummarizingState({ sessionId: useRuntimeStore.getState().summarizingSessionId, error: null });
   }, [activeSession?.id]);
 
   // 桌面端自动同步 MCP Agent 写回的 summary.json / summary.md：
-  // - 切换会话或切回应用窗口（focus）时立即同步（即使主用 AI 不是 MCP，临时用 Claude Code 总结也能即刻刷新）
-  // - 当 MCP 处于 AI Fallback 链中时，额外开启 3 秒周期轮询
+  // - 切换会话或切回应用窗口（focus）时立即同步（即使主用 Model 不是 MCP，临时用 Claude Code 总结也能即刻刷新）
+  // - 当 MCP 处于 Model Fallback 链中时，额外开启 3 秒周期轮询
   const hasMcpInChain = isMcpMode || aiChain.some((entry) => entry.baseId === 'claude-code-mcp');
   useEffect(() => {
     if (!bridge.isDesktop || !activeSession?.id) return;
@@ -112,13 +119,14 @@ export function SummaryView() {
       void bridge.readSessionSummary(activeSession.id).then((synced) => {
         if (synced?.summaryMarkdown && synced.summaryMarkdown !== activeSession.summaryMarkdown) {
           const tplId = synced.summaryTemplateId || 'general-meeting';
-          const tplName = templates.find((t) => t.id === tplId)?.name;
+          const tplName =
+            synced.summaryTemplateName || templates.find((t) => t.id === tplId)?.name;
           const syncedLang = synced.summaryTargetLanguage as SupportedLanguageCode | undefined;
           updateSessionSummary(
             activeSession.id,
             synced.summaryMarkdown,
             tplId,
-            'mcp-agent',
+            synced.summaryMode ?? 'mcp-agent',
             syncedLang,
             {
               templateName: tplName,
@@ -183,20 +191,38 @@ export function SummaryView() {
       ? `${searchChain[0].name}${searchChain.length > 1 ? ` +${searchChain.length - 1}` : ''}`
       : '联网搜索';
 
-  const activeUsedTemplateName = activeSession?.summaryTemplateId
-    ? templates.find((t) => t.id === activeSession.summaryTemplateId)?.name ??
-      activeSession.summaryTemplateId
-    : null;
+  const activeUsedTemplateName =
+    activeSession?.summaryTemplateName ||
+    (activeSession?.summaryTemplateId
+      ? templates.find((t) => t.id === activeSession.summaryTemplateId)?.name ??
+        activeSession.summaryTemplateId
+      : null);
   const displayError = localError || summarizingError;
   const renderedSummaryHtml = useMemo(
     () => (activeSession?.summaryMarkdown ? renderSafeMarkdown(activeSession.summaryMarkdown) : ''),
     [activeSession?.summaryMarkdown],
   );
 
+  const generateDisabledReason = !activeSession
+    ? '请先选择一条录音会话'
+    : !activeTemplate
+      ? '请先在「模板管理」创建或恢复模板'
+      : recordingStatus !== 'idle'
+        ? '请先停止录音后再生成总结'
+        : retranscribingSessionId
+          ? '正在重新转写，完成后可生成总结'
+          : isBusyAny
+            ? '正在生成总结，请稍候'
+            : aiDisplay.status === 'disabled'
+              ? 'Model 总开关已停用，请先在「服务与配置 → Model」开启'
+              : !hasHttpModel
+                ? '请先在「服务与配置 → Model」配置可用的 API 或本地 Model'
+                : undefined;
+
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full min-h-0">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full min-h-0 overflow-y-auto lg:overflow-hidden">
       {/* 左侧会话框：当前正在执行总结的录音 + 全部历史会话 */}
-      <div className="lg:col-span-4 vk-card p-4 flex flex-col min-h-0">
+      <div className="lg:col-span-4 vk-card p-4 flex flex-col min-h-0 max-h-[42vh] lg:max-h-none">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <h2 className="vk-section-title text-base">录音会话</h2>
@@ -233,7 +259,7 @@ export function SummaryView() {
             }}
           >
             <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--vk-indigo)' }}>
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
               <span>正在执行总结</span>
             </div>
             <div className="text-xs font-medium truncate">
@@ -305,7 +331,7 @@ export function SummaryView() {
                         className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
                         style={{ background: 'var(--vk-indigo-soft)', color: 'var(--vk-indigo)' }}
                       >
-                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                        <Loader2 className="w-2.5 h-2.5 animate-spin motion-reduce:animate-none" />
                         总结中
                       </span>
                     ) : isRecordingThis ? (
@@ -341,7 +367,7 @@ export function SummaryView() {
                       <Clock className="w-3 h-3" />
                       {formatTimestamp(session.durationMs)}
                     </span>
-                    <span>{session.segments.length} 条字幕</span>
+                    <span>{session.segments.length} 条转写</span>
                   </div>
                 </button>
               );
@@ -395,21 +421,36 @@ export function SummaryView() {
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold"
                     style={{ background: 'var(--vk-indigo-soft)', color: 'var(--vk-indigo)' }}
                   >
-                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <Loader2 className="w-3 h-3 animate-spin motion-reduce:animate-none" />
                     正在总结当前录音
                   </span>
                 )}
               </div>
               <p className="text-xs mt-1 flex flex-wrap items-center gap-x-2 gap-y-1" style={{ color: 'var(--vk-text-secondary)' }}>
-                {willUseAudioMultimodal ? (
+                {aiDisplay.status === 'disabled' ? (
+                  <span className="inline-flex items-center gap-1">
+                    <FileText className="w-3.5 h-3.5" style={{ color: 'var(--vk-orange)' }} />
+                    Model 总开关已停用，请前往「服务与配置 → Model」开启
+                  </span>
+                ) : !caps.aiReady ? (
+                  <span className="inline-flex items-center gap-1">
+                    <FileText className="w-3.5 h-3.5" style={{ color: 'var(--vk-text-tertiary)' }} />
+                    尚未配置 Model，请前往「服务与配置 → Model」完成设置
+                  </span>
+                ) : isMcpOnly ? (
+                  <span className="inline-flex items-center gap-1">
+                    <FileText className="w-3.5 h-3.5" style={{ color: 'var(--vk-indigo)' }} />
+                    当前仅启用 MCP 联动，请前往「Agent 联动」生成并写回总结
+                  </span>
+                ) : willUseAudioMultimodal ? (
                   <span className="inline-flex items-center gap-1">
                     <AudioLines className="w-3.5 h-3.5" style={{ color: 'var(--vk-indigo)' }} />
-                    将向 {aiDisplay.name} 直传 16kHz 单声道 WAV 音频（建议 ≤9 分钟）
+                    将向 {aiDisplay.name} 直传自适应单声道 MP3 音频（支持最长 2 小时）
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1">
                     <FileText className="w-3.5 h-3.5" style={{ color: 'var(--vk-accent)' }} />
-                    将基于 STT 转写文本调用 {aiDisplay.name} 总结
+                    将基于 STT 转写稿调用 {aiDisplay.name} 总结
                   </span>
                 )}
                 {activeUsedTemplateName && (
@@ -488,24 +529,28 @@ export function SummaryView() {
                 />
               </label>
 
-              {caps.aiMultimodal && (
+              {caps.aiMultimodal && hasHttpModel && (
                 <div
                   onClick={() => {
                     if (!isBusyAny) setPreferMultimodal(!preferMultimodal);
                   }}
-                  title={isBusyAny ? '总结生成期间暂不可修改，待本次完成后可调整' : undefined}
+                  title={
+                    isBusyAny
+                      ? '总结生成期间暂不可修改，待本次完成后可调整'
+                      : '将录音转码为自适应单声道 MP3 直传给支持音频多模态的 Model（最长支持 2 小时）'
+                  }
                   className={`inline-flex items-center gap-2 text-xs select-none ${
-                    isBusyAny ? 'opacity-45 cursor-not-allowed pointer-events-none' : 'cursor-pointer'
+                    isBusyAny ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
                   }`}
                 >
                   <AppleSwitch
                     size="sm"
                     disabled={isBusyAny}
-                    ariaLabel="音频直传 (≤9min)"
+                    ariaLabel="音频直传"
                     checked={preferMultimodal}
                     onChange={setPreferMultimodal}
                   />
-                  <span>音频直传 (≤9min)</span>
+                  <span>音频直传</span>
                 </div>
               )}
 
@@ -514,7 +559,7 @@ export function SummaryView() {
                   if (!isBusyAny) setEnableWebSearch(!enableWebSearch);
                 }}
                 className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs select-none transition-colors ${
-                  isBusyAny ? 'opacity-45 cursor-not-allowed pointer-events-none' : 'cursor-pointer'
+                  isBusyAny ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
                 }`}
                 style={{
                   borderColor: enableWebSearch ? 'var(--vk-accent)' : 'var(--vk-border)',
@@ -523,18 +568,18 @@ export function SummaryView() {
                 title={
                   isBusyAny
                     ? '总结生成期间暂不可修改，待本次完成后可调整'
-                    : '开启后将结合网络资料纠正专有名词与错误码并补充官方文档依据'
+                    : '开启后将联网检索核对专有名词、版本号并补充参考来源'
                 }
               >
                 <AppleSwitch
                   size="sm"
                   disabled={isBusyAny}
-                  ariaLabel="联网纠错与补充"
+                  ariaLabel="联网搜索"
                   checked={enableWebSearch}
                   onChange={setEnableWebSearch}
                 />
                 <Globe className="w-3.5 h-3.5" style={{ color: 'var(--vk-accent)' }} />
-                <span>联网纠错与补充</span>
+                <span>联网搜索</span>
               </div>
             </div>
 
@@ -558,35 +603,50 @@ export function SummaryView() {
                 />
               </div>
 
-              <button
-                type="button"
-                disabled={
-                  !activeSession ||
-                  !activeTemplate ||
-                  isBusyAny ||
-                  !caps.aiReady ||
-                  recordingStatus !== 'idle'
-                }
-                title={recordingStatus !== 'idle' ? '请先结束当前录音后再生成总结' : undefined}
-                onClick={() => void handleGenerate()}
-                className="vk-pressable px-4 py-2 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-45"
-                style={{ background: 'var(--vk-accent)' }}
-              >
-                {isCurrentSummarizing ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : activeSession?.summaryMarkdown ? (
-                  <RefreshCw className="w-3.5 h-3.5" />
-                ) : (
+              {isMcpOnly && bridge.isDesktop ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('mcp')}
+                  className="vk-pressable px-4 py-2 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5"
+                  style={{ background: 'var(--vk-indigo)' }}
+                >
                   <Sparkles className="w-4 h-4" />
-                )}
-                {recordingStatus !== 'idle'
-                  ? '录音结束后可总结'
-                  : isCurrentSummarizing
-                    ? '正在总结…'
-                    : activeSession?.summaryMarkdown
-                      ? '重新总结'
-                      : '生成 AI 总结'}
-              </button>
+                  前往 Agent 联动
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={
+                    !activeSession ||
+                    !activeTemplate ||
+                    isBusyAny ||
+                    !hasHttpModel ||
+                    recordingStatus !== 'idle' ||
+                    Boolean(retranscribingSessionId)
+                  }
+                  title={generateDisabledReason}
+                  onClick={() => void handleGenerate()}
+                  className="vk-pressable px-4 py-2 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-45"
+                  style={{ background: 'var(--vk-accent)' }}
+                >
+                  {isCurrentSummarizing ? (
+                    <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none" />
+                  ) : activeSession?.summaryMarkdown ? (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  {recordingStatus !== 'idle'
+                    ? '停止录音后可总结'
+                    : retranscribingSessionId
+                      ? '转写中…'
+                      : isCurrentSummarizing
+                        ? '正在总结…'
+                        : activeSession?.summaryMarkdown
+                          ? '重新总结'
+                          : '生成 AI 总结'}
+                </button>
+              )}
             </div>
           </div>
 
@@ -600,10 +660,10 @@ export function SummaryView() {
             >
               <span>
                 {!webSearchAvailable
-                  ? `当前尚未就绪可用的联网搜索方式（主用模型 ${aiDisplay.name} 未支持原生联网且未配置外置搜索）。`
+                  ? `当前尚未就绪可用的联网搜索方式（主用 Model ${aiDisplay.name} 未支持原生联网且未配置外置搜索）。`
                   : headSearch?.baseType === LLM_NATIVE_SEARCH_ID
-                    ? `联网模式：将优先通过大模型原生联网校对${searchChain.length > 1 ? `（Fallback 备选 ${searchChain.length - 1} 个）` : ''}（会向外联网检索核对术语，机密会议请谨慎开启）。`
-                    : `联网模式：将由 AI 提取关键词后发送至外置搜索引擎（${primarySearchName}）检索核查；涉及机密/敏感会议请关闭。`}
+                    ? `联网模式：将优先通过 Model 原生联网校对${searchChain.length > 1 ? `（Fallback 备选 ${searchChain.length - 1} 个）` : ''}（会向外联网检索核对术语，机密会议请谨慎开启）。`
+                    : `联网模式：将由 Model 提取关键词后发送至外置搜索引擎（${primarySearchName}）检索核查；涉及机密/敏感会议请关闭。`}
               </span>
               {!webSearchAvailable && (
                 <button
@@ -623,10 +683,24 @@ export function SummaryView() {
 
         {displayError && (
           <div
-            className="mb-3 px-3.5 py-2.5 rounded-xl text-xs"
+            className="mb-3 px-3.5 py-2.5 rounded-xl text-xs flex items-center justify-between gap-2"
             style={{ background: 'var(--vk-red-soft)', color: 'var(--vk-red)' }}
           >
-            {displayError}
+            <span>{displayError}</span>
+            <button
+              type="button"
+              aria-label="关闭错误提示"
+              onClick={() => {
+                setLocalError(null);
+                setSummarizingState({
+                  sessionId: useRuntimeStore.getState().summarizingSessionId,
+                  error: null,
+                });
+              }}
+              className="vk-pressable p-0.5 rounded-md hover:opacity-75 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -654,13 +728,15 @@ export function SummaryView() {
               <p className="text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
                 {isCurrentSummarizing
                   ? `正在使用「${summarizingTemplate?.name ?? activeTemplate?.name ?? ''}」生成${getLanguageOption(summarizingTargetLanguage ?? targetLanguage).name}总结，可自由浏览其他历史会话。`
-                  : caps.claudeMcpEnabled
-                    ? '当前选择的是 MCP 联动模式，请在「Agent 联动」页使用 /voice-kitchen 一键协同并写回总结。'
+                  : isMcpOnly
+                    ? '当前仅启用了 MCP 联动，请在「Agent 联动」页使用 /voice-kitchen 协同并写回总结。'
                     : !activeTemplate
                       ? '当前没有可用模板，请先前往「模板管理」新建或恢复默认模板。'
-                      : caps.aiReady
-                        ? '在上方选择目标语言与模板后，点击「生成 AI 总结」即可。'
-                        : '尚未配置 AI 服务，请前往「服务与配置」页面填写 API Key 或选择可用模型。'}
+                      : aiDisplay.status === 'disabled'
+                        ? 'Model 总开关已停用，请先前往「服务与配置 → Model」开启。'
+                        : hasHttpModel
+                          ? '在上方选择目标语言与模板后，点击「生成 AI 总结」即可。'
+                          : '尚未配置 Model 服务，请前往「服务与配置 → Model」填写 API Key 或选择可用模型。'}
               </p>
             </div>
           ) : (
