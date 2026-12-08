@@ -525,6 +525,7 @@ async fn download_to_file_with_progress(
 
 #[tauri::command]
 pub async fn install_local_whisper(app: AppHandle) -> Result<LocalWhisperStatus, String> {
+    crate::logger::info("stt_local", "whisper.install_start", "Installing local Whisper engine and model", None);
     let root = local_whisper_root_dir();
     let bin_dir = root.join("bin");
     let model_dir = root.join("models");
@@ -630,6 +631,7 @@ pub async fn install_local_whisper(app: AppHandle) -> Result<LocalWhisperStatus,
 
 #[tauri::command]
 pub fn uninstall_local_whisper(app: AppHandle) -> Result<LocalWhisperStatus, String> {
+    crate::logger::info("stt_local", "whisper.uninstall", "Uninstalling local Whisper engine and models", None);
     shutdown_whisper_server();
     let root = local_whisper_root_dir();
     if root.exists() {

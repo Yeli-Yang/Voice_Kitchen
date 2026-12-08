@@ -11,6 +11,7 @@ import {
 } from './provider-registry';
 import { evaluateStoreCapabilities, useAppStore } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
+import { logError, logInfo } from './logger';
 import type { SupportedLanguageCode } from '../types/domain';
 
 const GENERIC_SUMMARY_TITLE_RE =
@@ -157,6 +158,21 @@ export async function runSessionSummary(params: {
     }
     useAudioMultimodal = false;
   }
+
+  const summaryStartedAt = Date.now();
+  logInfo('summary', 'Starting session summary', {
+    event: 'summary.start',
+    sessionId: session.id,
+    data: {
+      templateId: template.id,
+      targetLanguage: params.targetLanguage,
+      preferMultimodal: params.preferMultimodal,
+      useAudioMultimodal,
+      enableWebSearch: Boolean(params.enableWebSearch),
+      aiChain: aiChain.map((item) => item.key),
+      segmentCount: session.segments.length,
+    },
+  });
 
   runtime.setSummarizingState({
     sessionId: session.id,
@@ -310,8 +326,26 @@ export async function runSessionSummary(params: {
       webSearch: false,
       error: null,
     });
+    logInfo('summary', 'Session summary completed', {
+      event: 'summary.completed',
+      sessionId: session.id,
+      data: {
+        mode: result.mode,
+        webSearchUsed: result.webSearchUsed ?? false,
+        durationMs: Date.now() - summaryStartedAt,
+        summaryChars: result.markdown.length,
+      },
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : '生成总结失败';
+    logError('summary', `Session summary failed: ${msg}`, {
+      event: 'summary.failed',
+      sessionId: session.id,
+      data: {
+        durationMs: Date.now() - summaryStartedAt,
+        error: msg,
+      },
+    });
     useRuntimeStore.getState().setSummarizingState({
       sessionId: null,
       templateId: null,

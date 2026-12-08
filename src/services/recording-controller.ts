@@ -33,6 +33,7 @@ import {
   translateTextWithAi,
 } from './ai/ai-client';
 import { extractTitleFromSummary } from './summary-controller';
+import { logError, logInfo, logWarn } from './logger';
 import type { RecordingSession, SupportedLanguageCode, TranscriptSegment } from '../types/domain';
 
 export { retranscribeSession } from './recording/retranscribe';
@@ -756,6 +757,18 @@ export async function startRecordingSession(): Promise<void> {
     const caps = evaluateStoreCapabilities(store, bridge.isDesktop);
     const sttChain = getEffectiveSttChain(store, bridge.isDesktop);
     const primaryStt = sttChain[0];
+    logInfo('recording', 'Starting recording session', {
+      event: 'recording.start',
+      sessionId,
+      data: {
+        captureMic: store.settings.captureMicAudio,
+        captureSystem: store.settings.captureSystemAudio,
+        sourceLanguage: store.settings.sourceLanguage,
+        targetLanguage: store.settings.targetLanguage,
+        liveTranslate: store.settings.liveTranslateEnabled,
+        sttChain: sttChain.map((item) => item.key),
+      },
+    });
 
     // 桌面端录音期间高频轻量轮询 MCP 写入的实时翻译队列与回写总结（350ms 极速刷新悬浮窗）
     if (bridge.isDesktop) {
@@ -1044,6 +1057,11 @@ export async function startRecordingSession(): Promise<void> {
       await bridge.deleteSessionData(sessionId).catch(() => {});
     }
     const errMsg = err instanceof Error ? err.message : String(err);
+    logError('recording', `Failed to start recording: ${errMsg}`, {
+      event: 'recording.start_failed',
+      sessionId,
+      data: { error: errMsg },
+    });
     useRuntimeStore.getState().setRecordingSessionId(null);
     useRuntimeStore.getState().setRecordingStatus('idle');
     useRuntimeStore.getState().setAudioLevels(0, 0);
@@ -1103,8 +1121,22 @@ export async function stopRecordingSession(options?: {
 
     try {
       captureResult = await bridge.stopCapture();
+      logInfo('recording', 'Stopped recording session', {
+        event: 'recording.stop',
+        sessionId: targetSessionId ?? undefined,
+        data: {
+          reason: options?.reason ?? 'user',
+          durationMs: captureResult.durationMs,
+          wavSizeBytes: captureResult.wavSizeBytes,
+        },
+      });
     } catch (err) {
       stopCaptureError = err instanceof Error ? err.message : String(err);
+      logWarn('recording', `Stop capture returned error: ${stopCaptureError}`, {
+        event: 'recording.stop_error',
+        sessionId: targetSessionId ?? undefined,
+        data: { reason: options?.reason ?? 'user', error: stopCaptureError },
+      });
     } finally {
       stopRequestedDuringStart = false;
       limitWarningShown = false;

@@ -1,3 +1,4 @@
+use crate::logger;
 use crate::storage;
 use crate::AppRuntimeState;
 use serde::Serialize;
@@ -340,6 +341,16 @@ pub async fn check_github_release_update(
     let latest_clean = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
     let current_clean = current_version.trim().trim_start_matches(['v', 'V']).to_string();
     let has_update = compare_versions(&latest_clean, &current_clean) == Ordering::Greater;
+    logger::info(
+        "updater",
+        "update.checked",
+        "Checked GitHub latest release",
+        Some(serde_json::json!({
+            "current": current_clean,
+            "latest": latest_clean,
+            "hasUpdate": has_update
+        })),
+    );
     let selected = select_release_asset(
         &release.assets,
         std::env::consts::OS,
@@ -379,6 +390,12 @@ pub async fn download_and_install_update(
         return Err("更新下载地址不在本仓库可信 GitHub 域名白名单内".into());
     }
     let safe_name = sanitize_installer_filename(&asset_name)?;
+    logger::info(
+        "updater",
+        "update.download_start",
+        "Starting update download",
+        Some(serde_json::json!({ "asset": safe_name })),
+    );
 
     let updates_dir = storage::data_root_dir().join("updates");
     fs::create_dir_all(&updates_dir).map_err(|e| format!("创建更新缓存目录失败: {e}"))?;
@@ -484,12 +501,28 @@ pub async fn download_and_install_update(
     };
     if computed_sha256 != expected {
         let _ = fs::remove_file(&part_path);
+        logger::error(
+            "updater",
+            "update.sha256_mismatch",
+            "Installer SHA-256 verification failed",
+            Some(serde_json::json!({
+                "asset": safe_name,
+                "expectedPrefix": &expected[..12],
+                "actualPrefix": &computed_sha256[..12]
+            })),
+        );
         return Err(format!(
             "安装包 SHA-256 指纹校验失败（预期 {}…，实际 {}…），已终止安装",
             &expected[..12],
             &computed_sha256[..12]
         ));
     }
+    logger::info(
+        "updater",
+        "update.verified",
+        "Installer downloaded and SHA-256 verified",
+        Some(serde_json::json!({ "asset": safe_name, "bytes": downloaded_bytes })),
+    );
 
     if final_path.exists() {
         let _ = fs::remove_file(&final_path);
@@ -510,17 +543,32 @@ pub async fn download_and_install_update(
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         // Windows perMachine 安装包要求 UAC 管理员提权，直接 Command::new 会报 os error 740；
-        // 使用 Start-Process -Verb RunAs 并传入 /S 静默更新参数：免弹窗自动卸载旧版（$UpdateMode=1 保留全部 API Key/配置）并安装新版。
+        // 使用 Start-Process -Verb RunAs 并传入 /S /UPDATE 静默更新参数：
+        // /S 静默无弹窗覆盖安装，/UPDATE 激活 Tauri NSIS 的 $UpdateMode=1 保留全部 API Key/配置/录音。
         let escaped = final_path.to_string_lossy().replace('\'', "''");
-        let ps_cmd = format!("Start-Process -FilePath '{escaped}' -ArgumentList '/S' -Verb RunAs");
+        let ps_cmd = format!(
+            "Start-Process -FilePath '{escaped}' -ArgumentList '/S', '/UPDATE' -Verb RunAs"
+        );
         let status = std::process::Command::new("powershell")
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
             .creation_flags(CREATE_NO_WINDOW)
             .status()
             .map_err(|e| format!("启动安装程序失败: {e}"))?;
         if !status.success() {
+            logger::warn(
+                "updater",
+                "update.launch_failed",
+                "Elevated Windows installer launch failed or cancelled by user",
+                Some(serde_json::json!({ "asset": safe_name, "exitCode": status.code() })),
+            );
             return Err("用户取消了管理员权限授权或安装程序启动失败".into());
         }
+        logger::info(
+            "updater",
+            "update.launched",
+            "Launched elevated silent updater; scheduling app exit",
+            Some(serde_json::json!({ "asset": safe_name })),
+        );
         let app_exit = app.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(600)).await;

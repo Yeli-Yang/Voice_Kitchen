@@ -2,6 +2,17 @@
 
 所有正式版本的变更记录均按发布标签倒序维护于此，GitHub Releases 页面会自动同步对应版本的更新内容。
 
+## v1.4.2 (2026-12-08)
+
+### 本版更新内容
+- **升级配置与 API Key 保留彻底加固**：
+  - Windows 应用内更新启动安装程序时补充 `/UPDATE` 参数（`'/S', '/UPDATE'`），正确激活 Tauri NSIS 的 `$UpdateMode = 1` 静默更新模式；
+  - NSIS 卸载钩子改为 `${If} $UpdateMode <> 1`，覆盖安装触发的静默卸载一律保留用户配置与 API Key；仅在用户手动卸载时清理自启动项并弹窗确认是否删除本地数据，同时彻底清空 `$INSTDIR` 安装目录。
+- **人类与 AI 通用的单文件结构化日志系统（前端零展示）**：
+  - 日志独立落盘于 `<安装目录>\logs\latest.log`（Windows NSIS 安装时自动授予本机 `Users` 组对 `logs/` 的读写权限，macOS 或不可写环境自动回退至应用数据目录 `logs/`），不在前端展示任何日志面板；
+  - 统一采用结构化 **logfmt** 格式（ISO-8601 UTC 时间戳 + 固定宽级别与模块 + `event=` / `session=` / `msg="..."` + 嵌套拍平 `key=value`），兼顾人类直读与 AI 低 Token 精准检索；
+  - 覆盖 Rust 后端（含 `panic` 捕获、音频采集、本地 Whisper、HTTP 代理异常、更新器）与前端 WebView（`ErrorBoundary`、`window.error`、`unhandledrejection`、Failover、录音与总结主流程），自动脱敏所有 API Key / Token / Secret / 敏感 Query，并按启动与 10MB 体积自动归档至 `archive/*.log`（保留最近 14 天 / 30 份）。
+
 ## v1.4.1 (2026-12-07)
 
 ### 本版更新内容

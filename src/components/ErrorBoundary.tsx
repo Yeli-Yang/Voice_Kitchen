@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { logError, serializeErrorForLog } from '../services/logger';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -24,6 +25,21 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error('[VoiceKitchen ErrorBoundary]', error, info.componentStack);
+    logError('ui', error?.message || 'React ErrorBoundary caught exception', {
+      event: 'react.error_boundary',
+      data: {
+        fallbackTitle: this.props.fallbackTitle,
+        error: serializeErrorForLog(error),
+        componentStack: info.componentStack
+          ? info.componentStack
+              .split('\n')
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .slice(0, 10)
+              .join(' | ')
+          : undefined,
+      },
+    });
   }
 
   componentDidUpdate(prevProps: ErrorBoundaryProps): void {

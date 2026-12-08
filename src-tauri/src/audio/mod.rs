@@ -381,11 +381,25 @@ pub fn push_captured_samples(
 }
 
 pub fn emit_audio_error(app: &AppHandle, message: impl Into<String>) {
-    let _ = app.emit("vk-audio-error", message.into());
+    let msg = message.into();
+    crate::logger::error(
+        "audio",
+        "audio.error",
+        &msg,
+        None,
+    );
+    let _ = app.emit("vk-audio-error", msg);
 }
 
 pub fn emit_audio_status(app: &AppHandle, message: impl Into<String>) {
-    let _ = app.emit("vk-audio-status", message.into());
+    let msg = message.into();
+    crate::logger::info(
+        "audio",
+        "audio.status",
+        &msg,
+        None,
+    );
+    let _ = app.emit("vk-audio-status", msg);
 }
 
 fn emit_echo_gate_state(app: &AppHandle, enabled: bool) {
@@ -525,6 +539,18 @@ pub async fn start_audio_capture(
     stream_pcm_enabled: Option<bool>,
 ) -> Result<(), String> {
     let enable_pcm_stream = stream_pcm_enabled.unwrap_or(false);
+    crate::logger::info(
+        "audio",
+        "audio.capture_start",
+        "Starting native audio capture",
+        Some(serde_json::json!({
+            "sessionId": session_id,
+            "captureMic": capture_mic,
+            "captureSystem": capture_system,
+            "echoGateEnabled": echo_gate_enabled.unwrap_or(true),
+            "streamPcmEnabled": enable_pcm_stream
+        })),
+    );
     let mgr = state.audio_manager.clone();
     tokio::task::spawn_blocking(move || {
         if mgr
@@ -834,12 +860,24 @@ pub async fn stop_audio_capture(
     state: State<'_, AppRuntimeState>,
 ) -> Result<StopCaptureResult, String> {
     let mgr = state.audio_manager.clone();
-    tokio::task::spawn_blocking(move || {
+    let res = tokio::task::spawn_blocking(move || {
         mgr.finalize_active_capture_sync(Some(&app))?
             .ok_or_else(|| "当前没有活动的录音会话".to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    if let Ok(ref summary) = res {
+        crate::logger::info(
+            "audio",
+            "audio.capture_stop",
+            "Stopped native audio capture",
+            Some(serde_json::json!({
+                "durationMs": summary.duration_ms,
+                "wavSizeBytes": summary.wav_size_bytes
+            })),
+        );
+    }
+    res
 }
 
 #[cfg(test)]

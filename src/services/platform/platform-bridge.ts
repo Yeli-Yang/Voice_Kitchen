@@ -24,6 +24,16 @@ export interface PlatformHttpResponse {
   bodyText: string;
 }
 
+export interface PlatformLogEntry {
+  ts: string;
+  level: 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
+  module: string;
+  event?: string;
+  msg: string;
+  sessionId?: string;
+  data?: Record<string, unknown>;
+}
+
 export interface PlatformBridge {
   isDesktop: boolean;
   platformName: 'windows' | 'macos' | 'web';
@@ -120,6 +130,7 @@ export interface PlatformBridge {
       extraFields: Record<string, string>;
     };
   }) => Promise<PlatformHttpResponse>;
+  writeLogs?: (entries: PlatformLogEntry[]) => Promise<void>;
 }
 
 export function isTauriEnvironment(): boolean {

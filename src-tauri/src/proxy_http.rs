@@ -1,3 +1,4 @@
+use crate::logger;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use reqwest::multipart::{Form, Part};
@@ -129,16 +130,45 @@ pub struct ProxyHttpResponse {
 
 #[tauri::command]
 pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpResponse, String> {
-    let parsed_url = validate_upstream_url(&request.url)?;
+    let started = std::time::Instant::now();
+    let safe_url = logger::sanitize_url_for_log(&request.url);
+    let method_label = request.method.clone();
+    let parsed_url = match validate_upstream_url(&request.url) {
+        Ok(u) => u,
+        Err(e) => {
+            logger::warn(
+                "proxy_http",
+                "http.blocked",
+                "Blocked or invalid upstream URL",
+                Some(serde_json::json!({ "method": method_label, "url": safe_url, "error": e })),
+            );
+            return Err(e);
+        }
+    };
     let host = parsed_url.host_str().unwrap_or_default().to_ascii_lowercase();
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     if !is_loopback_host(&host) {
         let port = parsed_url.port_or_known_default().unwrap_or(443);
         let addrs = tokio::net::lookup_host((bare, port))
             .await
-            .map_err(|e| format!("无法解析目标域名 {bare}: {e}"))?;
+            .map_err(|e| {
+                let msg = format!("无法解析目标域名 {bare}: {e}");
+                logger::warn(
+                    "proxy_http",
+                    "http.dns_failed",
+                    "DNS lookup failed",
+                    Some(serde_json::json!({ "host": bare, "port": port, "error": e.to_string() })),
+                );
+                msg
+            })?;
         for addr in addrs {
             if is_blocked_ip(addr.ip()) {
+                logger::warn(
+                    "proxy_http",
+                    "http.ip_blocked",
+                    "Blocked resolved link-local or metadata IP",
+                    Some(serde_json::json!({ "host": bare, "ip": addr.ip().to_string() })),
+                );
                 return Err("安全策略已拦截云元数据或链路本地地址请求".into());
             }
         }
@@ -195,10 +225,21 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
         builder = builder.body(text);
     }
 
-    let mut resp = builder
-        .send()
-        .await
-        .map_err(|e| format!("HTTP 请求发送失败: {e}"))?;
+    let mut resp = builder.send().await.map_err(|e| {
+        let msg = format!("HTTP 请求发送失败: {e}");
+        logger::warn(
+            "proxy_http",
+            "http.send_failed",
+            "Upstream HTTP request failed",
+            Some(serde_json::json!({
+                "method": method_label,
+                "url": safe_url,
+                "durationMs": started.elapsed().as_millis() as u64,
+                "error": e.to_string()
+            })),
+        );
+        msg
+    })?;
     let status = resp.status().as_u16();
     let ok = resp.status().is_success();
     if let Some(len) = resp.content_length() {
@@ -219,6 +260,21 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
         bytes.extend_from_slice(&chunk);
     }
     let body_text = String::from_utf8_lossy(&bytes).into_owned();
+    if status >= 400 {
+        let preview: String = body_text.chars().take(240).collect();
+        logger::warn(
+            "proxy_http",
+            "http.non_2xx",
+            "Upstream HTTP returned error status",
+            Some(serde_json::json!({
+                "method": method_label,
+                "url": safe_url,
+                "status": status,
+                "durationMs": started.elapsed().as_millis() as u64,
+                "bodyPreview": preview
+            })),
+        );
+    }
 
     Ok(ProxyHttpResponse {
         ok,

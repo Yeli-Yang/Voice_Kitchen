@@ -365,5 +365,14 @@ export function createTauriBridge(): PlatformBridge {
     async openExternalUrl(url) {
       await invoke('open_external_url', { url });
     },
+
+    async writeLogs(entries) {
+      if (!entries.length) return;
+      try {
+        await invoke('write_log_entries', { entries });
+      } catch {
+        // 静默忽略日志通道错误，防止递归异常
+      }
+    },
   };
 }

@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { MotionConfig } from 'motion/react';
 import './styles/apple-tokens.css';
 import { FloatingPill } from './components/FloatingPill';
+import { installGlobalErrorLogging } from './services/logger';
+
+installGlobalErrorLogging('overlay');
 
 function resolvePersistedTheme(): 'light' | 'dark' {
   try {

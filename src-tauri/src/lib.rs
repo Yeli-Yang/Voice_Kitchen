@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod logger;
 pub mod proxy_http;
 pub mod storage;
 pub mod stt_local;
@@ -113,10 +114,17 @@ fn update_global_shortcut(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    logger::init(env!("CARGO_PKG_VERSION"));
     let audio_manager = Arc::new(audio::AudioCaptureManager::new());
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            logger::info(
+                "app",
+                "app.single_instance_focus",
+                "Second instance blocked; focusing existing window",
+                None,
+            );
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.show();
@@ -166,6 +174,7 @@ pub fn run() {
                         }
                     }
                     "quit" => {
+                        logger::info("app", "app.tray_quit", "Quit requested from system tray", None);
                         let _ = app
                             .state::<AppRuntimeState>()
                             .audio_manager
@@ -227,6 +236,12 @@ pub fn run() {
                     guard.clear();
                 }
                 eprintln!("注册默认全局快捷键 CommandOrControl+Shift+R 失败: {err}");
+                logger::warn(
+                    "shortcut",
+                    "shortcut.register_failed",
+                    "Failed to register default global shortcut",
+                    Some(serde_json::json!({ "shortcut": "CommandOrControl+Shift+R", "error": err.to_string() })),
+                );
                 let _ = app.emit(
                     "vk-shortcut-error",
                     format!("默认快捷键 CommandOrControl+Shift+R 被占用或注册失败: {err}"),
@@ -280,11 +295,14 @@ pub fn run() {
             proxy_http::proxy_http_request,
             updater::check_github_release_update,
             updater::download_and_install_update,
+            logger::write_log_entries,
+            logger::get_log_directory,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Voice Kitchen")
         .run(|_app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                logger::info("app", "app.exit", "Voice Kitchen exiting", None);
                 stt_local::shutdown_whisper_server();
             }
         });

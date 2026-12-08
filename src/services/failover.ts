@@ -1,3 +1,5 @@
+import { logWarn } from './logger';
+
 export interface FailoverResult<TItem, TResult> {
   result: TResult;
   used: TItem;
@@ -36,7 +38,17 @@ export async function executeFailoverChain<TItem, TResult>(params: {
       const msg = err instanceof Error ? err.message : String(err);
       failures.push(`${label}: ${msg}`);
       if (i + 1 < items.length) {
-        onFailover?.(label, getLabel(items[i + 1]), msg);
+        const nextLabel = getLabel(items[i + 1]);
+        logWarn('failover', `Provider failover: ${label} -> ${nextLabel}`, {
+          event: 'failover.switch',
+          data: { from: label, to: nextLabel, attempt: i + 1, error: msg },
+        });
+        onFailover?.(label, nextLabel, msg);
+      } else {
+        logWarn('failover', `Provider failed without remaining fallback: ${label}`, {
+          event: 'failover.exhausted',
+          data: { provider: label, attempts: items.length, error: msg },
+        });
       }
     }
   }
