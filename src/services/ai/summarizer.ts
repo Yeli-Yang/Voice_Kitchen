@@ -4,6 +4,7 @@ import {
   filterRelevantGlossaryEntries,
   type GlossaryEntry,
 } from '../../config/glossaries';
+import { DEFAULT_TEMPLATE_PROMPT, normalizeSummaryTemplate } from '../../config/templates';
 import { getLanguageOption, getSourceLanguageLabel } from '../../config/languages';
 import type {
   SourceLanguageCode,
@@ -153,15 +154,13 @@ export async function summarizeSessionWithAi(params: {
   const webSearchEnabled = Boolean(params.webSearch?.enabled);
   const webSettings = params.webSearch?.settings;
 
-  const renderPrompt = (contentBody: string) => {
-    const replaced = params.template.userPromptTemplate
-      .replaceAll('{{sourceLanguage}}', src)
-      .replaceAll('{{targetLanguage}}', tgt);
-    if (replaced.includes('{{content}}')) {
-      return replaced.replaceAll('{{content}}', contentBody);
-    }
-    return `${replaced.trimEnd()}\n\n---\n录音内容：\n${contentBody}`;
-  };
+  const normalizedTemplate = normalizeSummaryTemplate(params.template);
+  const rawTemplatePrompt = (normalizedTemplate?.prompt ?? params.template.prompt ?? '').trim() || DEFAULT_TEMPLATE_PROMPT;
+  const renderedTemplatePrompt = rawTemplatePrompt
+    .replaceAll('{{sourceLanguage}}', src)
+    .replaceAll('{{targetLanguage}}', tgt)
+    .replaceAll('{{content}}', '')
+    .trim();
 
   const runCore = async (options: {
     useAudio: boolean;
@@ -172,29 +171,44 @@ export async function summarizeSessionWithAi(params: {
     title?: string;
     mode: 'audio-multimodal' | 'transcript-text';
   }> => {
-    const titleInstruction = `\n\n【标题输出约定】请在回复的最第一行先单独输出一行 [[TITLE: 简短录音标题]]（使用${tgt}，中文建议 6~18 个字，英文等 3~8 个词，不要加引号、书名号、日期或句末标点），空一行后再严格按模板要求输出完整总结正文。`;
+    const globalSystemBaseline = [
+      '你是专业的语音内容总结助手。请仅依据提供的录音音频或转写内容进行整理，严格忠于事实，不臆造未提及的信息。',
+      `【语言要求】录音源语言：${src}；请统一使用「${tgt}」输出整份总结正文（专有名词、代码或产品名可保留原文）。`,
+      '【输出格式】请输出清晰、易读的纯 Markdown 文本（不要输出 HTML 标签或多余开场白，除非模板明确要求）。',
+    ].join('\n');
+    const titleInstruction = `【标题输出约定】请在回复的最第一行先单独输出一行 [[TITLE: 简短录音标题]]（使用${tgt}，中文建议 6~18 个字，英文等 3~8 个词，不要加引号、书名号、日期或句末标点），空一行后再严格按模板要求输出完整总结正文。`;
     const effectiveGlossary = params.glossaryEntries
       ? transcriptText.trim()
         ? filterRelevantGlossaryEntries(params.glossaryEntries, transcriptText, 40)
         : params.glossaryEntries.slice(0, 35)
       : [];
-    const glossaryBlock = buildGlossaryPromptBlock(effectiveGlossary, 40);
-    const baseSysPrompt = webSearchEnabled
-      ? `${params.template.systemPrompt}${WEB_SEARCH_SYSTEM_GROUNDING}${glossaryBlock}`
-      : `${params.template.systemPrompt}${glossaryBlock}`;
-    const sysPrompt = `${baseSysPrompt}${titleInstruction}`;
+    const glossaryBlock = buildGlossaryPromptBlock(effectiveGlossary, 40).trim();
 
-    const baseContent = options.useAudio
-      ? transcriptText
-        ? `（请结合原始双轨录音音频与以下辅助转写稿进行总结）\n${transcriptText}`
-        : '（请直接根据随附原始录音音频生成完整总结，并尽可能区分说话人）'
-      : transcriptText;
+    const sysSections = [globalSystemBaseline, `【模板要求】\n${renderedTemplatePrompt}`];
+    if (webSearchEnabled) {
+      sysSections.push(WEB_SEARCH_SYSTEM_GROUNDING.trim());
+    }
+    if (glossaryBlock) {
+      sysSections.push(glossaryBlock);
+    }
+    sysSections.push(titleInstruction);
+    const sysPrompt = sysSections.join('\n\n');
 
-    const finalContent = options.externalContextBlock
-      ? `${options.externalContextBlock}\n\n${baseContent}`
-      : baseContent;
-
-    const prompt = renderPrompt(finalContent);
+    const userSections: string[] = [];
+    if (options.externalContextBlock?.trim()) {
+      userSections.push(options.externalContextBlock.trim());
+    }
+    if (options.useAudio) {
+      userSections.push(
+        transcriptText
+          ? `【录音材料（含原始双轨录音音频与辅助转写稿）】\n${transcriptText}`
+          : '【录音材料】\n（请直接根据随附原始录音音频生成完整总结，并尽可能区分说话人）',
+      );
+    } else {
+      userSections.push(`【录音转写内容】\n${transcriptText}`);
+    }
+    userSections.push('请严格遵循系统指令与模板要求，基于以上录音材料生成完整总结。');
+    const prompt = userSections.join('\n\n');
 
     if (options.useAudio && params.wavBytes) {
       const res = await runAiAudioCompletionRich(

@@ -5,7 +5,7 @@ use serde::Serialize;
 use std::cmp::Ordering;
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
@@ -375,6 +375,41 @@ pub async fn check_github_release_update(
     })
 }
 
+/// 生成 Windows 静默更新完成后的非提权自动拉起脚本：
+/// 轮询等待提权安装进程退出后，以当前普通用户身份重新打开 Voice Kitchen。
+pub fn build_windows_relaunch_watcher_script(
+    installer_pid: u32,
+    current_exe: Option<&Path>,
+) -> String {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(exe) = current_exe {
+        let escaped = exe.to_string_lossy().replace('\'', "''");
+        if !escaped.is_empty() {
+            candidates.push(format!("'{escaped}'"));
+        }
+    }
+    candidates.push("(Join-Path $env:ProgramFiles 'VoiceKitchen\\voice-kitchen.exe')".to_string());
+    candidates.push("(Join-Path $env:ProgramFiles 'VoiceKitchen\\VoiceKitchen.exe')".to_string());
+
+    format!(
+        "$pidToWait = {installer_pid}; \
+$deadline = (Get-Date).AddSeconds(300); \
+while ($pidToWait -gt 0 -and (Get-Date) -lt $deadline) {{ \
+  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}; \
+  Start-Sleep -Milliseconds 500 \
+}}; \
+Start-Sleep -Milliseconds 1000; \
+$candidates = @({candidates}); \
+foreach ($exe in $candidates) {{ \
+  if ($exe -and (Test-Path -LiteralPath $exe)) {{ \
+    Start-Process -FilePath $exe; \
+    break \
+  }} \
+}}",
+        candidates = candidates.join(", ")
+    )
+}
+
 #[tauri::command]
 pub async fn download_and_install_update(
     app: AppHandle,
@@ -541,36 +576,62 @@ pub async fn download_and_install_update(
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
+        const DETACHED_PROCESS: u32 = 0x00000008;
         // Windows perMachine 安装包要求 UAC 管理员提权，直接 Command::new 会报 os error 740；
-        // 使用 Start-Process -Verb RunAs 并传入 /S /UPDATE 静默更新参数：
+        // 使用 Start-Process -Verb RunAs -PassThru 传入 /S /UPDATE 静默更新并获取安装进程 PID：
         // /S 静默无弹窗覆盖安装，/UPDATE 激活 Tauri NSIS 的 $UpdateMode=1 保留全部 API Key/配置/录音。
         let escaped = final_path.to_string_lossy().replace('\'', "''");
         let ps_cmd = format!(
-            "Start-Process -FilePath '{escaped}' -ArgumentList '/S', '/UPDATE' -Verb RunAs"
+            "$p = Start-Process -FilePath '{escaped}' -ArgumentList '/S', '/UPDATE' -Verb RunAs -PassThru; if ($null -eq $p) {{ exit 1 }}; Write-Output $p.Id"
         );
-        let status = tokio::task::spawn_blocking(move || {
+        let output = tokio::task::spawn_blocking(move || {
             std::process::Command::new("powershell")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
                 .creation_flags(CREATE_NO_WINDOW)
-                .status()
+                .output()
                 .map_err(|e| format!("启动安装程序失败: {e}"))
         })
         .await
         .map_err(|e| format!("启动安装程序失败: {e}"))??;
-        if !status.success() {
+        if !output.status.success() {
             logger::warn(
                 "updater",
                 "update.launch_failed",
                 "Elevated Windows installer launch failed or cancelled by user",
-                Some(serde_json::json!({ "asset": safe_name, "exitCode": status.code() })),
+                Some(serde_json::json!({ "asset": safe_name, "exitCode": output.status.code() })),
             );
             return Err("用户取消了管理员权限授权或安装程序启动失败".into());
+        }
+        let installer_pid = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(|line| line.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        let current_exe = std::env::current_exe().ok();
+        let watcher_script =
+            build_windows_relaunch_watcher_script(installer_pid, current_exe.as_deref());
+        if let Err(err) = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &watcher_script,
+            ])
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .spawn()
+        {
+            logger::warn(
+                "updater",
+                "update.relaunch_watcher_failed",
+                "Failed to spawn post-update relaunch watcher",
+                Some(serde_json::json!({ "error": err.to_string() })),
+            );
         }
         logger::info(
             "updater",
             "update.launched",
-            "Launched elevated silent updater; scheduling app exit",
-            Some(serde_json::json!({ "asset": safe_name })),
+            "Launched elevated silent updater with auto-relaunch watcher; scheduling app exit",
+            Some(serde_json::json!({ "asset": safe_name, "installerPid": installer_pid })),
         );
         let app_exit = app.clone();
         tokio::spawn(async move {
@@ -675,5 +736,18 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  VoiceKitchen_1
             select_release_asset(&assets, "macos", "x86_64").map(|a| a.0),
             Some("VoiceKitchen_1.2.0_x64.dmg".into())
         );
+    }
+
+    #[test]
+    fn builds_windows_relaunch_watcher_script_with_escaped_path_and_fallbacks() {
+        let script = build_windows_relaunch_watcher_script(
+            4242,
+            Some(Path::new("C:\\Users\\O'Neil\\VoiceKitchen\\voice-kitchen.exe")),
+        );
+        assert!(script.contains("$pidToWait = 4242;"));
+        assert!(script.contains("Get-Process -Id $pidToWait"));
+        assert!(script.contains("C:\\Users\\O''Neil\\VoiceKitchen\\voice-kitchen.exe"));
+        assert!(script.contains("VoiceKitchen\\voice-kitchen.exe"));
+        assert!(script.contains("Start-Process -FilePath $exe"));
     }
 }

@@ -325,22 +325,22 @@ describe('v1.2 Updater & Azure Streaming', () => {
     expect(summaryRes.markdown).not.toContain('[[TITLE:');
   });
 
-  it('additively merges new builtin templates without overwriting customized or deleted user templates', () => {
+  it('additively merges new builtin templates and migrates legacy systemPrompt/userPromptTemplate entries', () => {
     const editedMeeting = {
       ...BUILTIN_TEMPLATES[0],
       name: '用户改过的会议模板',
-      userPromptTemplate: 'custom {{content}}',
+      prompt: 'custom outline',
     };
-    const customTpl = {
+    const legacyCustomTpl = {
       id: 'custom-123',
       name: '周报模板',
       description: 'desc',
       isBuiltin: false,
-      systemPrompt: 'sys',
-      userPromptTemplate: '{{content}}',
+      systemPrompt: '你是周报助手',
+      userPromptTemplate: '请输出本周进展与下周计划。\n\n---\n录音内容：\n{{content}}',
     };
 
-    const merged = mergePersistedTemplates([editedMeeting, BUILTIN_TEMPLATES[1], customTpl], true, []);
+    const merged = mergePersistedTemplates([editedMeeting, BUILTIN_TEMPLATES[1], legacyCustomTpl], true, []);
     expect(merged.map((t) => t.id)).toEqual([
       'general-meeting',
       'tech-support',
@@ -349,6 +349,9 @@ describe('v1.2 Updater & Azure Streaming', () => {
     ]);
     expect(merged.find((t) => t.id === 'general-meeting')?.name).toBe('用户改过的会议模板');
     expect(merged.find((t) => t.id === 'eli5-simple')?.name).toBe('ELI5');
+    const migratedCustom = merged.find((t) => t.id === 'custom-123');
+    expect(migratedCustom?.prompt).toBe('你是周报助手\n\n请输出本周进展与下周计划。');
+    expect(migratedCustom?.prompt).not.toContain('{{content}}');
 
     const mergedWithDeleted = mergePersistedTemplates([editedMeeting], true, ['tech-support']);
     expect(mergedWithDeleted.map((t) => t.id)).toEqual(['general-meeting', 'eli5-simple']);

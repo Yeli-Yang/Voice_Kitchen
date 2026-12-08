@@ -8,7 +8,13 @@ export const GITHUB_REPO_URL = 'https://github.com/Yeli-Yang/Voice_Kitchen';
 const GITHUB_LATEST_RELEASE_API =
   'https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest';
 const DISMISS_STORAGE_KEY = 'voice-kitchen-dismissed-update-v1';
+const LAST_SEEN_VERSION_STORAGE_KEY = 'voice-kitchen-last-seen-version-v1';
 const DISMISS_TTL_MS = 12 * 60 * 60 * 1000;
+
+export interface CompletedUpdateNotice {
+  previousVersion: string;
+  currentVersion: string;
+}
 
 export interface UpdateInfo {
   hasUpdate: boolean;
@@ -47,7 +53,7 @@ export function compareSemver(a: string, b: string): number {
 }
 
 export function getCurrentAppVersion(): string {
-  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.4.4';
+  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.4.5';
 }
 
 export function getCurrentBuildTime(): string {
@@ -75,6 +81,32 @@ export function dismissUpdate(version: string): void {
     );
   } catch {
     // ignore storage failure
+  }
+}
+
+/**
+ * 检测是否刚刚从旧版本升级到当前版本；仅在首次启动新版本时返回一次完成提示，并同步更新本地记录版本。
+ */
+export function consumeCompletedUpdateNotice(
+  currentVersion = getCurrentAppVersion(),
+): CompletedUpdateNotice | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const cleanCurrent = currentVersion.trim().replace(/^[vV]/, '');
+    if (!cleanCurrent) return null;
+    const previous = (window.localStorage.getItem(LAST_SEEN_VERSION_STORAGE_KEY) ?? '')
+      .trim()
+      .replace(/^[vV]/, '');
+    window.localStorage.setItem(LAST_SEEN_VERSION_STORAGE_KEY, cleanCurrent);
+    if (previous && compareSemver(cleanCurrent, previous) > 0) {
+      return {
+        previousVersion: previous,
+        currentVersion: cleanCurrent,
+      };
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 

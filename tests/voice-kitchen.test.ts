@@ -250,37 +250,37 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     const [meeting, support, eli5] = BUILTIN_TEMPLATES;
 
     expect(meeting.name).toBe('通用会议');
-    expect(meeting.userPromptTemplate).toContain('1. 核心结论');
-    expect(meeting.userPromptTemplate).toContain('140字以内');
-    expect(meeting.userPromptTemplate).toContain('2. 会议基本信息');
-    expect(meeting.userPromptTemplate).toContain('3. 关键议题和共识');
-    expect(meeting.userPromptTemplate).toContain('4. 会议讨论详情');
-    expect(meeting.userPromptTemplate).toContain('5. 待办事项');
-    expect(meeting.userPromptTemplate).toContain('SMART 原则');
-    expect(meeting.userPromptTemplate).toContain('6. 遗留和搁置议题');
-    expect(meeting.userPromptTemplate).toContain('7. 其他');
+    expect(meeting.prompt).toContain('1. 核心结论');
+    expect(meeting.prompt).toContain('140字以内');
+    expect(meeting.prompt).toContain('2. 会议基本信息');
+    expect(meeting.prompt).toContain('3. 关键议题和共识');
+    expect(meeting.prompt).toContain('4. 会议讨论详情');
+    expect(meeting.prompt).toContain('5. 待办事项');
+    expect(meeting.prompt).toContain('SMART 原则');
+    expect(meeting.prompt).toContain('6. 遗留和搁置议题');
+    expect(meeting.prompt).toContain('7. 其他');
 
     expect(support.name).toBe('技术支持');
-    expect(support.userPromptTemplate).toContain('Hi XXX,');
-    expect(support.userPromptTemplate).toContain('问题描述：');
-    expect(support.userPromptTemplate).toContain('排查过程：');
-    expect(support.userPromptTemplate).toContain('排查结论：');
-    expect(support.userPromptTemplate).toContain('下一步：');
-    expect(support.userPromptTemplate).toContain('===========');
-    expect(support.userPromptTemplate).toContain('由我方提出的排查/讨论过程');
-    expect(support.userPromptTemplate).toContain('避免使用“确认/确定”');
-    expect(support.userPromptTemplate).toContain('对对方的称号为您、您们');
-    expect(support.userPromptTemplate).toContain('官方文档');
-    expect(support.userPromptTemplate).toContain('提醒删除或提醒收费');
+    expect(support.prompt).toContain('Hi XXX,');
+    expect(support.prompt).toContain('问题描述：');
+    expect(support.prompt).toContain('排查过程：');
+    expect(support.prompt).toContain('排查结论：');
+    expect(support.prompt).toContain('下一步：');
+    expect(support.prompt).toContain('===========');
+    expect(support.prompt).toContain('由我方提出的排查/讨论过程');
+    expect(support.prompt).toContain('避免使用“确认/确定”');
+    expect(support.prompt).toContain('对对方的称号为您、您们');
+    expect(support.prompt).toContain('官方文档');
+    expect(support.prompt).toContain('提醒删除或提醒收费');
 
     expect(eli5.name).toBe('ELI5');
     expect(eli5.isBuiltin).toBe(true);
-    expect(eli5.userPromptTemplate).toContain('1. 一句话讲明白');
-    expect(eli5.userPromptTemplate).toContain('2. 用生活中的例子打个比方');
-    expect(eli5.userPromptTemplate).toContain('3. 分步骤捋清楚');
-    expect(eli5.userPromptTemplate).toContain('4. 听不懂的黑话翻译');
-    expect(eli5.userPromptTemplate).toContain('5. 接下来要干嘛');
-    expect(eli5.userPromptTemplate).toContain('{{content}}');
+    expect(eli5.prompt).toContain('1. 一句话讲明白');
+    expect(eli5.prompt).toContain('2. 用生活中的例子打个比方');
+    expect(eli5.prompt).toContain('3. 分步骤捋清楚');
+    expect(eli5.prompt).toContain('4. 听不懂的黑话翻译');
+    expect(eli5.prompt).toContain('5. 接下来要干嘛');
+    expect(eli5.prompt).not.toContain('{{content}}');
   });
 
   it('provides azure-china metadata, builds dynamic region URLs, and detects quiet mic audio', () => {

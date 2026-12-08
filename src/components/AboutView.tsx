@@ -236,7 +236,9 @@ export function AboutView() {
                       />
                       {updateApplying
                         ? updateInfo.source === 'desktop-github'
-                          ? `下载中 ${updateProgress?.percent ?? 0}%`
+                          ? (updateProgress?.percent ?? 0) >= 100
+                            ? '安装中，完成后自动重启…'
+                            : `下载中 ${updateProgress?.percent ?? 0}%`
                           : '正在刷新…'
                         : `更新到 v${updateInfo.latestVersion}`}
                     </button>

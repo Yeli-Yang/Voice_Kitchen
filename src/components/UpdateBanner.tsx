@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { DownloadCloud, ExternalLink, RefreshCw, X } from 'lucide-react';
+import { CheckCircle2, DownloadCloud, ExternalLink, RefreshCw, X } from 'lucide-react';
 import {
+  consumeCompletedUpdateNotice,
   dismissUpdate,
   isUpdateDismissed,
   runSharedOneClickUpdate,
+  type CompletedUpdateNotice,
 } from '../services/updater';
 import { getPlatformBridge } from '../services/platform';
 import { useRuntimeStore } from '../store/runtime-store';
@@ -15,14 +17,49 @@ export function UpdateBanner() {
   const progress = useRuntimeStore((s) => s.updateProgress);
   const error = useRuntimeStore((s) => s.updateError);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
+  const [completedNotice, setCompletedNotice] = useState<CompletedUpdateNotice | null>(() =>
+    consumeCompletedUpdateNotice(),
+  );
 
-  if (
-    !info?.hasUpdate ||
-    dismissedVersion === info.latestVersion ||
-    isUpdateDismissed(info.latestVersion)
-  ) {
-    return null;
+  const showAvailableUpdate = Boolean(
+    info?.hasUpdate &&
+      dismissedVersion !== info.latestVersion &&
+      !isUpdateDismissed(info.latestVersion),
+  );
+
+  if (!showAvailableUpdate) {
+    if (!completedNotice) {
+      return null;
+    }
+    return (
+      <div
+        className="mb-3 px-4 py-2.5 rounded-2xl border flex items-center justify-between gap-3 shrink-0"
+        style={{
+          background: 'var(--vk-green-soft)',
+          borderColor: 'var(--vk-green)',
+        }}
+      >
+        <div className="flex items-center gap-2 text-xs font-semibold min-w-0">
+          <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: 'var(--vk-green)' }} />
+          <span className="truncate" style={{ color: 'var(--vk-green)' }}>
+            已完成更新，当前版本 v{completedNotice.currentVersion}
+            <span className="font-normal opacity-80">（原 v{completedNotice.previousVersion}）</span>
+          </span>
+        </div>
+        <button
+          type="button"
+          aria-label="关闭更新完成提示"
+          onClick={() => setCompletedNotice(null)}
+          className="vk-pressable p-1.5 rounded-lg opacity-75 hover:opacity-100 shrink-0"
+          style={{ color: 'var(--vk-green)' }}
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    );
   }
+
+  if (!info) return null;
 
   const isRecording = recordingStatus !== 'idle';
   const noteLine = (info.releaseNotes ?? '')
@@ -64,7 +101,9 @@ export function UpdateBanner() {
             <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--vk-accent)' }}>
               <span>
                 {info.source === 'desktop-github'
-                  ? `正在下载安装包… ${progress?.percent ?? 0}%`
+                  ? (progress?.percent ?? 0) >= 100
+                    ? '正在安装更新，完成后将自动重新打开应用…'
+                    : `正在下载安装包… ${progress?.percent ?? 0}%`
                   : '正在刷新加载最新版本…'}
               </span>
               {progress && progress.totalBytes > 0 && (

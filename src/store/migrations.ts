@@ -2,7 +2,7 @@ import { AI_PROVIDERS, supportsNativeWebSearch } from '../config/ai-providers';
 import { normalizeGlossaryGroups } from '../config/glossaries';
 import { normalizeLanguageCode, normalizeSourceLanguageCode } from '../config/languages';
 import { STT_PROVIDERS } from '../config/stt-providers';
-import { BUILTIN_TEMPLATES } from '../config/templates';
+import { BUILTIN_TEMPLATES, normalizeSummaryTemplate } from '../config/templates';
 import { EXTERNAL_SEARCH_PROVIDERS, LLM_NATIVE_SEARCH_ID } from '../services/ai/web-search';
 import { isTauriEnvironment } from '../services/platform/platform-bridge';
 import {
@@ -31,12 +31,16 @@ import {
  * - 版本更新引入的新增内置模板（不在 persisted 且未被显式删除）自动追加到列表
  */
 export function mergePersistedTemplates(
-  persistedTemplates: SummaryTemplate[] | undefined,
+  persistedTemplates: unknown[] | undefined,
   templatesCustomized: boolean,
   deletedBuiltinIds: string[] = [],
 ): SummaryTemplate[] {
   const deletedSet = new Set(deletedBuiltinIds);
-  const incoming = Array.isArray(persistedTemplates) ? persistedTemplates : [];
+  const incoming = Array.isArray(persistedTemplates)
+    ? persistedTemplates
+        .map((item) => normalizeSummaryTemplate(item))
+        .filter((item): item is SummaryTemplate => item !== null)
+    : [];
 
   if (templatesCustomized && incoming.length > 0) {
     const existingIds = new Set(incoming.map((t) => t.id));

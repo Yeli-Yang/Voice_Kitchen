@@ -1,19 +1,15 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { Copy, Plus, RotateCcw, Save, Search, Trash2, LayoutTemplate } from 'lucide-react';
+import { DEFAULT_TEMPLATE_PROMPT } from '../config/templates';
 import { useAppStore } from '../store/app-store';
 import type { SummaryTemplate } from '../types/domain';
 import { APPLE_SPRING_CRISP, AppleConfirmDialog } from './SpringPrimitives';
 
-const DEFAULT_SYSTEM_PROMPT = '你是专业语音记录整理助手，请输出结构化、人类阅读友好的 Markdown 总结。';
-const DEFAULT_USER_PROMPT =
-  '请基于以下录音内容（源语言：{{sourceLanguage}}，输出语言：{{targetLanguage}}）生成结构化总结，保留关键决定与待办：\n\n{{content}}';
-
 interface TemplateDraft {
   name: string;
   description: string;
-  systemPrompt: string;
-  userPromptTemplate: string;
+  prompt: string;
 }
 
 function toDraft(tpl: SummaryTemplate | undefined): TemplateDraft {
@@ -21,15 +17,13 @@ function toDraft(tpl: SummaryTemplate | undefined): TemplateDraft {
     return {
       name: '',
       description: '',
-      systemPrompt: DEFAULT_SYSTEM_PROMPT,
-      userPromptTemplate: DEFAULT_USER_PROMPT,
+      prompt: DEFAULT_TEMPLATE_PROMPT,
     };
   }
   return {
     name: tpl.name,
     description: tpl.description,
-    systemPrompt: tpl.systemPrompt,
-    userPromptTemplate: tpl.userPromptTemplate,
+    prompt: tpl.prompt,
   };
 }
 
@@ -66,8 +60,7 @@ export function TemplatesView() {
     : Boolean(activeTemplate) &&
       (draft.name !== activeTemplate!.name ||
         draft.description !== activeTemplate!.description ||
-        draft.systemPrompt !== activeTemplate!.systemPrompt ||
-        draft.userPromptTemplate !== activeTemplate!.userPromptTemplate);
+        draft.prompt !== activeTemplate!.prompt);
 
   const filteredTemplates = templates.filter((tpl) => {
     const q = searchQuery.trim().toLowerCase();
@@ -108,8 +101,7 @@ export function TemplatesView() {
       setDraft({
         name: '',
         description: '',
-        systemPrompt: DEFAULT_SYSTEM_PROMPT,
-        userPromptTemplate: DEFAULT_USER_PROMPT,
+        prompt: DEFAULT_TEMPLATE_PROMPT,
       });
     });
   };
@@ -122,21 +114,22 @@ export function TemplatesView() {
       setDraft({
         name: `${activeTemplate.name}（副本）`,
         description: activeTemplate.description,
-        systemPrompt: activeTemplate.systemPrompt,
-        userPromptTemplate: activeTemplate.userPromptTemplate,
+        prompt: activeTemplate.prompt,
       });
     });
   };
 
-  const commitSave = (finalUserPrompt: string) => {
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
     const trimmedName = draft.name.trim();
-    if (!trimmedName) return;
+    if (!trimmedName || (!isDirty && !creatingNew)) return;
+
+    const finalPrompt = draft.prompt.trim() || DEFAULT_TEMPLATE_PROMPT;
     if (creatingNew || !activeTemplate) {
       const newId = addTemplate({
         name: trimmedName,
         description: draft.description.trim() || '自定义总结模板',
-        systemPrompt: draft.systemPrompt.trim() || DEFAULT_SYSTEM_PROMPT,
-        userPromptTemplate: finalUserPrompt,
+        prompt: finalPrompt,
       });
       setCreatingNew(false);
       setSelectedTemplateId(newId);
@@ -145,36 +138,10 @@ export function TemplatesView() {
       updateTemplate(activeTemplate.id, {
         name: trimmedName,
         description: draft.description.trim() || '自定义总结模板',
-        systemPrompt: draft.systemPrompt.trim() || DEFAULT_SYSTEM_PROMPT,
-        userPromptTemplate: finalUserPrompt,
+        prompt: finalPrompt,
       });
       setSavedHint(`已保存模板「${trimmedName}」的修改`);
     }
-  };
-
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmedName = draft.name.trim();
-    if (!trimmedName || (!isDirty && !creatingNew)) return;
-
-    const finalUserPrompt = draft.userPromptTemplate;
-    if (!finalUserPrompt.includes('{{content}}')) {
-      setConfirmDialog({
-        title: '缺少 {{content}} 占位符',
-        message:
-          '当前 User Prompt 缺少 {{content}} 占位符，将无法把录音内容发送给 Model。是否在末尾自动追加 {{content}} 并保存？',
-        confirmLabel: '自动追加并保存',
-        onConfirm: () => {
-          setConfirmDialog(null);
-          const appended = `${finalUserPrompt.trimEnd()}${finalUserPrompt.trim() ? '\n\n' : ''}录音内容：\n{{content}}`;
-          setDraft((prev) => ({ ...prev, userPromptTemplate: appended }));
-          commitSave(appended);
-        },
-      });
-      return;
-    }
-
-    commitSave(finalUserPrompt);
   };
 
   const handleDelete = (tpl: SummaryTemplate) => {
@@ -210,16 +177,6 @@ export function TemplatesView() {
         setSavedHint('已恢复内置默认模板');
       },
     });
-  };
-
-  const appendPlaceholder = (token: string) => {
-    setSavedHint(null);
-    setDraft((prev) => ({
-      ...prev,
-      userPromptTemplate: prev.userPromptTemplate.includes(token)
-        ? prev.userPromptTemplate
-        : `${prev.userPromptTemplate}${prev.userPromptTemplate.endsWith('\n') || !prev.userPromptTemplate ? '' : '\n'}${token}`,
-    }));
   };
 
   return (
@@ -492,55 +449,23 @@ export function TemplatesView() {
                 </label>
               </div>
 
-              <label className="block text-xs space-y-1">
-                <span className="font-semibold" style={{ color: 'var(--vk-text-secondary)' }}>
-                  System Prompt
-                </span>
-                <textarea
-                  rows={3}
-                  value={draft.systemPrompt}
-                  onChange={(e) => {
-                    setSavedHint(null);
-                    setDraft((prev) => ({ ...prev, systemPrompt: e.target.value }));
-                  }}
-                  placeholder={DEFAULT_SYSTEM_PROMPT}
-                  className="vk-input w-full px-3 py-2 rounded-xl text-xs leading-relaxed"
-                />
-              </label>
-
               <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
                   <span className="font-semibold" style={{ color: 'var(--vk-text-secondary)' }}>
-                    User Prompt
+                    模板提示词
                   </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px]" style={{ color: 'var(--vk-text-tertiary)' }}>
-                      点击插入变量：
-                    </span>
-                    {['{{sourceLanguage}}', '{{targetLanguage}}', '{{content}}'].map((token) => (
-                      <button
-                        key={token}
-                        type="button"
-                        onClick={() => appendPlaceholder(token)}
-                        className="vk-pressable px-2 py-0.5 rounded-lg text-[11px] font-mono border hover:opacity-80"
-                        style={{
-                          borderColor: 'var(--vk-border)',
-                          background: 'var(--vk-surface-subtle)',
-                          color: 'var(--vk-accent)',
-                        }}
-                      >
-                        {token}
-                      </button>
-                    ))}
-                  </div>
+                  <span className="text-[11px]" style={{ color: 'var(--vk-text-tertiary)' }}>
+                    只需写角色、语气与输出结构；系统会自动补充事实底线、输出语言、术语表与录音内容
+                  </span>
                 </div>
                 <textarea
-                  rows={12}
-                  value={draft.userPromptTemplate}
+                  rows={16}
+                  value={draft.prompt}
                   onChange={(e) => {
                     setSavedHint(null);
-                    setDraft((prev) => ({ ...prev, userPromptTemplate: e.target.value }));
+                    setDraft((prev) => ({ ...prev, prompt: e.target.value }));
                   }}
+                  placeholder={DEFAULT_TEMPLATE_PROMPT}
                   className="vk-input w-full px-3 py-2.5 rounded-xl text-xs font-mono leading-relaxed"
                 />
               </div>

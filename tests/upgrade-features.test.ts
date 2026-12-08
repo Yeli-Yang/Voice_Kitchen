@@ -36,6 +36,7 @@ import {
   supportsNativeWebSearch,
 } from '../src/config/ai-providers';
 import { BUILTIN_TEMPLATES } from '../src/config/templates';
+import { consumeCompletedUpdateNotice } from '../src/services/updater';
 import {
   parseOpenAiResponsesOutput,
   summarizeSessionWithAi,
@@ -296,8 +297,7 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     const customId = store.addTemplate({
       name: '个人闪念',
       description: '快速整理灵感',
-      systemPrompt: 'sys',
-      userPromptTemplate: '{{content}}',
+      prompt: '请提炼核心灵感与行动项。',
     });
     store.deleteTemplate('tech-support');
     expect(useAppStore.getState().templates.some((t) => t.id === 'tech-support')).toBe(false);
@@ -771,8 +771,7 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
         name: '无占位符模板',
         description: 'test',
         isBuiltin: false,
-        systemPrompt: 'sys',
-        userPromptTemplate: '请使用 {{targetLanguage}} 生成摘要：',
+        prompt: '请使用 {{targetLanguage}} 生成精简摘要。',
       },
       sourceLang: 'zh-CN',
       targetLang: 'zh-CN',
@@ -781,6 +780,7 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     });
     expect(promptsSeen[0]).toContain('请重点确认生产环境发布检查清单。');
     expect(promptsSeen[0]).not.toContain('实时识别队列繁忙被跳过');
+    expect(promptsSeen[0]).not.toContain('请使用 简体中文 生成精简摘要。');
     expect(summaryRes.markdown).toContain('输出长度上限');
 
     // N10: unrelated HTTP 400 (context_length_exceeded) must NOT silently invoke external search
@@ -1140,5 +1140,20 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     vadDecay.push(makeTone(30, 0.04), new Float32Array(0), 1050);
     const decayOut = vadDecay.push(new Float32Array(22 * VAD_FRAME_SAMPLES), new Float32Array(0), 1710);
     expect(decayOut.map((c) => c.channel)).toEqual(['mic']);
+  });
+
+  it('emits a one-time completed update notice only when launching a newer version', () => {
+    window.localStorage.removeItem('voice-kitchen-last-seen-version-v1');
+    // First run records version without showing notice
+    expect(consumeCompletedUpdateNotice('1.4.4')).toBeNull();
+    // Same version run shows nothing
+    expect(consumeCompletedUpdateNotice('1.4.4')).toBeNull();
+    // Upgraded version shows notice once
+    expect(consumeCompletedUpdateNotice('1.4.5')).toEqual({
+      previousVersion: '1.4.4',
+      currentVersion: '1.4.5',
+    });
+    // Subsequent launch on the same upgraded version clears notice
+    expect(consumeCompletedUpdateNotice('1.4.5')).toBeNull();
   });
 });

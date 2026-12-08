@@ -194,8 +194,8 @@ export interface SummaryTemplate {
   name: string;
   description: string;
   isBuiltin: boolean;
-  systemPrompt: string;
-  userPromptTemplate: string;
+  /** 模板专属提示词（角色、语气、输出结构与约束）；底层会自动与全局系统底线合并发送至 Model 的 system 通道 */
+  prompt: string;
 }
 
 export interface RecordingSession {
