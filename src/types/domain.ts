@@ -236,6 +236,14 @@ export interface SystemCapabilities {
   modeLabel: string;
 }
 
+export interface GlossaryGroup {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** 每行 `原文=译文` / `原文,译文` / `原文\t译文` 或单个热词 */
+  rawText: string;
+}
+
 export interface SystemSettings {
   theme: 'system' | 'light' | 'dark';
   autoStart: boolean;
@@ -259,9 +267,11 @@ export interface SystemSettings {
   translationAiProviderKey?: string;
   /** 总结时是否允许模型开启思考模式（默认关闭；实时翻译始终关闭思考以保证极速） */
   summaryThinkingEnabled?: boolean;
-  /** 已启用的内置专业术语表预设 ID 列表（如 azure-zh-en / philosophy-it-zh） */
+  /** 用户自定义与导入的多分组术语词库（按需独立开关） */
+  glossaryGroups?: GlossaryGroup[];
+  /** @deprecated 仅保留用于旧版持久化自动迁移，不再使用内置预设 */
   enabledGlossaryPresets?: string[];
-  /** 用户自定义术语表（每行 原文=译文 或 CSV/TXT 导入） */
+  /** @deprecated 仅保留用于旧版持久化自动迁移至 glossaryGroups */
   customGlossaryText?: string;
   webSearch: WebSearchSettings;
 }

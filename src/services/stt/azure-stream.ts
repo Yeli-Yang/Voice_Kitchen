@@ -33,6 +33,7 @@ interface AzureStreamOptions {
   providerId: 'azure-china' | 'azure-global';
   config: SttProviderConfig;
   language: SourceLanguageCode;
+  glossaryPhrases?: string[];
   captureMic: boolean;
   captureSystem: boolean;
   echoGateEnabled: boolean;
@@ -185,19 +186,42 @@ export class AzureDualStreamSession {
     return cfg;
   }
 
+  private applyPhraseList(
+    sdk: SpeechSdkType,
+    recognizer: SpeechSdkNamespace.SpeechRecognizer,
+  ): void {
+    const phrases = this.options.glossaryPhrases;
+    if (!phrases || phrases.length === 0) return;
+    try {
+      const phraseList = sdk.PhraseListGrammar?.fromRecognizer(recognizer);
+      if (!phraseList) return;
+      for (const phrase of phrases.slice(0, 80)) {
+        const clean = phrase.trim();
+        if (clean) {
+          phraseList.addPhrase(clean);
+        }
+      }
+    } catch {
+      // 个别区域/环境若不支持 PhraseListGrammar，静默回退不影响正常识别
+    }
+  }
+
   private createSpeechRecognizer(
     sdk: SpeechSdkType,
     speechConfig: SpeechSdkNamespace.SpeechConfig,
     audioConfig: SpeechSdkNamespace.AudioConfig,
     azureLang: string,
   ): SpeechSdkNamespace.SpeechRecognizer {
-    if (azureLang === 'auto') {
-      const autoDetect = sdk.AutoDetectSourceLanguageConfig.fromLanguages(
-        AZURE_AUTO_DETECT_CANDIDATES,
-      );
-      return sdk.SpeechRecognizer.FromConfig(speechConfig, autoDetect, audioConfig);
-    }
-    return new sdk.SpeechRecognizer(speechConfig, audioConfig);
+    const recognizer =
+      azureLang === 'auto'
+        ? sdk.SpeechRecognizer.FromConfig(
+            speechConfig,
+            sdk.AutoDetectSourceLanguageConfig.fromLanguages(AZURE_AUTO_DETECT_CANDIDATES),
+            audioConfig,
+          )
+        : new sdk.SpeechRecognizer(speechConfig, audioConfig);
+    this.applyPhraseList(sdk, recognizer);
+    return recognizer;
   }
 
   private extractDetectedLanguage(

@@ -188,7 +188,7 @@ export async function runSessionSummary(params: {
       : undefined;
 
     const activeGlossary = resolveActiveGlossaryEntries({
-      enabledPresetIds: store.settings.enabledGlossaryPresets,
+      glossaryGroups: store.settings.glossaryGroups,
       customGlossaryText: store.settings.customGlossaryText,
     });
     const allowSummaryThinking = Boolean(store.settings.summaryThinkingEnabled);

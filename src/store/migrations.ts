@@ -1,4 +1,5 @@
 import { AI_PROVIDERS, supportsNativeWebSearch } from '../config/ai-providers';
+import { normalizeGlossaryGroups } from '../config/glossaries';
 import { normalizeLanguageCode, normalizeSourceLanguageCode } from '../config/languages';
 import { STT_PROVIDERS } from '../config/stt-providers';
 import { BUILTIN_TEMPLATES } from '../config/templates';
@@ -77,6 +78,12 @@ export function mergeHydratedAppState<
       persisted.settings?.summaryTargetLanguage,
       'zh-CN',
     ),
+    glossaryGroups: normalizeGlossaryGroups(
+      persisted.settings?.glossaryGroups,
+      persisted.settings?.customGlossaryText,
+    ),
+    enabledGlossaryPresets: [],
+    customGlossaryText: '',
     webSearch: {
       ...DEFAULT_WEB_SEARCH_SETTINGS,
       ...(persisted.settings?.webSearch ?? {}),

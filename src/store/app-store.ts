@@ -471,6 +471,7 @@ export const useAppStore = create<AppState>()(
         updateCheckIntervalHours: 12,
         translationAiProviderKey: '',
         summaryThinkingEnabled: false,
+        glossaryGroups: [],
         enabledGlossaryPresets: [],
         customGlossaryText: '',
         webSearch: DEFAULT_WEB_SEARCH_SETTINGS,

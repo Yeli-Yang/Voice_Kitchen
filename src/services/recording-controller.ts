@@ -2,6 +2,7 @@ import { useAppStore, evaluateStoreCapabilities } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
 import {
   buildGlossarySttHint,
+  buildGlossarySttPhrases,
   resolveActiveGlossaryEntries,
 } from '../config/glossaries';
 import { detectTextLanguage, shouldSkipTranslation } from '../config/languages';
@@ -580,7 +581,7 @@ function maybeTriggerSpeculativeInterimTranslation(
   interimTranslateLastText[channel] = trimmed;
   interimTranslateCount[channel] += 1;
   const glossaryEntries = resolveActiveGlossaryEntries({
-    enabledPresetIds: state.settings.enabledGlossaryPresets,
+    glossaryGroups: state.settings.glossaryGroups,
     customGlossaryText: state.settings.customGlossaryText,
   });
   const effectiveModel = primary.config.translationModel?.trim() || primary.config.model;
@@ -638,7 +639,7 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
         .slice(-4)
         .map((s) => ({ text: s.text, translation: s.translation })) ?? [];
     const glossaryEntries = resolveActiveGlossaryEntries({
-      enabledPresetIds: state.settings.enabledGlossaryPresets,
+      glossaryGroups: state.settings.glossaryGroups,
       customGlossaryText: state.settings.customGlossaryText,
     });
 
@@ -961,12 +962,12 @@ export async function startRecordingSession(): Promise<void> {
         },
       };
 
-      const activeGlossaryHint = buildGlossarySttHint(
-        resolveActiveGlossaryEntries({
-          enabledPresetIds: store.settings.enabledGlossaryPresets,
-          customGlossaryText: store.settings.customGlossaryText,
-        }),
-      );
+      const activeGlossaryEntries = resolveActiveGlossaryEntries({
+        glossaryGroups: store.settings.glossaryGroups,
+        customGlossaryText: store.settings.customGlossaryText,
+      });
+      const activeGlossaryHint = buildGlossarySttHint(activeGlossaryEntries);
+      const activeGlossaryPhrases = buildGlossarySttPhrases(activeGlossaryEntries, 80);
       const streamSession: ActiveSttStreamSession = isLocalWhisperPrimary
         ? new LocalWhisperStreamSession({
             model: primaryStt.config.model || 'ggml-base-q5_1',
@@ -991,15 +992,16 @@ export async function startRecordingSession(): Promise<void> {
               callbacks: streamCallbacks,
             })
           : new AzureDualStreamSession({
-            providerId: primaryStt.baseId === 'azure-global' ? 'azure-global' : 'azure-china',
-            config: primaryStt.config,
-            language: store.settings.sourceLanguage,
-            captureMic: store.settings.captureMicAudio,
-            captureSystem: store.settings.captureSystemAudio,
-            echoGateEnabled: latestEchoGateEnabled,
-            bridge,
-            callbacks: streamCallbacks,
-          });
+              providerId: primaryStt.baseId === 'azure-global' ? 'azure-global' : 'azure-china',
+              config: primaryStt.config,
+              language: store.settings.sourceLanguage,
+              glossaryPhrases: activeGlossaryPhrases.length > 0 ? activeGlossaryPhrases : undefined,
+              captureMic: store.settings.captureMicAudio,
+              captureSystem: store.settings.captureSystemAudio,
+              echoGateEnabled: latestEchoGateEnabled,
+              bridge,
+              callbacks: streamCallbacks,
+            });
 
       try {
         await streamSession.start();
@@ -1248,7 +1250,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
       useRuntimeStore.getState().setPipelineStatus('正在实时识别整句语音…');
       const glossaryHint = buildGlossarySttHint(
         resolveActiveGlossaryEntries({
-          enabledPresetIds: state.settings.enabledGlossaryPresets,
+          glossaryGroups: state.settings.glossaryGroups,
           customGlossaryText: state.settings.customGlossaryText,
         }),
       );

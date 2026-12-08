@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DualChannelVadSegmenter, VAD_FRAME_SAMPLES } from '../src/services/audio/vad-segmenter';
 import {
-  BUILTIN_GLOSSARY_PRESETS,
   buildGlossaryPromptBlock,
   buildGlossarySttHint,
   filterRelevantGlossaryEntries,
@@ -550,16 +549,34 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
     }
     expect(emitted.some((c) => c.channel === 'sys')).toBe(true);
 
-    // Glossary presets (Azure ZH-EN + Italian Philosophy IT-ZH) + custom override priority
-    expect(BUILTIN_GLOSSARY_PRESETS.map((p) => p.id)).toEqual(['azure-zh-en', 'philosophy-it-zh']);
+    // Multi-group user glossaries with priority override
     const mergedGlossary = resolveActiveGlossaryEntries({
-      enabledPresetIds: ['azure-zh-en', 'philosophy-it-zh'],
-      customGlossaryText: 'esserci=此在（自定义）\nVoice Kitchen=Voice Kitchen',
+      glossaryGroups: [
+        {
+          id: 'custom-priority',
+          name: 'Priority',
+          enabled: true,
+          rawText: 'Private Link=专用链接（自定义）\nVoice Kitchen=Voice Kitchen',
+        },
+        {
+          id: 'azure-net',
+          name: 'Azure Networking',
+          enabled: true,
+          rawText: 'Private Link=专用链接\nAzure Kubernetes Service (AKS)=Azure Kubernetes 服务 (AKS)',
+        },
+        {
+          id: 'disabled-pack',
+          name: 'Disabled',
+          enabled: false,
+          rawText: 'DisabledTerm=不应生效',
+        },
+      ],
     });
-    expect(mergedGlossary.length).toBeGreaterThan(100);
-    expect(mergedGlossary.find((e) => e.source === 'esserci')?.target).toBe('此在（自定义）');
+    expect(mergedGlossary.length).toBe(3);
+    expect(mergedGlossary.find((e) => e.source === 'Private Link')?.target).toBe('专用链接（自定义）');
+    expect(mergedGlossary.some((e) => e.source === 'DisabledTerm')).toBe(false);
     expect(buildGlossaryPromptBlock(mergedGlossary, 10)).toContain('专业术语表');
-    expect(buildGlossarySttHint(mergedGlossary, 5)).toContain('esserci');
+    expect(buildGlossarySttHint(mergedGlossary, 5)).toContain('Private Link');
 
     // LocalAgreement-2 stabilizes CJK & word-boundary Latin prefixes without flickering
     const cjkLocked = computeLocalAgreementPrefix('今天我们讨论新版本', '今天我们讨论新版本的发布计划', '');
@@ -573,8 +590,18 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
 
   it('filters irrelevant glossary entries, deduplicates identical summary translations, and reuses precomputed search queries', async () => {
     const allGlossary = resolveActiveGlossaryEntries({
-      enabledPresetIds: ['azure-zh-en', 'philosophy-it-zh'],
-      customGlossaryText: '',
+      glossaryGroups: [
+        {
+          id: 'cloud-terms',
+          name: 'Cloud',
+          enabled: true,
+          rawText: [
+            'Azure Kubernetes Service (AKS)=Azure Kubernetes 服务 (AKS)',
+            'Private Endpoint=专用终结点',
+            'Microsoft Entra ID=Microsoft Entra ID',
+          ].join('\n'),
+        },
+      ],
     });
 
     // 1. Casual chit-chat matches 0 glossary items -> 0 wasted prompt tokens
@@ -585,7 +612,7 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
     expect(emptyHit).toHaveLength(0);
     expect(buildGlossaryPromptBlock(emptyHit)).toBe('');
 
-    // 2. Matches parenthetical acronyms with word boundaries (AKS hits, "talks" does not) and Italian terms
+    // 2. Matches parenthetical acronyms with word boundaries (AKS hits, "talks" does not)
     const noFalseAcronym = filterRelevantGlossaryEntries(
       allGlossary,
       'She talks clearly during the weekly standup.',
@@ -594,11 +621,11 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
 
     const targetedHit = filterRelevantGlossaryEntries(
       allGlossary,
-      'We deployed the workload on AKS and discussed esserci in class.',
+      'We deployed the workload on AKS and configured Private Endpoint.',
     );
     expect(targetedHit.some((e) => e.source.includes('AKS'))).toBe(true);
-    expect(targetedHit.some((e) => e.source.toLowerCase() === 'esserci')).toBe(true);
-    expect(targetedHit.length).toBeLessThan(10);
+    expect(targetedHit.some((e) => e.source === 'Private Endpoint')).toBe(true);
+    expect(targetedHit.length).toBe(2);
 
     // 3. Summary transcript omits redundant "(译: ...)" when translation equals source text & caps 120k chars
     const formatted = formatSummaryTranscript([
