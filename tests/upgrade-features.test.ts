@@ -697,7 +697,7 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     expect(fallbackRes.markdown).toContain('https://learn.microsoft.com/azure/stt');
   });
 
-  it('guards against missing {{content}}, truncation, false 400 fallback, and system-segment pollution', async () => {
+  it('guards against system/user template separation, truncation, false 400 fallback, and system-segment pollution', async () => {
     const promptsSeen: string[] = [];
     const makeBridge = (
       handler: (url: string, body?: Record<string, unknown>) => {

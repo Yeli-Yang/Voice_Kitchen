@@ -207,7 +207,7 @@ function isRecordingSessionActive(
 
 const server = new McpServer({
   name: 'voice-kitchen-mcp',
-  version: '1.4.5',
+  version: '1.4.6',
 });
 
 server.tool(
@@ -345,46 +345,57 @@ server.tool(
         stored = [];
       }
     }
+    const trailingContentRe =
+      /(?:\r?\n)*---\s*(?:\r?\n)*(?:录音内容|沟通内容|转写内容)[：:]?\s*(?:\r?\n)*\{\{content\}\}\s*$|(?:\r?\n)*(?:录音内容|沟通内容|转写内容)[：:]?\s*(?:\r?\n)*\{\{content\}\}\s*$|(?:\r?\n)*\{\{content\}\}\s*$/;
+    const normalizeStored = (raw: Record<string, unknown>) => {
+      if (typeof raw.prompt === 'string') return raw;
+      const sys = typeof raw.systemPrompt === 'string' ? raw.systemPrompt.trim() : '';
+      const usr =
+        typeof raw.userPromptTemplate === 'string'
+          ? raw.userPromptTemplate
+              .replace(trailingContentRe, '')
+              .replaceAll('{{content}}', '')
+              .trim()
+          : '';
+      const prompt = sys && usr ? `${sys}\n\n${usr}` : usr || sys;
+      const { systemPrompt: _s, userPromptTemplate: _u, ...rest } = raw;
+      return prompt ? { ...rest, prompt } : raw;
+    };
     if (stored.some((t) => typeof t?.isBuiltin === 'boolean')) {
       return {
-        content: [{ type: 'text', text: JSON.stringify(stored, null, 2) }],
+        content: [{ type: 'text', text: JSON.stringify(stored.map(normalizeStored), null, 2) }],
       };
     }
     const builtins = [
       {
         id: 'general-meeting',
-        name: '通用会议模板',
+        name: '通用会议',
         description: '包含核心结论（140字内）、基本信息、决策共识、SMART待办与搁置议题',
-        sections: [
-          '1. 核心结论（140字以内电梯演讲式总结）',
-          '2. 会议基本信息（参会时间、参会人员、会议类型）',
-          '3. 关键议题和共识（决策内容、决策逻辑、后续影响）',
-          '4. 会议讨论详情',
-          '5. 待办事项（SMART原则：事项描述、负责人、截止时间、优先级状态）',
-          '6. 遗留和搁置议题（搁置内容、搁置原因、后续计划）',
-          '7. 其他（无则写“无”）',
-        ],
+        isBuiltin: true,
+        prompt:
+          '你是严谨的会议纪要助手。请保持逻辑清晰、语言精炼，严格按 7 个章节结构生成会议纪要：1. 核心结论（140字以内电梯演讲式总结）；2. 会议基本信息（参会时间、参会人员、会议类型，未提及标注“未提及”）；3. 关键议题和共识（决策内容、决策逻辑、后续影响）；4. 会议讨论详情（区分发言人观点）；5. 待办事项（SMART 原则：事项描述、负责人、截止时间、优先级）；6. 遗留和搁置议题（搁置内容、原因、后续计划）；7. 其他（无则写“无”）。',
       },
       {
         id: 'tech-support',
-        name: '技术支持模板',
-        description: '面向客户工程师的会议小结格式（Hi XXX, / 问题描述 / 排查过程 / 排查结论 / 下一步）',
-        formatHint:
-          '开头 Hi XXX, 与感谢语；使用 =========== 分隔“问题描述（50字左右）”“排查过程（尽量精简、避免确认/确定等绝对用词）”“排查结论（200字以内，附官方文档依据）”“下一步（50字以内，配置变更或部署需提醒删除/收费）”。',
+        name: '技术支持',
+        description: '面向客户工程师的会议小结邮件格式（问题描述/排查过程/结论/下一步）',
+        isBuiltin: true,
+        prompt:
+          '你是资深技术支持工程师。请客观严谨地描述由我方提出的排查步骤与假设，尽量避免使用“确认”“确定”等绝对化用词，对对方统一称呼为“您”或“您们”；如有资源/配置变更务必提示删除或收费影响。严格按客户沟通小结邮件格式输出：开头 Hi XXX, 与感谢语，使用 =========== 分隔「问题描述（50字左右）」「排查过程」「排查结论（200字以内，尽量附官方文档依据）」「下一步（50字以内）」。',
       },
       {
         id: 'eli5-simple',
-        name: 'ELI5 极简总结',
-        description: '大白话极简提炼，三分钟看懂核心内容与下一步行动',
-        sections: [
-          '1. 一句话看懂（用最简单的大白话说清核心）',
-          '2. 发生了什么（3-5 条关键事实）',
-          '3. 接下来要做什么（明确行动项）',
-        ],
+        name: 'ELI5',
+        description: '大白话 + 生活类比 + 分步拆解，把专业会议/技术内容讲到外行也能一眼看懂',
+        isBuiltin: true,
+        prompt:
+          '你是擅长“把复杂事情讲简单”（ELI5）的沟通翻译官。用通俗大白话、生活类比和短句输出纯 Markdown 总结：1. 一句话讲明白（80字以内，无晦涩缩写）；2. 用生活中的例子打个比方（2~3句直观比喻）；3. 分步骤捋清楚（3~5条简短要点，每条不超过2句）；4. 听不懂的黑话翻译（白话解释+生活比喻，无则写“无复杂术语”）；5. 接下来要干嘛（谁在什么时候做什么，未提及标注“待定”）。',
       },
     ];
     return {
-      content: [{ type: 'text', text: JSON.stringify([...builtins, ...stored], null, 2) }],
+      content: [
+        { type: 'text', text: JSON.stringify([...builtins, ...stored.map(normalizeStored)], null, 2) },
+      ],
     };
   },
 );
