@@ -13,7 +13,9 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%2014.2%2B%20%7C%20Web-5856d6?style=flat-square)](#平台能力对比)
 [![License: MIT](https://img.shields.io/github/license/Yeli-Yang/Voice_Kitchen?style=flat-square&color=34c759)](LICENSE)
 
-[三步上手](#普通用户三步上手无需编程环境) · [核心特性](#核心特性) · [平台对比](#平台能力对比) · [AI Agent 一键安装](#用-ai-agent-一键安装与部署) · [纯净卸载](#极致纯净卸载保留已导出成品文件) · [源码构建](#开发者快速开始源码构建) · [更新日志](CHANGELOG.md)
+在线演示：[vk.yeliyang.cn](https://vk.yeliyang.cn)
+
+[三步上手](#普通用户三步上手无需编程环境) · [核心特性](#核心特性) · [平台对比](#平台能力对比) · [AI Agent 一键安装](#用-ai-agent-一键安装与部署) · [卸载](#卸载保留已导出成品文件) · [源码构建](#开发者快速开始源码构建) · [更新日志](CHANGELOG.md)
 
 </div>
 
