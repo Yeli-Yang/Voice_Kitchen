@@ -50,6 +50,7 @@ const DEFAULT_ALLOWED_EXACT_HOSTS = new Set([
   'nls-gateway-cn-shanghai.aliyuncs.com',
   'nls-gateway-cn-beijing.aliyuncs.com',
   'api.mistral.ai',
+  'wan.vnet.com',
   'api.assemblyai.com',
   'api.deepgram.com',
   'api.deepinfra.com',

@@ -93,12 +93,15 @@ export function evaluateStoreCapabilities(
   };
 }
 
-export type ActiveNavTab = 'studio' | 'summary' | 'templates' | 'history' | 'settings' | 'mcp' | 'about';
-export type SettingsSubTab = 'routing' | 'stt' | 'ai' | 'search' | 'glossary' | 'system';
+export type ActiveNavTab = 'studio' | 'summary' | 'history' | 'templates' | 'settings' | 'system' | 'about';
+export type TemplatesSubTab = 'templates' | 'glossary';
+export type SettingsSubTab = 'stt' | 'ai' | 'search' | 'routing' | 'mcp';
 
 interface AppState {
   activeTab: ActiveNavTab;
   setActiveTab: (tab: ActiveNavTab) => void;
+  templatesSubTab: TemplatesSubTab;
+  setTemplatesSubTab: (subTab: TemplatesSubTab) => void;
   settingsSubTab: SettingsSubTab;
   setSettingsSubTab: (subTab: SettingsSubTab) => void;
 
@@ -198,6 +201,8 @@ export const useAppStore = create<AppState>()(
     (set) => ({
       activeTab: 'studio',
       setActiveTab: (activeTab) => set({ activeTab }),
+      templatesSubTab: 'templates',
+      setTemplatesSubTab: (templatesSubTab) => set({ templatesSubTab }),
       settingsSubTab: 'stt',
       setSettingsSubTab: (settingsSubTab) => set({ settingsSubTab }),
 

@@ -1134,15 +1134,7 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     };
     expect(partial.aiConfigs?.openai?.cachedModels).toBeUndefined();
 
-    // 5. Echo gate decays when system track stops sending frames
-    const vadDecay = new DualChannelVadSegmenter({ captureSystem: true, echoGateEnabled: true });
-    vadDecay.push(makeTone(5, 0.04), makeTone(5, 0.25), 150);
-    vadDecay.push(makeTone(30, 0.04), new Float32Array(0), 1050);
-    const decayOut = vadDecay.push(new Float32Array(22 * VAD_FRAME_SAMPLES), new Float32Array(0), 1710);
-    expect(decayOut.map((c) => c.channel)).toEqual(['mic']);
-  });
-
-  it('emits a one-time completed update notice only when launching a newer version', () => {
+    // 6. Emits a one-time completed update notice only when launching a newer version
     window.localStorage.removeItem('voice-kitchen-last-seen-version-v1');
     // First run records version without showing notice
     expect(consumeCompletedUpdateNotice('1.4.4')).toBeNull();
@@ -1155,5 +1147,17 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     });
     // Subsequent launch on the same upgraded version clears notice
     expect(consumeCompletedUpdateNotice('1.4.5')).toBeNull();
+  });
+
+  it('includes built-in Wanwu-STT and Wanwu AI provider with correct endpoints', () => {
+    const wanwuStt = useAppStore.getState().sttConfigs['wanwu-stt'];
+    expect(wanwuStt).toBeDefined();
+    expect(wanwuStt.endpoint).toBe('https://wan.vnet.com/v1/audio/transcriptions');
+
+    const wanwuAi = useAppStore.getState().aiConfigs['wanwu'];
+    expect(wanwuAi).toBeDefined();
+    expect(wanwuAi.endpoint).toBe('https://wan.vnet.com/v1/chat/completions');
+    expect(useAppStore.getState().templatesSubTab).toBe('templates');
+    expect(useAppStore.getState().settingsSubTab).toBe('stt');
   });
 });

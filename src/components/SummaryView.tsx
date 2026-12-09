@@ -606,7 +606,10 @@ export function SummaryView() {
               {isMcpOnly && bridge.isDesktop ? (
                 <button
                   type="button"
-                  onClick={() => setActiveTab('mcp')}
+                  onClick={() => {
+                    setSettingsSubTab('mcp');
+                    setActiveTab('settings');
+                  }}
                   className="vk-pressable px-4 py-2 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5"
                   style={{ background: 'var(--vk-indigo)' }}
                 >

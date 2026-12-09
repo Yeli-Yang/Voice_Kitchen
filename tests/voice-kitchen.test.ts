@@ -25,6 +25,7 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
       'faster-whisper',
       'groq',
       'openai',
+      'wanwu-stt',
       'xai',
       'elevenlabs',
       'mistral',

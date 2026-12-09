@@ -1,28 +1,38 @@
+import { useEffect } from 'react';
 import { motion } from 'motion/react';
-import { BookMarked, Cpu, Globe, Route, ShieldAlert, Sliders, Sparkles } from 'lucide-react';
+import { Cable, Cpu, Globe, Route, ShieldAlert, Sparkles } from 'lucide-react';
 import { getPlatformBridge } from '../services/platform';
 import { useAppStore, type SettingsSubTab } from '../store/app-store';
 import { RoutingFailoverPanel } from './settings/RoutingFailoverPanel';
 import { SttProvidersPanel } from './settings/SttProvidersPanel';
 import { AiProvidersPanel } from './settings/AiProvidersPanel';
 import { SearchProvidersPanel } from './settings/SearchProvidersPanel';
-import { GlossaryPanel } from './settings/GlossaryPanel';
-import { SystemSettingsPanel } from './settings/SystemSettingsPanel';
+import { McpConnectView } from './McpConnectView';
 
-const SETTINGS_TABS: Array<{ id: SettingsSubTab; label: string; icon: typeof Route }> = [
-  { id: 'stt', label: 'STT', icon: Cpu },
-  { id: 'ai', label: 'Model', icon: Sparkles },
+const SETTINGS_TABS: Array<{ id: SettingsSubTab; label: string; icon: typeof Route; desktopOnly?: boolean }> = [
+  { id: 'stt', label: '语音转文字', icon: Cpu },
+  { id: 'ai', label: '大模型', icon: Sparkles },
   { id: 'search', label: '联网搜索', icon: Globe },
-  { id: 'glossary', label: '术语与热词', icon: BookMarked },
   { id: 'routing', label: 'Fallback', icon: Route },
-  { id: 'system', label: '系统', icon: Sliders },
+  { id: 'mcp', label: 'Agent联动', icon: Cable, desktopOnly: true },
 ];
 
 export function SettingsView() {
   const bridge = getPlatformBridge();
   const settingsSubTab = useAppStore((s) => s.settingsSubTab);
   const setSettingsSubTab = useAppStore((s) => s.setSettingsSubTab);
+  const setActiveTab = useAppStore((s) => s.setActiveTab);
   const sessionOnlyKeys = useAppStore((s) => Boolean(s.settings.sessionOnlyKeys));
+  const visibleTabs = bridge.isDesktop
+    ? SETTINGS_TABS
+    : SETTINGS_TABS.filter((tab) => !tab.desktopOnly);
+
+  useEffect(() => {
+    if (!bridge.isDesktop && settingsSubTab === 'mcp') {
+      setSettingsSubTab('stt');
+    }
+  }, [bridge.isDesktop, settingsSubTab, setSettingsSubTab]);
+
   const isPublicWebHost =
     !bridge.isDesktop &&
     typeof window !== 'undefined' &&
@@ -34,14 +44,14 @@ export function SettingsView() {
       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
         <div
           role="tablist"
-          aria-label="服务与配置分页"
+          aria-label="服务配置分页"
           className="inline-flex flex-wrap items-center p-1 rounded-2xl border gap-1"
           style={{
             background: 'var(--vk-surface-subtle)',
             borderColor: 'var(--vk-border)',
           }}
         >
-          {SETTINGS_TABS.map((tab) => {
+          {visibleTabs.map((tab) => {
             const Icon = tab.icon;
             const active = settingsSubTab === tab.id;
             return (
@@ -95,7 +105,7 @@ export function SettingsView() {
           {!sessionOnlyKeys && (
             <button
               type="button"
-              onClick={() => setSettingsSubTab('system')}
+              onClick={() => setActiveTab('system')}
               className="underline font-semibold shrink-0"
             >
               仅本次会话保存 API Key
@@ -111,8 +121,7 @@ export function SettingsView() {
         {settingsSubTab === 'stt' && <SttProvidersPanel />}
         {settingsSubTab === 'ai' && <AiProvidersPanel />}
         {settingsSubTab === 'search' && <SearchProvidersPanel />}
-        {settingsSubTab === 'glossary' && <GlossaryPanel />}
-        {settingsSubTab === 'system' && <SystemSettingsPanel />}
+        {settingsSubTab === 'mcp' && bridge.isDesktop && <McpConnectView />}
       </div>
     </div>
   );

@@ -42,7 +42,7 @@ export function AiProvidersPanel() {
   const setAiFailoverChain = useAppStore((s) => s.setAiFailoverChain);
   const translationAiProviderKey = useAppStore((s) => s.settings.translationAiProviderKey ?? '');
   const updateSettings = useAppStore((s) => s.updateSettings);
-  const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const setSettingsSubTab = useAppStore((s) => s.setSettingsSubTab);
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
   const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
 
@@ -352,7 +352,7 @@ export function AiProvidersPanel() {
             <p>通过本地 MCP 协议联动本机 Claude Code 或其他 Agent。</p>
             <button
               type="button"
-              onClick={() => setActiveTab('mcp')}
+              onClick={() => setSettingsSubTab('mcp')}
               className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-semibold text-white"
               style={{ background: 'var(--vk-indigo)' }}
             >

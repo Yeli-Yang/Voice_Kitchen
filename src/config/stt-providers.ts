@@ -99,6 +99,23 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     ],
   },
   {
+    id: 'wanwu-stt',
+    name: 'Wanwu-STT',
+    shortDesc: 'Wanwu 语音识别，兼容 OpenAI 接口',
+    category: 'cloud',
+    defaultEndpoint: 'https://wan.vnet.com/v1/audio/transcriptions',
+    defaultModel: 'whisper-1',
+    requiresKey: true,
+    requiresModel: true,
+    supportsModelDiscovery: true,
+    supportsStreaming: false,
+    fields: [
+      { key: 'apiKey', label: 'API Key', placeholder: 'sk-...', secret: true },
+      { key: 'model', label: '模型', placeholder: '输入或从列表选择模型' },
+      { key: 'endpoint', label: 'Endpoint（可选）', placeholder: 'https://wan.vnet.com/v1/audio/transcriptions' },
+    ],
+  },
+  {
     id: 'xai',
     name: 'xAI Grok Voice',
     shortDesc: '按量付费，流式识别低延迟',

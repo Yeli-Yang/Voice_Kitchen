@@ -7,7 +7,7 @@ import {
   LayoutTemplate,
   History,
   Settings,
-  Cable,
+  SlidersHorizontal,
   AudioWaveform,
   Sun,
   Moon,
@@ -35,8 +35,8 @@ import { UpdateBanner } from './components/UpdateBanner';
 const SummaryView = lazy(() =>
   import('./components/SummaryView').then((m) => ({ default: m.SummaryView })),
 );
-const TemplatesView = lazy(() =>
-  import('./components/TemplatesView').then((m) => ({ default: m.TemplatesView })),
+const TemplatesHubView = lazy(() =>
+  import('./components/TemplatesHubView').then((m) => ({ default: m.TemplatesHubView })),
 );
 const HistoryView = lazy(() =>
   import('./components/HistoryView').then((m) => ({ default: m.HistoryView })),
@@ -44,20 +44,21 @@ const HistoryView = lazy(() =>
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView })),
 );
-const McpConnectView = lazy(() =>
-  import('./components/McpConnectView').then((m) => ({ default: m.McpConnectView })),
+const SystemSettingsPanel = lazy(() =>
+  import('./components/settings/SystemSettingsPanel').then((m) => ({
+    default: m.SystemSettingsPanel,
+  })),
 );
 const AboutView = lazy(() =>
   import('./components/AboutView').then((m) => ({ default: m.AboutView })),
 );
 
 const NAV_ITEMS: Array<{ id: ActiveNavTab; label: string; icon: typeof Mic }> = [
-  { id: 'studio', label: '录音室', icon: Mic },
-  { id: 'summary', label: '总结工坊', icon: Sparkles },
-  { id: 'templates', label: '模板管理', icon: LayoutTemplate },
+  { id: 'studio', label: '录音', icon: Mic },
+  { id: 'summary', label: 'AI总结', icon: Sparkles },
   { id: 'history', label: '历史记录', icon: History },
-  { id: 'settings', label: '服务与配置', icon: Settings },
-  { id: 'mcp', label: 'Agent 联动', icon: Cable },
+  { id: 'templates', label: '模板与词库', icon: LayoutTemplate },
+  { id: 'settings', label: '服务配置', icon: SlidersHorizontal },
 ];
 
 function resolveThemeName(settingTheme: 'system' | 'light' | 'dark'): 'light' | 'dark' {
@@ -183,15 +184,7 @@ export function App() {
   const pipWinRef = useRef<Window | null>(null);
   const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
 
-  const visibleNavItems = isDesktop
-    ? NAV_ITEMS
-    : NAV_ITEMS.filter((item) => item.id !== 'mcp');
-
-  useEffect(() => {
-    if (!isDesktop && activeTab === 'mcp') {
-      setActiveTab('studio');
-    }
-  }, [isDesktop, activeTab, setActiveTab]);
+  const visibleNavItems = NAV_ITEMS;
 
   // 启动时从磁盘 / IndexedDB 恢复持久化历史录音会话（并在 Web 端自动打捞因崩溃/关标签留下的孤儿分块）
   useEffect(() => {
@@ -505,20 +498,36 @@ export function App() {
                 </button>
                 <button
                   type="button"
+                  data-tour="nav-system"
+                  onClick={() => setActiveTab('system')}
+                  aria-label="设置"
+                  title="设置"
+                  className="vk-pressable p-1.5 rounded-xl border"
+                  style={{
+                    background: activeTab === 'system' ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
+                    borderColor: activeTab === 'system' ? 'var(--vk-accent)' : 'var(--vk-border)',
+                    color: activeTab === 'system' ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
+                  }}
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
                   data-tour="nav-about"
                   onClick={() => setActiveTab('about')}
-                  className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-medium"
+                  aria-label={`关于（v${currentVersion}）`}
+                  title={`关于与更新（当前 v${currentVersion}）`}
+                  className="vk-pressable relative p-1.5 rounded-xl border"
                   style={{
                     background: activeTab === 'about' ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
-                    borderColor: 'var(--vk-border)',
+                    borderColor: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-border)',
                     color: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
                   }}
                 >
                   <Info className="w-3.5 h-3.5" />
-                  <span>v{currentVersion}</span>
                   {hasAppUpdate && (
                     <span
-                      className="w-1.5 h-1.5 rounded-full"
+                      className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full"
                       style={{ background: 'var(--vk-accent)' }}
                     />
                   )}
@@ -582,33 +591,48 @@ export function App() {
               })}
             </div>
 
-            <button
-              type="button"
-              data-tour="nav-about"
-              onClick={() => setActiveTab('about')}
-              aria-current={activeTab === 'about' ? 'page' : undefined}
-              className="vk-pressable w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs font-medium"
-              style={{
-                background: activeTab === 'about' ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
-                borderColor: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-border)',
-                color: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
-              }}
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <Info className="w-3.5 h-3.5 shrink-0" />
-                <span>关于与更新</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
-                <span>v{currentVersion}</span>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                data-tour="nav-system"
+                onClick={() => setActiveTab('system')}
+                aria-label="设置"
+                title="设置"
+                aria-current={activeTab === 'system' ? 'page' : undefined}
+                className="vk-pressable h-9 flex items-center justify-center rounded-xl border"
+                style={{
+                  background: activeTab === 'system' ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
+                  borderColor: activeTab === 'system' ? 'var(--vk-accent)' : 'var(--vk-border)',
+                  color: activeTab === 'system' ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
+                }}
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                data-tour="nav-about"
+                onClick={() => setActiveTab('about')}
+                aria-label={`关于与更新（v${currentVersion}）`}
+                title={`关于与更新（当前 v${currentVersion}）`}
+                aria-current={activeTab === 'about' ? 'page' : undefined}
+                className="vk-pressable relative h-9 flex items-center justify-center rounded-xl border"
+                style={{
+                  background: activeTab === 'about' ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
+                  borderColor: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-border)',
+                  color: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
+                }}
+              >
+                <Info className="w-4 h-4" />
                 {hasAppUpdate && (
                   <span
-                    className="w-2 h-2 rounded-full shrink-0"
+                    className="absolute top-1.5 right-2.5 w-2 h-2 rounded-full"
                     style={{ background: 'var(--vk-accent)' }}
                     title="有可用新版本"
                   />
                 )}
-              </span>
-            </button>
+              </button>
+            </div>
           </div>
         </aside>
 
@@ -630,10 +654,14 @@ export function App() {
               >
                 {activeTab === 'studio' && <StudioView onOpenPip={handleOpenPipWindow} />}
                 {activeTab === 'summary' && <SummaryView />}
-                {activeTab === 'templates' && <TemplatesView />}
                 {activeTab === 'history' && <HistoryView />}
+                {activeTab === 'templates' && <TemplatesHubView />}
                 {activeTab === 'settings' && <SettingsView />}
-                {isDesktop && activeTab === 'mcp' && <McpConnectView />}
+                {activeTab === 'system' && (
+                  <div className="h-full overflow-y-auto pr-1 pb-4">
+                    <SystemSettingsPanel />
+                  </div>
+                )}
                 {activeTab === 'about' && <AboutView />}
               </Suspense>
             </ErrorBoundary>

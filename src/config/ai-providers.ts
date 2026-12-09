@@ -114,6 +114,18 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     multimodalModelHint: '仅 voxtral-small-latest / voxtral-mini-latest 支持音频直传；mistral-large 等为纯文本。',
   },
   {
+    id: 'wanwu',
+    name: 'Wanwu',
+    shortDesc: 'Wanwu 大模型网关，兼容 OpenAI 接口',
+    supportsAudioMultimodal: false,
+    format: 'openai',
+    defaultEndpoint: 'https://wan.vnet.com/v1/chat/completions',
+    defaultModel: 'gpt-4o',
+    requiresKey: true,
+    allowMultimodalToggle: true,
+    multimodalModelHint: '按实际所选模型决定是否支持音频直传；如模型支持，可开启下方「支持音频多模态」开关。',
+  },
+  {
     id: 'ollama',
     name: 'Ollama',
     shortDesc: '本地完全离线运行，隐私零费用',

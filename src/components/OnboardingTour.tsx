@@ -112,8 +112,8 @@ export function OnboardingTour() {
       },
       {
         id: 'stt',
-        badge: '服务与配置 · STT',
-        title: '配置 STT 服务',
+        badge: '服务配置 · 语音转文字',
+        title: '配置语音转文字服务',
         targetSelector: '[data-tour="settings-tab-stt"]',
         navTab: 'settings',
         settingsSubTab: 'stt',
@@ -138,8 +138,8 @@ export function OnboardingTour() {
       },
       {
         id: 'ai',
-        badge: '服务与配置 · Model',
-        title: '配置 Model',
+        badge: '服务配置 · 大模型',
+        title: '配置大模型',
         targetSelector: '[data-tour="settings-tab-ai"]',
         navTab: 'settings',
         settingsSubTab: 'ai',
@@ -164,7 +164,7 @@ export function OnboardingTour() {
       },
       {
         id: 'search',
-        badge: '服务与配置 · 联网搜索',
+        badge: '服务配置 · 联网搜索',
         title: '配置联网搜索',
         targetSelector: '[data-tour="settings-tab-search"]',
         navTab: 'settings',
@@ -184,7 +184,7 @@ export function OnboardingTour() {
       },
       {
         id: 'fallback',
-        badge: '服务与配置 · Fallback',
+        badge: '服务配置 · Fallback',
         title: 'Fallback 链与流式 STT',
         targetSelector: '[data-tour="settings-tab-routing"]',
         navTab: 'settings',
@@ -210,12 +210,12 @@ export function OnboardingTour() {
       },
       {
         id: 'templates',
-        badge: '模板管理 · 定制纪要结构',
-        title: '用模板控制 Model 的总结风格',
+        badge: '模板与词库 · 定制纪要结构',
+        title: '用模板与词库控制总结质量',
         targetSelector: '[data-tour="nav-templates"]',
         navTab: 'templates',
         icon: LayoutTemplate,
-        summary: '不同场景需要不同格式的纪要，在「模板管理」中可以自由定制。',
+        summary: '在「模板与词库」中可以定制总结模板与专业术语词库。',
         bullets: [
           {
             label: '开箱即用的内置模板',
@@ -229,12 +229,12 @@ export function OnboardingTour() {
       },
       {
         id: 'export',
-        badge: '总结工坊 & 历史记录 · 成品导出',
+        badge: 'AI总结 & 历史记录 · 成品导出',
         title: '一键生成总结并导出 3 种文件',
         targetSelector: '[data-tour="nav-summary"]',
         navTab: 'summary',
         icon: Download,
-        summary: '停止录音后进入「总结工坊」生成纪要，或在「历史记录」统一管理全部录音。',
+        summary: '停止录音后进入「AI总结」生成纪要，或在「历史记录」统一管理全部录音。',
         bullets: [
           {
             label: '支持 3 种成品导出',
@@ -255,7 +255,7 @@ export function OnboardingTour() {
         targetSelector: '[data-tour="nav-about"]',
         navTab: 'about',
         icon: ShieldCheck,
-        summary: '点击「关于与更新」可查看版本与更新，也能随时重看这份新手指引。',
+        summary: '点击左下角「关于」图标可查看版本与更新，也能随时重看这份新手指引。',
         bullets: [
           {
             label: isDesktop ? 'SHA-256 安全更新' : '自动检测新版',
@@ -268,11 +268,11 @@ export function OnboardingTour() {
             text: isWin
               ? 'Windows 卸载时可一键清除应用缓存、配置与开机自启项，完整保留已导出的 WAV / Markdown / PDF。'
               : isMac
-                ? 'macOS 可在「服务与配置 → 系统」点击「一键纯净卸载」，清理应用数据并将 App 移入废纸篓，完整保留导出文件夹。'
-                : 'Web 版无需安装；可在「服务与配置 → 系统」开启「仅本次会话保存 API Key」，或通过浏览器站点设置清理本地数据。',
+                ? 'macOS 可点击左下角「设置」图标进入「一键纯净卸载」，清理应用数据并将 App 移入废纸篓，完整保留导出文件夹。'
+                : 'Web 版无需安装；可在左下角「设置」图标中开启「仅本次会话保存 API Key」，或通过浏览器站点设置清理本地数据。',
           },
         ],
-        tip: '以后想再看一遍？随时在「关于与更新」页面点击「重新查看新手指引」即可。',
+        tip: '以后想再看一遍？随时点击左下角「关于」图标中的「重新查看新手指引」即可。',
       },
     ];
   }, [bridge.isDesktop, bridge.platformName]);

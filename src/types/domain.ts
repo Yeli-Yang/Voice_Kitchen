@@ -17,6 +17,7 @@ export type SttProviderId =
   | 'tencent'
   | 'qwen-audio'
   | 'qwen3-asr'
+  | 'wanwu-stt'
   | 'custom-api'
   | 'local-command';
 
@@ -29,6 +30,7 @@ export type AiProviderId =
   | 'groq'
   | 'xai'
   | 'mistral'
+  | 'wanwu'
   | 'ollama'
   | 'custom-openai'
   | 'custom-claude'
