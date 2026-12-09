@@ -1160,4 +1160,56 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     expect(useAppStore.getState().templatesSubTab).toBe('templates');
     expect(useAppStore.getState().settingsSubTab).toBe('stt');
   });
+
+  it('instructs model to translate template headings when target summary language is non-Chinese', async () => {
+    let capturedSys = '';
+    let capturedUser = '';
+    await summarizeSessionWithAi({
+      opts: {
+        providerId: 'openai',
+        config: {
+          enabled: true,
+          apiKey: 'sk-test',
+          endpoint: 'https://api.openai.com/v1/chat/completions',
+          model: 'gpt-4o-mini',
+          customFormat: 'openai',
+        },
+        bridge: {
+          proxyHttp: async (req: { bodyText?: string }) => {
+            const parsed = JSON.parse(req.bodyText ?? '{}') as {
+              messages?: Array<{ role: string; content: string }>;
+            };
+            capturedSys = parsed.messages?.find((m) => m.role === 'system')?.content ?? '';
+            capturedUser = parsed.messages?.find((m) => m.role === 'user')?.content ?? '';
+            return {
+              ok: true,
+              status: 200,
+              bodyText: JSON.stringify({
+                choices: [{ message: { content: '[[TITLE: Weekly Sync]]\n\n## 1. Core Conclusion\nDone.' } }],
+              }),
+            };
+          },
+        } as unknown as PlatformBridge,
+      },
+      template: BUILTIN_TEMPLATES[0],
+      sourceLang: 'zh-CN',
+      targetLang: 'en-US',
+      segments: [
+        {
+          id: 's1',
+          speakerId: 'mic',
+          speakerLabel: '我方',
+          speakerRole: 'me',
+          startMs: 0,
+          endMs: 1000,
+          text: '今天主要确认上线计划。',
+        },
+      ],
+      preferMultimodalAudio: false,
+    });
+    expect(capturedSys).toContain('英语（English）');
+    expect(capturedSys).toContain('包括所有章节标题');
+    expect(capturedSys).toContain('严禁在最终输出中直接保留中文标题');
+    expect(capturedUser).toContain('英语（English）');
+  });
 });

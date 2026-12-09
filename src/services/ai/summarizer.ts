@@ -122,8 +122,10 @@ export async function summarizeSessionWithAi(params: {
   webSearchUsed?: 'native' | 'external';
   citations?: WebSearchCitation[];
 }> {
+  const tgtOption = getLanguageOption(params.targetLang);
   const src = getSourceLanguageLabel(params.sourceLang);
-  const tgt = getLanguageOption(params.targetLang).name;
+  const tgt = tgtOption.name;
+  const isNonChineseTarget = tgtOption.code !== 'zh-CN';
 
   const transcriptText = formatSummaryTranscript(params.segments);
 
@@ -171,9 +173,12 @@ export async function summarizeSessionWithAi(params: {
     title?: string;
     mode: 'audio-multimodal' | 'transcript-text';
   }> => {
+    const langRule = isNonChineseTarget
+      ? `【语言要求】录音源语言：${src}；最终输出语言：${tgt}（${tgtOption.englishName}）。整份总结的所有内容——包括所有章节标题（Markdown 标题）、邮件问候语、分段小标题、表格/字段标签以及“未提及/无/待定”等固定用语——必须全部翻译为「${tgt}（${tgtOption.englishName}）」输出。模板中出现的中文标题和固定用语仅用于说明结构，严禁在最终输出中直接保留中文标题（专有名词、代码或产品名除外）。`
+      : `【语言要求】录音源语言：${src}；请统一使用「${tgt}」输出整份总结正文与标题（专有名词、代码或产品名可保留原文）。`;
     const globalSystemBaseline = [
       '你是专业的语音内容总结助手。请仅依据提供的录音音频或转写内容进行整理，严格忠于事实，不臆造未提及的信息。',
-      `【语言要求】录音源语言：${src}；请统一使用「${tgt}」输出整份总结正文（专有名词、代码或产品名可保留原文）。`,
+      langRule,
       '【输出格式】请输出清晰、易读的纯 Markdown 文本（不要输出 HTML 标签或多余开场白，除非模板明确要求）。',
     ].join('\n');
     const titleInstruction = `【标题输出约定】请在回复的最第一行先单独输出一行 [[TITLE: 简短录音标题]]（使用${tgt}，中文建议 6~18 个字，英文等 3~8 个词，不要加引号、书名号、日期或句末标点），空一行后再严格按模板要求输出完整总结正文。`;
@@ -207,7 +212,11 @@ export async function summarizeSessionWithAi(params: {
     } else {
       userSections.push(`【录音转写内容】\n${transcriptText}`);
     }
-    userSections.push('请严格遵循系统指令与模板要求，基于以上录音材料生成完整总结。');
+    userSections.push(
+      isNonChineseTarget
+        ? `请严格遵循系统指令与模板结构，基于以上录音材料，将所有章节标题与正文全部使用「${tgt}（${tgtOption.englishName}）」生成完整总结。`
+        : '请严格遵循系统指令与模板要求，基于以上录音材料生成完整总结。',
+    );
     const prompt = userSections.join('\n\n');
 
     if (options.useAudio && params.wavBytes) {
