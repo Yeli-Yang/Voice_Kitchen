@@ -82,7 +82,7 @@ export function inferCustomAiFormat(endpoint: string): CustomApiFormat {
   return 'openai';
 }
 
-export function inferCustomSearchBaseType(endpoint: string): ExternalSearchProviderId {
+export function detectKnownSearchBaseType(endpoint: string): ExternalSearchProviderId | null {
   const lower = endpoint.trim().toLowerCase();
   if (lower.includes('bocha') || /\/web-search(?:$|\?|\/)/.test(lower)) {
     return 'bocha';
@@ -93,7 +93,14 @@ export function inferCustomSearchBaseType(endpoint: string): ExternalSearchProvi
   if (lower.includes('tavily')) {
     return 'tavily';
   }
-  return 'searxng';
+  if (lower.includes('querit') || /\/v\d+\/search(?:$|\?|\/)/.test(lower)) {
+    return 'querit';
+  }
+  return null;
+}
+
+export function inferCustomSearchBaseType(endpoint: string): ExternalSearchProviderId {
+  return detectKnownSearchBaseType(endpoint) ?? 'searxng';
 }
 
 export function isLocalSttProvider(baseId: SttProviderId): boolean {

@@ -181,7 +181,9 @@ export async function summarizeSessionWithAi(params: {
       langRule,
       '【输出格式】请输出清晰、易读的纯 Markdown 文本（不要输出 HTML 标签或多余开场白，除非模板明确要求）。',
     ].join('\n');
-    const titleInstruction = `【标题输出约定】请在回复的最第一行先单独输出一行 [[TITLE: 简短录音标题]]（使用${tgt}，中文建议 6~18 个字，英文等 3~8 个词，不要加引号、书名号、日期或句末标点），空一行后再严格按模板要求输出完整总结正文。`;
+    const titleInstruction = isNonChineseTarget
+      ? `【标题输出约定】请在回复的最第一行先单独输出一行 [[TITLE: Short Recording Title]]（必须使用${tgt}（${tgtOption.englishName}），建议 3~8 个词，不要加引号、书名号、日期或句末标点），空一行后再严格按模板要求输出完整总结正文。`
+      : `【标题输出约定】请在回复的最第一行先单独输出一行 [[TITLE: 简短录音标题]]（使用${tgt}，中文建议 6~18 个字，英文等 3~8 个词，不要加引号、书名号、日期或句末标点），空一行后再严格按模板要求输出完整总结正文。`;
     const effectiveGlossary = params.glossaryEntries
       ? transcriptText.trim()
         ? filterRelevantGlossaryEntries(params.glossaryEntries, transcriptText, 40)
@@ -339,7 +341,7 @@ export async function summarizeSessionWithAi(params: {
       externalContextBlock: contextBlock,
     });
     const finalMd = appendTruncationNoticeIfNeeded(
-      appendCitationsSectionIfMissing(result.text, citations),
+      appendCitationsSectionIfMissing(result.text, citations, tgtOption.code),
       result.truncated,
     );
     return {
@@ -391,7 +393,7 @@ export async function summarizeSessionWithAi(params: {
       enableNativeWebSearch: true,
     });
     const finalMd = appendTruncationNoticeIfNeeded(
-      appendCitationsSectionIfMissing(result.text, result.citations),
+      appendCitationsSectionIfMissing(result.text, result.citations, tgtOption.code),
       result.truncated,
     );
     return {

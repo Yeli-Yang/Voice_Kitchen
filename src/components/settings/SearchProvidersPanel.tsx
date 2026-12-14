@@ -66,12 +66,9 @@ export function SearchProvidersPanel() {
   const nativeCapableModels = effectiveAiChain.filter(
     (ai) => supportsNativeWebSearch(ai.baseId, ai.config.model).supported,
   );
-  const isCurrentComplete = isSearchConfigComplete(
-    current.baseType,
-    current.config,
-    slice,
-    bridge.isDesktop,
-  );
+  const isCurrentComplete =
+    (!current.isCustom || Boolean(current.config.endpoint.trim())) &&
+    isSearchConfigComplete(current.baseType, current.config, slice, bridge.isDesktop);
   const inferredCustomProtocol = current.isCustom
     ? inferCustomSearchBaseType(current.config.endpoint)
     : null;
@@ -79,6 +76,7 @@ export function SearchProvidersPanel() {
     tavily: 'Tavily 协议',
     bocha: '博查协议',
     brave: 'Brave 协议',
+    querit: 'Querit 协议',
     searxng: 'SearXNG 协议',
   };
 
@@ -219,12 +217,13 @@ export function SearchProvidersPanel() {
           verified={current.config.verified}
           checkingTone="accent"
           extraBadges={
-            inferredCustomProtocol ? (
+            current.isCustom && !isNative ? (
               <span
                 className="px-2 py-0.5 rounded-full text-[11px] font-medium"
                 style={{ background: 'var(--vk-green-soft)', color: 'var(--vk-green)' }}
               >
-                {searchProtocolLabel[inferredCustomProtocol]}
+                {searchProtocolLabel[current.baseType as ExternalSearchProviderId] ??
+                  searchProtocolLabel[inferredCustomProtocol ?? 'searxng']}
               </span>
             ) : undefined
           }
@@ -247,9 +246,11 @@ export function SearchProvidersPanel() {
           addDisabledReason={
             isNative
               ? '当前 Model Fallback 链中暂无支持原生联网的模型'
-              : current.baseType === 'searxng'
-                ? '请先填写搜索 Endpoint 后再加入 Fallback'
-                : '请先填写 API Key 后再加入 Fallback'
+              : current.isCustom && !current.config.endpoint.trim()
+                ? '请先填写自定义搜索 Endpoint 后再加入 Fallback'
+                : current.baseType === 'searxng'
+                  ? '请先填写搜索 Endpoint 后再加入 Fallback'
+                  : '请先填写 API Key 后再加入 Fallback'
           }
           onToggleChain={toggleInChain}
           deleteLabel="删除自定义搜索"
@@ -355,12 +356,43 @@ export function SearchProvidersPanel() {
                 onChange={(e) => handlePatch({ endpoint: e.target.value })}
                 placeholder={
                   current.isCustom
-                    ? '完整搜索 Endpoint（支持 Tavily / 博查 / Brave / SearXNG）'
+                    ? '完整搜索 Endpoint（支持 Querit / Tavily / 博查 / Brave / SearXNG）'
                     : meta.endpointPlaceholder
                 }
                 className="vk-input w-full px-3 py-2 rounded-xl"
               />
             </label>
+
+            {current.isCustom && (
+              <div className="block space-y-1 md:col-span-2">
+                <span className="font-medium block" style={{ color: 'var(--vk-text-secondary)' }}>
+                  接口协议（随 Endpoint 自动识别，也可手动指定）
+                </span>
+                <AppleSelect
+                  ariaLabel="自定义搜索接口协议"
+                  size="md"
+                  className="w-full"
+                  value={current.baseType}
+                  options={[
+                    { value: 'querit', label: 'Querit（POST JSON · { query, count }）' },
+                    { value: 'tavily', label: 'Tavily（POST JSON · { query, max_results }）' },
+                    { value: 'bocha', label: '博查（POST JSON · { query, count }）' },
+                    { value: 'brave', label: 'Brave（GET · ?q=...&count=...）' },
+                    { value: 'searxng', label: 'SearXNG（GET · ?q=...&format=json）' },
+                  ]}
+                  onChange={(val) =>
+                    updateCustomSearchProvider(current.key, {
+                      baseType: val as ExternalSearchProviderId,
+                      config: {
+                        verified: undefined,
+                        lastCheckMessage: undefined,
+                        lastCheckError: undefined,
+                      },
+                    })
+                  }
+                />
+              </div>
+            )}
           </div>
         )}
 

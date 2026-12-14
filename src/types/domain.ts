@@ -39,7 +39,7 @@ export type AiProviderId =
 export type CustomApiFormat = 'openai' | 'claude';
 
 export type WebSearchMode = 'auto' | 'native-only' | 'external-only';
-export type ExternalSearchProviderId = 'tavily' | 'bocha' | 'brave' | 'searxng';
+export type ExternalSearchProviderId = 'tavily' | 'bocha' | 'brave' | 'querit' | 'searxng';
 
 export interface WebSearchSettings {
   mode: WebSearchMode;

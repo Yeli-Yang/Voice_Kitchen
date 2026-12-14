@@ -1,5 +1,6 @@
 import type {
   ExternalSearchProviderId,
+  SupportedLanguageCode,
   WebSearchCitation,
   WebSearchSettings,
 } from '../../types/domain';
@@ -53,6 +54,17 @@ export const EXTERNAL_SEARCH_PROVIDERS: ExternalSearchProviderMeta[] = [
     endpointPlaceholder: '默认 https://api.search.brave.com/res/v1/web/search',
     keyPlaceholder: 'BSA...',
     docsUrl: 'https://api-dashboard.search.brave.com/app/keys',
+  },
+  {
+    id: 'querit',
+    name: 'Querit',
+    shortDesc: 'AI 实时网页检索，标准 JSON POST 接口',
+    isLocal: false,
+    requiresKey: true,
+    defaultEndpoint: 'https://api.querit.ai/v1/search',
+    endpointPlaceholder: '默认 https://api.querit.ai/v1/search（留空即可）',
+    keyPlaceholder: 'sk-...',
+    docsUrl: 'https://querit.ai/',
   },
   {
     id: 'searxng',
@@ -185,6 +197,23 @@ export function buildExternalSearchRequest(
     };
   }
 
+  if (cfg.externalProvider === 'querit') {
+    if (!apiKey) throw new Error('请先填写 Querit API Key');
+    const url = cfg.endpoint.trim() || meta.defaultEndpoint;
+    return {
+      url,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      bodyText: JSON.stringify({
+        query: cleanQuery,
+        count: maxResults,
+      }),
+    };
+  }
+
   // searxng
   const rawBase = cfg.endpoint.trim();
   if (!rawBase) {
@@ -211,15 +240,53 @@ export function parseExternalSearchResponse(
   const parsed = JSON.parse(bodyText) as Record<string, unknown>;
   const collected: WebSearchCitation[] = [];
 
-  if (provider === 'tavily' || provider === 'searxng') {
-    const results = Array.isArray(parsed.results) ? parsed.results : [];
+  if (provider === 'querit') {
+    const errCode = parsed.error_code;
+    if (
+      errCode !== undefined &&
+      errCode !== null &&
+      errCode !== 200 &&
+      errCode !== 0 &&
+      errCode !== '200' &&
+      errCode !== '0'
+    ) {
+      const errMsg = typeof parsed.error_msg === 'string' && parsed.error_msg.trim()
+        ? parsed.error_msg.trim()
+        : '未知错误';
+      throw new Error(`Querit 搜索请求失败 (${String(errCode)})：${errMsg}`);
+    }
+  }
+
+  if (provider === 'tavily' || provider === 'searxng' || provider === 'querit') {
+    const nested = parsed.data as Record<string, unknown> | undefined;
+    const resultsObj =
+      parsed.results && !Array.isArray(parsed.results) && typeof parsed.results === 'object'
+        ? (parsed.results as Record<string, unknown>)
+        : undefined;
+    const results = Array.isArray(parsed.results)
+      ? parsed.results
+      : Array.isArray(resultsObj?.result)
+        ? resultsObj.result
+        : Array.isArray(resultsObj?.results)
+          ? resultsObj.results
+          : Array.isArray(nested?.results)
+            ? nested.results
+            : Array.isArray(nested?.result)
+              ? nested.result
+              : [];
     for (const item of results) {
       if (!item || typeof item !== 'object') continue;
       const obj = item as Record<string, unknown>;
       collected.push({
         title: String(obj.title || obj.url || ''),
         url: String(obj.url || ''),
-        snippet: obj.content ? String(obj.content) : undefined,
+        snippet: obj.content
+          ? String(obj.content)
+          : obj.snippet
+            ? String(obj.snippet)
+            : obj.description
+              ? String(obj.description)
+              : undefined,
       });
     }
   } else if (provider === 'bocha') {
@@ -309,9 +376,17 @@ export function formatWebSearchContextBlock(citations: WebSearchCitation[]): str
   ].join('\n');
 }
 
+const CITATIONS_HEADING_BY_LANG: Record<SupportedLanguageCode, string> = {
+  'zh-CN': '## 参考来源',
+  'en-US': '## References',
+  'ja-JP': '## 参考資料',
+  'it-IT': '## Riferimenti',
+};
+
 export function appendCitationsSectionIfMissing(
   markdown: string,
   citations: WebSearchCitation[],
+  targetLang: SupportedLanguageCode = 'zh-CN',
 ): string {
   const clean = deduplicateCitations(citations, 10);
   if (clean.length === 0) return markdown;
@@ -325,6 +400,9 @@ export function appendCitationsSectionIfMissing(
     })
     .join('\n');
   const trimmed = markdown.trimEnd();
-  const hasHeading = /(^|\n)##\s*(参考来源|参考资料|Sources|References)\s*$/im.test(trimmed);
-  return hasHeading ? `${trimmed}\n${bullets}` : `${trimmed}\n\n## 参考来源\n${bullets}`;
+  const hasHeading = /(^|\n)##\s*(参考来源|参考资料|参考資料|Sources|References|Riferimenti)\s*$/im.test(
+    trimmed,
+  );
+  const heading = CITATIONS_HEADING_BY_LANG[targetLang] ?? '## 参考来源';
+  return hasHeading ? `${trimmed}\n${bullets}` : `${trimmed}\n\n${heading}\n${bullets}`;
 }

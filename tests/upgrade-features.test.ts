@@ -36,6 +36,7 @@ import {
   supportsNativeWebSearch,
 } from '../src/config/ai-providers';
 import { BUILTIN_TEMPLATES } from '../src/config/templates';
+import { inferCustomSearchBaseType } from '../src/services/provider-registry';
 import { consumeCompletedUpdateNotice } from '../src/services/updater';
 import {
   parseOpenAiResponsesOutput,
@@ -46,6 +47,7 @@ import {
   parseDiscoveredModels,
 } from '../src/services/ai/model-discovery';
 import {
+  appendCitationsSectionIfMissing,
   buildExternalSearchRequest,
   parseExternalSearchResponse,
   sanitizeCitationUrl,
@@ -1211,5 +1213,68 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     expect(capturedSys).toContain('包括所有章节标题');
     expect(capturedSys).toContain('严禁在最终输出中直接保留中文标题');
     expect(capturedUser).toContain('英语（English）');
+  });
+
+  it('infers and executes Querit POST JSON search requests properly', () => {
+    expect(inferCustomSearchBaseType('https://api.querit.ai/v1/search')).toBe('querit');
+    const req = buildExternalSearchRequest('Azure Speech REST API', {
+      mode: 'external-only',
+      externalProvider: 'querit',
+      apiKey: 'qr-test-key',
+      endpoint: 'https://api.querit.ai/v1/search',
+      maxResults: 5,
+    });
+    expect(req.method).toBe('POST');
+    expect(req.url).toBe('https://api.querit.ai/v1/search');
+    expect(req.headers.Authorization).toBe('Bearer qr-test-key');
+    expect(JSON.parse(req.bodyText ?? '{}')).toEqual({
+      query: 'Azure Speech REST API',
+      count: 5,
+    });
+    const parsed = parseExternalSearchResponse(
+      'querit',
+      JSON.stringify({
+        error_code: 200,
+        error_msg: '',
+        search_id: 8842013,
+        results: {
+          result: [
+            {
+              title: 'Azure Speech Docs',
+              url: 'https://learn.microsoft.com/azure/ai-services/speech-service/',
+              snippet: 'Official REST API guide',
+            },
+          ],
+        },
+      }),
+      5,
+    );
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].snippet).toBe('Official REST API guide');
+
+    expect(() =>
+      parseExternalSearchResponse(
+        'querit',
+        JSON.stringify({ error_code: '400', error_msg: 'Missing request body' }),
+        5,
+      ),
+    ).toThrow(/Querit 搜索请求失败 \(400\)/);
+
+    const enWithRefs = appendCitationsSectionIfMissing('# Summary\nDone.', parsed, 'en-US');
+    expect(enWithRefs).toContain('## References');
+    expect(enWithRefs).not.toContain('## 参考来源');
+
+    const jaWithRefs = appendCitationsSectionIfMissing('# 要約\n完了。', parsed, 'ja-JP');
+    expect(jaWithRefs).toContain('## 参考資料');
+
+    const customSearchId = useAppStore.getState().addCustomSearchProvider('querit', 'My Gateway');
+    useAppStore.getState().updateCustomSearchProvider(customSearchId, {
+      config: { endpoint: 'https://my-gateway.example.com/custom-endpoint' },
+    });
+    const updatedCustom = useAppStore
+      .getState()
+      .customSearchProviders.find((c) => c.id === customSearchId);
+    expect(updatedCustom?.baseType).toBe('querit');
+    useAppStore.getState().deleteCustomSearchProvider(customSearchId);
   });
 });

@@ -62,6 +62,7 @@ const DEFAULT_ALLOWED_EXACT_HOSTS = new Set([
   'api.tavily.com',
   'api.bochaai.com',
   'api.search.brave.com',
+  'api.querit.ai',
   'openspeech.bytedance.com',
   'asr.tencentcloudapi.com',
   'vop.baidu.com',

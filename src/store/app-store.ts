@@ -26,7 +26,7 @@ import {
   getEffectiveAiChain,
   getEffectiveSttChain,
   inferCustomAiFormat,
-  inferCustomSearchBaseType,
+  detectKnownSearchBaseType,
   type ProviderStoreSlice,
 } from '../services/provider-registry';
 import { create } from 'zustand';
@@ -405,11 +405,12 @@ export const useAppStore = create<AppState>()(
           customSearchProviders: state.customSearchProviders.map((item) => {
             if (item.id !== id) return item;
             const nextEndpoint = patch.config?.endpoint ?? item.config.endpoint;
+            const detectedBase =
+              patch.config?.endpoint !== undefined && nextEndpoint.trim()
+                ? detectKnownSearchBaseType(nextEndpoint)
+                : null;
             const nextBaseType: ExternalSearchProviderId =
-              patch.baseType ??
-              (patch.config?.endpoint !== undefined && nextEndpoint.trim()
-                ? inferCustomSearchBaseType(nextEndpoint)
-                : item.baseType);
+              patch.baseType ?? detectedBase ?? item.baseType;
             return {
               ...item,
               ...(patch.name !== undefined ? { name: patch.name } : {}),
