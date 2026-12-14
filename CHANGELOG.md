@@ -2,6 +2,27 @@
 
 所有正式版本的变更记录均按发布标签倒序维护于此，GitHub Releases 页面会自动同步对应版本的更新内容。
 
+## v1.4.8 (2026-12-14)
+
+### 本版更新内容
+- **新增外部 WAV / MP3 录音文件导入与自动转写**：
+  - 在「录音」工作台（空态卡片、底部控制岛及拖拽悬浮蒙层）与「历史记录」页新增导入本地 `.wav` / `.mp3` 文件入口；
+  - 桌面端基于纯 Rust `symphonia` 后台线程流式解码抗混叠重采样为 16kHz 16-bit WAV 落盘（零 FFmpeg 依赖、峰值低内存、严格 2 小时上限校验），Web 端通过浏览器 `AudioContext` 解码存入 IndexedDB；
+  - 内置左右声道归一化相关性抽样探测：普通立体声/MP3 自动混为单声道避免双倍重复识别，独立双轨 WAV（如本应用导出的录音）自动保留左右双声道角色分离；若已配置 STT，导入后自动启动转写。
+- **录音进行中支持实时切换「双轨 / 仅麦克风 / 仅系统音」**：
+  - 解除录音与暂停状态下音轨切换按钮的锁定；桌面端（Windows WASAPI / macOS Core Audio Process Tap）与 Web 端均支持运行期动态开关与按需热启动采集线程，关闭麦克风时立即释放系统设备与蓝牙 HFP 占用，同步冲刷尾部 VAD、对齐 WAV 帧队列、刷新外放回声门与流式 STT（Local Whisper / Azure / Qwen-ASR）通道。
+- **多语言 STT 语气词过滤（中 / 英 / 日 / 意语 & 中英混说）**：
+  - 新增 `filterSttFillerWords` 多语言纯函数过滤器，精准过滤中/英/日/意语口头填充词（「嗯、额、呃、um、uh、えーと、ehm」等）并自动清理残留顿挫标点、恢复拉丁语首字母大写，同时严格保护「金额」「额外」「ER」「あの人」「bene」等实词；纯语气词切片直接丢弃不污染字幕也不浪费翻译额度；
+  - 统一接入流式预览、流式定稿、切片识别、音频直传实时翻译与事后重新转写链路，并在左下角「设置」中提供「过滤 STT 语气词」开关（默认开启）。
+- **搜索协议增强与多语言总结本地化**：
+  - 接入 **Querit** POST JSON 联网搜索协议（Cloudflare Workers 白名单放行 `api.querit.ai`），修复 `results.result` 解析并按目标语言本地化搜索引用标题；
+  - 非中文总结目标语言自动翻译中文模板章节标题。
+- **交互细节打磨与全量 Bug 深度修复**：
+  - 修复编辑字幕文本或重命名发言人时「回到最新」10 秒倒计时圆环未暂停的问题（编辑期立即取消定时器并冻结动画，退出编辑自动恢复；切换会话时自动重置编辑态防永久冻结）；补齐缺失的 `.vk-badge-orange` 徽章样式；
+  - 修复 Rust 音频与生命周期边界：48kHz 跨回调保留余数消除 macOS 512 帧漂移、`purge_all_local_data` 清理前自动关闭 `whisper-server`、macOS `Cmd+Q` 退出自动落盘 WAV、`logger` panic 钩子改用 `try_lock` 防重入死锁、补全临时文件失败清理与 Whisper 安装并发锁；
+  - 修复前端/代理/MCP 隐患：消除 `SummaryView` 刚生成总结被旧磁盘文件回盖的竞态、修复 Web「仅系统音」取消共享后静默录空音、Cloudflare 代理补全 Azure STS 域名白名单、放行本地无密钥自定义网关模型拉取与多模态探测、修复 `qwen3-asr` 空密钥 401 循环与 WS 增量拼接、为 MCP `FSWatcher` 挂载 `error` 监听防止目录删除崩溃、补齐 `importingAudio` 全站互斥与 Windows 清理数据后重置内存凭据防复活；
+  - 同步更新 `README.md`、`Install_for_Agent.md`、`extract-release-notes.mjs`、`.github/workflows/release.yml`（`SHA256SUMS.txt` 覆盖 `voice-kitchen-whisper-*.zip`）及 `AGENTS.md` 发版核查规范。
+
 ## v1.4.7 (2026-12-09)
 
 ### 本版更新内容

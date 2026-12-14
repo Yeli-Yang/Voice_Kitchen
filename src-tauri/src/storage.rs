@@ -93,7 +93,10 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(&tmp_path, bytes).map_err(|e| e.to_string())?;
     if fs::rename(&tmp_path, path).is_err() {
         let _ = fs::remove_file(path);
-        fs::rename(&tmp_path, path).map_err(|e| e.to_string())?;
+        fs::rename(&tmp_path, path).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            e.to_string()
+        })?;
     }
     Ok(())
 }
@@ -579,7 +582,8 @@ fn drain_wav_sample_blocks(
     let mut buf = Vec::with_capacity(block_samples);
     match spec.sample_format {
         SampleFormat::Int => {
-            let max_val = ((1_i64 << (spec.bits_per_sample.saturating_sub(1))) - 1) as f32;
+            let shift = spec.bits_per_sample.clamp(1, 32).saturating_sub(1);
+            let max_val = ((1_i64 << shift) - 1) as f32;
             let denom = max_val.max(1.0);
             for s in reader.samples::<i32>().filter_map(Result::ok) {
                 buf.push(s as f32 / denom);
@@ -807,7 +811,8 @@ pub async fn purge_all_local_data(
         return Err("正在录音中，请先停止录音后再执行清理或卸载".into());
     }
     tokio::task::spawn_blocking(move || {
-        // 先关闭日志句柄，避免日志回退到 data_root_dir()/logs 时在 Windows 上触发文件占用无法删除
+        // 先关闭本地 Whisper 常驻服务与日志句柄，避免 Windows 文件句柄占用导致删除失败
+        crate::stt_local::shutdown_whisper_server();
         crate::logger::close_file_handle();
         let root = data_root_dir();
         if root.exists() {

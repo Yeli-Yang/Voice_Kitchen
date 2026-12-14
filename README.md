@@ -30,22 +30,23 @@
    - **Windows**：如弹出「Windows 已保护你的电脑」，点击 **更多信息 → 仍要运行**。
    - **macOS**：如提示「无法验证开发者」，打开 **系统设置 → 隐私与安全性**，点击 **仍要打开**。
 3. **零门槛开箱使用**：
-   - 无需任何 API Key 即可直接双轨录制 16kHz WAV 音频；首次打开会展示交互式新手指引（可随时跳过或在「关于与更新」重看）。
-   - 如需本地离线转写，可在 **「服务与配置 → STT → 本地 Whisper」** 一键下载安装引擎与模型；如需云端转写、实时翻译或生成 AI 总结，可在 **「服务与配置」** 中通过右侧 **「获取 API Key」** 直达控制台，填好后自动保存、自动校验连通性并按配置顺序加入 Fallback 链。
+   - 无需任何 API Key 即可直接双轨录制 16kHz WAV 音频，或拖拽/导入本地 `WAV / MP3` 录音文件；首次打开会展示交互式新手指引（可随时跳过或在左下角「关于」重看）。
+   - 如需本地离线转写，可在 **「服务配置 → 语音转文字 → 本地 Whisper」** 一键下载安装引擎与模型；如需云端转写、实时翻译或生成 AI 总结，可在 **「服务配置」** 中通过右侧 **「获取 API Key」** 直达控制台，填好后自动保存、自动校验连通性并按配置顺序加入 Fallback 链。
 
 > [!WARNING]
-> **Web 演示站点隐私提示**：浏览器端无法直接跨域请求部分 Model / 语音接口，因此 Web 端会经站点自身的 `/api/proxy` 转发请求。请勿在他人托管的公共演示站点填写正式付费密钥（建议仅用限额测试密钥，并在「服务与配置 → 系统」中开启「仅当前会话保存密钥」）；正式使用推荐下载桌面端或自行部署。
+> **Web 演示站点隐私提示**：浏览器端无法直接跨域请求部分 Model / 语音接口，因此 Web 端会经站点自身的 `/api/proxy` 转发请求。请勿在他人托管的公共演示站点填写正式付费密钥（建议仅用限额测试密钥，并在左下角「设置」中开启「仅本次会话保存 API Key」）；正式使用推荐下载桌面端或自行部署。
 
 ---
 
 ## 核心特性
 
-- **全链路 16kHz 双声道录音与稳定双轨分离**：Windows 使用原生 WASAPI Loopback、macOS（14.2+）使用原生 Core Audio Process Tap，**双端均免虚拟声卡**无感同步采集「系统内录（对方）」与「麦克风（我方）」为 16kHz 双声道 WAV（兼容历史 48kHz 回放与重转），自动识别耳机/外放切换回声门限；支持中 / 英 / 意 / 日 4 种语言与自动语种识别。
+- **全链路 16kHz 双声道录音、录音中热切换与外部音频导入**：Windows 使用原生 WASAPI Loopback、macOS（14.2+）使用原生 Core Audio Process Tap，**双端均免虚拟声卡**无感同步采集「系统内录（对方）」与「麦克风（我方）」为 16kHz 双声道 WAV（兼容历史 48kHz 回放与重转），自动识别耳机/外放切换回声门限；支持**录音进行中实时切换「双轨 / 仅麦克风 / 仅系统音」**（关闭轨道即时释放系统设备与蓝牙 HFP，WAV 时间轴不断裂）；支持点击或拖拽导入本地 **`WAV / MP3`** 录音文件（最长 2 小时，自动识别独立双轨 WAV 或混为单声道避免重复转写，已配 STT 时导入后自动转写）。
+- **多语言 STT 语气词过滤与智能语种识别**：支持中 / 英 / 意 / 日 4 种语言与自动语种识别；内置多语言 STT 语气词过滤器（默认开启，可在左下角「设置」随时关闭），精准过滤中/英/日/意语及中英混说中的「嗯、额、um、えーと、ehm」等口头填充词而不误伤实词。
 - **三子系统完全解耦与自动 Fallback**：录音、STT、Model 与联网搜索相互独立，零配置也能先录音，录后可随时「重新转写」或更换 Model 重新总结；`*FailoverChain` 作为唯一运行时数据源，验证通过的服务商按顺序加入 Fallback 链（`main` / `fallback：N`）。
-- **轻量主包 + 按需一键安装离线 Whisper & 多云端 STT**：桌面端主包轻量纯净，支持在「本地 Whisper」页一键下载引擎与模型实现离线流式字幕；同时支持 Azure 中国/全球（双轨真流式 + `PhraseListGrammar` 热词）、faster-whisper（HTTP Endpoint）、Groq、OpenAI、xAI Grok Voice、ElevenLabs、Mistral、DeepInfra、科大讯飞、豆包、腾讯云、Qwen-Audio、Qwen3-ASR 与多自定义端点。
-- **最长 2 小时流式 MP3 直传、单提示词模板与合规本地 MCP**：支持 OpenAI / Claude / Gemini / DeepSeek / 通义 / 智谱 / Ollama 本地及自定义 OpenAI/Claude 兼容端点；音频直传采用分块流式自适应单声道 MP3（峰值内存 `<25MB`），单次最长 2 小时录音无需分片即可直传多模态 Model；总结模板采用简洁的单提示词架构（底层自动隔离指令与数据）；内置「Model 原生联网」与博查 / Tavily / Brave / Exa / SearXNG 外置搜索 Fallback 链；提供本地 stdio MCP Server（兼容 Claude Code、Cursor、Codex CLI、Gemini CLI 等），不联网、不触碰 OAuth 或反代。
+- **轻量主包 + 按需一键安装离线 Whisper & 多云端 STT**：桌面端主包轻量纯净，支持在「服务配置 → 语音转文字 → 本地 Whisper」一键下载引擎与模型实现离线流式字幕；同时支持 Azure 中国/全球（双轨真流式 + `PhraseListGrammar` 热词）、faster-whisper（HTTP Endpoint）、Groq、OpenAI、xAI Grok Voice、ElevenLabs、Mistral、DeepInfra、科大讯飞、豆包、腾讯云、Qwen-Audio、Qwen3-ASR、Wanwu-STT、本地命令行与多自定义端点。
+- **最长 2 小时流式 MP3 直传、单提示词模板与合规本地 MCP**：支持 OpenAI / Claude / Gemini / DeepSeek / 通义 Qwen-Omni / Groq / xAI Grok / Mistral / Wanwu / Ollama 本地及自定义 OpenAI/Claude 兼容端点；音频直传采用分块流式自适应单声道 MP3（峰值内存 `<25MB`），单次最长 2 小时录音无需分片即可直传多模态 Model；总结模板采用简洁的单提示词架构（底层自动隔离指令与数据，非中文总结自动本地化章节与引用标题）；内置「Model 原生联网」与博查 / Tavily / Brave / Querit / SearXNG 外置搜索 Fallback 链；提供本地 stdio MCP Server（8 项工具，兼容 Claude Code、Cursor、Codex CLI、Gemini CLI 等），不联网、不触碰 OAuth 或反代。
 - **严格锁定导出格式与专属成品目录**：音频导出为 **WAV**；转写文本支持 **Markdown (.md)**；AI 总结支持导出 **PDF**；桌面端导出默认落入独立的 **`文档/VoiceKitchen Exports/`** 专属目录，卸载应用时 100% 保留。
-- **Apple 风格流体界面、安全静默更新与自动重启**：基于 Tauri v2 + React 19 + Tailwind CSS + Motion 构建，提供毛玻璃下拉菜单、临界阻尼弹簧开关、统一 `AppleConfirmDialog`、桌面上层悬浮字幕胶囊、开机自启、最小化到托盘、全局快捷键 `Ctrl/Cmd + Shift + R`、单文件结构化 `logfmt` 日志，以及带 `SHA256SUMS.txt` 强制校验、保留配置并安装完成后自动重启提示的应用内更新。
+- **Apple 风格流体界面、安全静默更新与自动重启**：基于 Tauri v2 + React 19 + Tailwind CSS + Motion 构建，提供毛玻璃下拉菜单、临界阻尼弹簧开关、统一 `AppleConfirmDialog`、编辑字幕时自动暂停「回到最新」倒计时圆环、桌面上层悬浮字幕胶囊、开机自启、最小化到托盘、全局快捷键 `Ctrl/Cmd + Shift + R`、单文件结构化 `logfmt` 日志，以及带 `SHA256SUMS.txt` 强制校验、保留配置并安装完成后自动重启提示的应用内更新。
 
 ---
 
@@ -53,27 +54,28 @@
 
 | 能力维度 | Windows 桌面端 | macOS 桌面端 (14.2+) | Web / PWA 网页端 |
 | :--- | :--- | :--- | :--- |
-| **系统内录 + 麦克风双轨** | 原生 WASAPI Loopback（免虚拟声卡） | 原生 Core Audio Process Tap（免虚拟声卡/录屏权限） | 浏览器标签页/屏幕共享音频 + 麦克风 |
+| **系统内录 + 麦克风双轨** | 原生 WASAPI Loopback（免虚拟声卡，支持录中热切） | 原生 Core Audio Process Tap（免虚拟声卡/录屏权限，支持录中热切） | 浏览器标签页/屏幕共享音频 + 麦克风（支持录中热切） |
+| **外部录音导入 (WAV / MP3)** | 支持（Rust `symphonia` 流式解码 + 拖拽导入） | 支持（Rust `symphonia` 流式解码 + 拖拽导入） | 支持（Web `AudioContext` 解码 + 拖拽导入） |
 | **本地离线转写 (STT)** | 支持（应用内按需一键下载 Whisper） | 支持（应用内按需一键下载 Whisper） | 不支持（使用云端 STT） |
 | **置顶悬浮字幕窗** | 原生透明置顶窗口 | 原生透明置顶窗口 | Document PiP 置顶窗 / 页内可拖拽胶囊 |
-| **本地 MCP / Agent 联动** | 支持（stdio 本地桥接） | 支持（stdio 本地桥接） | 不支持 |
+| **本地 MCP / Agent 联动** | 支持（stdio 本地桥接，8 项工具） | 支持（stdio 本地桥接，8 项工具） | 不支持 |
 | **成品默认导出位置** | `文档\VoiceKitchen Exports\` | `~/Documents/VoiceKitchen Exports/` | 浏览器默认下载目录 |
-| **纯净卸载方式** | 系统「已安装的应用」全自动清理 | 应用内「服务与配置 → 系统 → 一键纯净卸载」 | 无需安装，清理站点数据即可 |
+| **纯净卸载方式** | 系统「已安装的应用」全自动清理 | 应用内左下角「设置 → 一键纯净卸载」 | 无需安装，清理站点数据即可 |
 
 ---
 
 ## 用 AI Agent 一键安装与部署
 
-将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.4.7/Install_for_Agent.md) 完成下载、校验与安装：
+将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.4.8/Install_for_Agent.md) 完成下载、校验与安装：
 
 - **本地安装**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.7/Install_for_Agent.md> ，帮我本地安装 Voice Kitchen 客户端。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.8/Install_for_Agent.md> ，帮我本地安装 Voice Kitchen 客户端。
 - **部署 Web 版到任意静态平台（Cloudflare / Vercel / Netlify 等）**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.7/Install_for_Agent.md> ，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.8/Install_for_Agent.md> ，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
 - **配置本地客户端、MCP & Skills**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.7/Install_for_Agent.md> ，安装本地 Voice Kitchen 客户端并配置本地 MCP 服务和配套 Skills。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.8/Install_for_Agent.md> ，安装本地 Voice Kitchen 客户端并配置本地 MCP 服务和配套 Skills。
 - **全套一键部署**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.7/Install_for_Agent.md> ，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.8/Install_for_Agent.md> ，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
 
 ---
 
@@ -90,7 +92,7 @@ Voice Kitchen 希望做到**卸载零残留**：除专属导出目录 **`文档/
 
 ### macOS（应用内纯净卸载）
 
-打开应用进入 **`服务与配置 → 系统`**，点击 **「一键纯净卸载」** 即可一步完成：
+打开应用点击左下角 **「设置」** 图标，点击 **「一键纯净卸载」** 即可一步完成：
 - 自动关闭开机自启（删除 `~/Library/LaunchAgents/` 下的 `.plist`）；
 - 自动清空 `~/Library/Application Support/VoiceKitchen`、`com.voicekitchen.desktop` 配置、WebKit 缓存与保存的 API 密钥；
 - 自动将 `/Applications/VoiceKitchen.app` 移入废纸篓并退出（`~/Documents/VoiceKitchen Exports/` 内的成品文件完全保留）。
@@ -136,10 +138,7 @@ npm run build:web
 # 4. 构建合规本地 MCP Server
 npm run mcp:build
 
-# 5. (可选) 拉取 ~57MB 轻量量化 Whisper 模型用于 <200MB 桌面端打包
-npm run fetch:whisper
-
-# 6. 编译并打包桌面端 (Windows NSIS/MSI 或 macOS DMG/APP)
+# 5. 编译并打包桌面端 (Windows NSIS 或 macOS DMG；离线 Whisper 引擎与模型在应用内按需一键下载)
 npm run build:tauri
 ```
 

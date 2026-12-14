@@ -8,6 +8,7 @@ export interface ActiveSttStreamSession {
   start(): Promise<void>;
   pushPcm(micSamples: Float32Array, sysSamples: Float32Array, timestampMs: number): void;
   setEchoGateEnabled(enabled: boolean): void;
+  setCaptureChannels?(captureMic: boolean, captureSystem: boolean): Promise<void> | void;
   pause(): void;
   resume(): void;
   isTrackActive(channel: 'mic' | 'sys'): boolean;
@@ -222,6 +223,23 @@ export class LocalWhisperStreamSession implements ActiveSttStreamSession {
 
   setEchoGateEnabled(enabled: boolean): void {
     this.echoGateEnabled = enabled;
+  }
+
+  setCaptureChannels(captureMic: boolean, captureSystem: boolean): void {
+    if (this.stopped) return;
+    if (this.channels.mic.active && !captureMic) {
+      this.flushChannelIfSpeaking(this.channels.mic);
+      this.options.callbacks.onInterim('mic', '');
+    }
+    if (this.channels.sys.active && !captureSystem) {
+      this.flushChannelIfSpeaking(this.channels.sys);
+      this.options.callbacks.onInterim('sys', '');
+    }
+    this.channels.mic.enabled = captureMic;
+    this.channels.mic.active = captureMic;
+    this.channels.sys.enabled = captureSystem;
+    this.channels.sys.active = captureSystem;
+    this.pumpQueue();
   }
 
   pause(): void {

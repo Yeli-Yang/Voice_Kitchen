@@ -133,6 +133,9 @@ export async function runSessionSummary(params: {
   if (runtime.recordingStatus !== 'idle') {
     throw new Error('录音尚未结束，请先停止录音后再生成总结');
   }
+  if (runtime.importingAudio) {
+    throw new Error('正在导入音频文件，请等待完成后再生成总结');
+  }
   if (runtime.retranscribingSessionId === params.sessionId) {
     throw new Error('当前录音正在重新转写，请等待完成后再生成总结');
   }

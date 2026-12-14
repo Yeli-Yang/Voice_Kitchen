@@ -292,7 +292,7 @@ class ChannelVadState {
 }
 
 export class DualChannelVadSegmenter {
-  private readonly echoGateEnabled: boolean;
+  private echoGateEnabled: boolean;
   private readonly mic = new ChannelVadState('mic');
   private readonly sys = new ChannelVadState('sys');
   private readonly sysRecentRms: number[] = [];
@@ -300,6 +300,21 @@ export class DualChannelVadSegmenter {
   constructor(options?: { captureSystem?: boolean; echoGateEnabled?: boolean }) {
     const capSys = options?.captureSystem ?? true;
     this.echoGateEnabled = options?.echoGateEnabled ?? capSys;
+  }
+
+  setEchoGateEnabled(enabled: boolean): void {
+    this.echoGateEnabled = enabled;
+    if (!enabled) {
+      this.sysRecentRms.length = 0;
+    }
+  }
+
+  flushChannel(channel: 'mic' | 'sys', currentTimeMs: number): VadEmittedChunk | null {
+    if (channel === 'sys') {
+      this.sysRecentRms.length = 0;
+      return this.sys.flush(currentTimeMs);
+    }
+    return this.mic.flush(currentTimeMs);
   }
 
   push(mic16k: Float32Array, sys16k: Float32Array, currentTimeMs: number): VadEmittedChunk[] {

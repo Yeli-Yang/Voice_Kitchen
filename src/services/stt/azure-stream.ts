@@ -90,6 +90,10 @@ export class AzureDualStreamSession {
   private tokenRefreshTimer: ReturnType<typeof setInterval> | null = null;
   private lastSysRms = 0;
   private lastTimestampMs = 0;
+  private cachedTarget: { region: string; wssHost: string; isStandardCloudHost: boolean } | null = null;
+  private cachedKey = '';
+  private cachedAuthToken: string | null = null;
+  private cachedAzureLang = 'auto';
 
   constructor(options: AzureStreamOptions) {
     this.options = options;
@@ -122,6 +126,10 @@ export class AzureDualStreamSession {
     );
     const isAutoLang = this.options.language === 'auto';
     const azureLang = isAutoLang ? 'auto' : getLanguageOption(this.options.language).azureCode;
+    this.cachedTarget = target;
+    this.cachedKey = key;
+    this.cachedAuthToken = authToken;
+    this.cachedAzureLang = azureLang;
 
     try {
       if (this.options.captureMic) {
@@ -144,6 +152,7 @@ export class AzureDualStreamSession {
           this.options.bridge,
         )
           .then((fresh) => {
+            this.cachedAuthToken = fresh;
             for (const track of Object.values(this.tracks)) {
               if (track && track.active) {
                 track.speechConfig.authorizationToken = fresh;
@@ -309,7 +318,22 @@ export class AzureDualStreamSession {
 
     await new Promise<void>((resolve, reject) => {
       recognizer.startContinuousRecognitionAsync(
-        () => resolve(),
+        () => {
+          if (this.stopped) {
+            handle.active = false;
+            delete this.tracks.mic;
+            try {
+              pushStream.close();
+              recognizer.stopContinuousRecognitionAsync(
+                () => recognizer.close(),
+                () => recognizer.close(),
+              );
+            } catch {
+              // ignore
+            }
+          }
+          resolve();
+        },
         (err) => {
           handle.active = false;
           try {
@@ -393,7 +417,22 @@ export class AzureDualStreamSession {
 
     await new Promise<void>((resolve, reject) => {
       recognizer.startContinuousRecognitionAsync(
-        () => resolve(),
+        () => {
+          if (this.stopped) {
+            handle.active = false;
+            delete this.tracks.sys;
+            try {
+              pushStream.close();
+              recognizer.stopContinuousRecognitionAsync(
+                () => recognizer.close(),
+                () => recognizer.close(),
+              );
+            } catch {
+              // ignore
+            }
+          }
+          resolve();
+        },
         (err) => {
           handle.active = false;
           try {
@@ -413,6 +452,78 @@ export class AzureDualStreamSession {
     this.options.echoGateEnabled = enabled;
     if (!enabled) {
       this.lastSysRms = 0;
+    }
+  }
+
+  private async closeTrack(channel: 'mic' | 'sys'): Promise<void> {
+    const track = this.tracks[channel];
+    if (!track) return;
+    track.active = false;
+    delete this.tracks[channel];
+    this.options.callbacks.onInterim(channel, '');
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        try {
+          track.recognizer.close();
+        } catch {
+          // ignore
+        }
+        resolve();
+      };
+      const timer = setTimeout(finish, 1500);
+      try {
+        track.pushStream.close();
+      } catch {
+        // ignore
+      }
+      const onDone = () => {
+        clearTimeout(timer);
+        finish();
+      };
+      track.recognizer.stopContinuousRecognitionAsync(onDone, onDone);
+    });
+  }
+
+  async setCaptureChannels(captureMic: boolean, captureSystem: boolean): Promise<void> {
+    if (this.stopped) return;
+    this.options.captureMic = captureMic;
+    this.options.captureSystem = captureSystem;
+
+    if (!captureMic && this.tracks.mic) {
+      await this.closeTrack('mic');
+    }
+    if (!captureSystem && this.tracks.sys) {
+      this.lastSysRms = 0;
+      await this.closeTrack('sys');
+    }
+    if (this.stopped) return;
+    if (this.sdk && this.cachedTarget) {
+      if (captureMic && !this.tracks.mic?.active) {
+        await this.startMicTrack(
+          this.sdk,
+          this.cachedTarget,
+          this.cachedKey,
+          this.cachedAuthToken,
+          this.cachedAzureLang,
+        ).catch(() => {
+          // 轨启动失败时交由 VAD 切片识别自动兜底
+        });
+      }
+      if (this.stopped) return;
+      if (captureSystem && !this.tracks.sys?.active) {
+        await this.startSystemRecognizer(
+          this.sdk,
+          this.cachedTarget,
+          this.cachedKey,
+          this.cachedAuthToken,
+          this.cachedAzureLang,
+        ).catch(() => {
+          // 轨启动失败时交由 VAD 切片识别自动兜底
+        });
+      }
     }
   }
 

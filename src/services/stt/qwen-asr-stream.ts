@@ -61,6 +61,7 @@ function concatFloat32(parts: Float32Array[]): Float32Array {
 export function parseQwenAsrWsMessage(raw: string): {
   kind: 'interim' | 'final' | 'ignore';
   text: string;
+  incremental?: boolean;
 } {
   try {
     const msg = JSON.parse(raw) as Record<string, unknown>;
@@ -79,13 +80,18 @@ export function parseQwenAsrWsMessage(raw: string): {
     }
     if (
       type.includes('transcription.delta') ||
+      typeof msg.delta === 'string'
+    ) {
+      const text = String(msg.delta ?? msg.transcript ?? msg.text ?? '').trim();
+      return text ? { kind: 'interim', text, incremental: true } : { kind: 'ignore', text: '' };
+    }
+    if (
       type.includes('transcription.text') ||
       type.includes('interim') ||
       type.includes('partial') ||
-      typeof msg.delta === 'string' ||
       typeof msg.stash === 'string'
     ) {
-      const text = String(msg.delta ?? msg.stash ?? msg.transcript ?? msg.text ?? '').trim();
+      const text = String(msg.stash ?? msg.transcript ?? msg.text ?? '').trim();
       return text ? { kind: 'interim', text } : { kind: 'ignore', text: '' };
     }
     if (typeof msg.text === 'string' && msg.text.trim()) {
@@ -257,14 +263,14 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
       };
 
       ws.onmessage = (ev) => {
+        if (this.stopped || !track.ready || this.wsTracks[channel] !== track) return;
         const parsed = parseQwenAsrWsMessage(String(ev.data));
         if (parsed.kind === 'ignore') return;
         const endMs = Math.max(track.utteranceStartMs + 200, track.lastTimestampMs);
         if (parsed.kind === 'interim') {
-          track.accumText =
-            parsed.text.length >= track.accumText.length
-              ? parsed.text
-              : `${track.accumText}${parsed.text}`;
+          track.accumText = parsed.incremental
+            ? `${track.accumText}${parsed.text}`
+            : parsed.text;
           this.opts.callbacks.onInterim(channel, track.accumText);
         } else {
           const finalText = parsed.text || track.accumText;
@@ -314,8 +320,79 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
     this.echoGateEnabled = enabled;
   }
 
+  private createHttpTrackState(channel: 'mic' | 'sys'): HttpTrackState {
+    return {
+      channel,
+      preRoll: [],
+      preRollSamples: 0,
+      activeChunks: [],
+      activeSamples: 0,
+      speaking: false,
+      startMs: 0,
+      lastVoiceMs: 0,
+      lastInterimAt: 0,
+      interimBusy: false,
+      prevRawInterim: '',
+      confirmedPrefix: '',
+    };
+  }
+
+  async setCaptureChannels(captureMic: boolean, captureSystem: boolean): Promise<void> {
+    if (this.stopped) return;
+    this.opts.captureMic = captureMic;
+    this.opts.captureSystem = captureSystem;
+    const desired: Record<'mic' | 'sys', boolean> = { mic: captureMic, sys: captureSystem };
+
+    for (const ch of ['mic', 'sys'] as const) {
+      const want = desired[ch];
+      if (this.isWsMode) {
+        const existing = this.wsTracks[ch];
+        if (!want && existing) {
+          existing.ready = false;
+          delete this.wsTracks[ch];
+          this.opts.callbacks.onInterim(ch, '');
+          try {
+            if (existing.ws) {
+              existing.ws.onmessage = null;
+              existing.ws.onerror = null;
+              existing.ws.onclose = null;
+              if (existing.ws.readyState === WebSocket.OPEN) {
+                existing.ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
+              }
+              existing.ws.close();
+            }
+          } catch {
+            // ignore
+          }
+        } else if (want && !existing?.ready) {
+          await this.openWsTrack(ch).catch(() => {
+            // 轨连接失败时交由 VAD 切片识别兜底
+          });
+        }
+      } else {
+        const existing = this.httpTracks[ch];
+        if (!want && existing) {
+          if (existing.speaking && existing.activeSamples >= MIN_FINAL_SAMPLES) {
+            this.finalizeHttpTrack(existing, existing.lastVoiceMs + 100);
+          }
+          delete this.httpTracks[ch];
+          this.opts.callbacks.onInterim(ch, '');
+        } else if (want && !existing) {
+          this.httpTracks[ch] = this.createHttpTrackState(ch);
+        }
+      }
+    }
+  }
+
   pause(): void {
     this.paused = true;
+    for (const track of Object.values(this.httpTracks)) {
+      if (track && track.speaking && track.activeSamples >= MIN_FINAL_SAMPLES) {
+        this.finalizeHttpTrack(track, track.lastVoiceMs + 100);
+      }
+    }
+    this.opts.callbacks.onInterim('mic', '');
+    this.opts.callbacks.onInterim('sys', '');
   }
 
   resume(): void {
@@ -541,6 +618,10 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
     }
     for (const track of Object.values(this.wsTracks)) {
       if (track?.ws) {
+        track.ready = false;
+        track.ws.onmessage = null;
+        track.ws.onerror = null;
+        track.ws.onclose = null;
         try {
           if (track.ws.readyState === WebSocket.OPEN) {
             track.ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));

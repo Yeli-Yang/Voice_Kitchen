@@ -478,6 +478,20 @@ impl DualChannelVad {
         self.sys_recent_rms.clear();
         emitted
     }
+
+    pub fn flush_channel(
+        &mut self,
+        channel: VadChannel,
+        current_time_ms: u64,
+    ) -> Option<VadEmittedChunk> {
+        match channel {
+            VadChannel::Mic => self.mic.flush(current_time_ms),
+            VadChannel::Sys => {
+                self.sys_recent_rms.clear();
+                self.sys.flush(current_time_ms)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

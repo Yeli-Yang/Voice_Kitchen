@@ -3,6 +3,8 @@ pub fn spawn_macos_capture(
     app: tauri::AppHandle,
     mgr: std::sync::Arc<super::AudioCaptureManager>,
     generation: u64,
+    mic_gen: u64,
+    sys_gen: u64,
     capture_mic: bool,
     capture_system: bool,
 ) -> Result<(), String> {
@@ -11,8 +13,18 @@ pub fn spawn_macos_capture(
     use std::sync::Arc;
     use std::time::Duration;
 
-    fn is_active(mgr: &super::AudioCaptureManager, generation: u64) -> bool {
-        mgr.running.load(Ordering::Relaxed) && mgr.generation.load(Ordering::Relaxed) == generation
+    fn is_mic_active(mgr: &super::AudioCaptureManager, generation: u64, mic_gen: u64) -> bool {
+        mgr.running.load(Ordering::Relaxed)
+            && mgr.generation.load(Ordering::Relaxed) == generation
+            && mgr.capture_mic_enabled.load(Ordering::Relaxed)
+            && mgr.mic_generation.load(Ordering::Relaxed) == mic_gen
+    }
+
+    fn is_sys_active(mgr: &super::AudioCaptureManager, generation: u64, sys_gen: u64) -> bool {
+        mgr.running.load(Ordering::Relaxed)
+            && mgr.generation.load(Ordering::Relaxed) == generation
+            && mgr.capture_system_enabled.load(Ordering::Relaxed)
+            && mgr.sys_generation.load(Ordering::Relaxed) == sys_gen
     }
 
     fn query_default_input_sig() -> Option<(cpal::Device, cpal::SupportedStreamConfig, super::DeviceSignature)> {
@@ -74,7 +86,7 @@ pub fn spawn_macos_capture(
         std::thread::spawn(move || {
             let mut reconnect_count = 0_u32;
             let mut missing_warned = false;
-            while is_active(&mgr_mic, generation) {
+            while is_mic_active(&mgr_mic, generation, mic_gen) {
                 let Some((device, supported, current_sig)) = query_default_input_sig() else {
                     if !missing_warned {
                         missing_warned = true;
@@ -110,7 +122,7 @@ pub fn spawn_macos_capture(
                             );
                         }
                         let mut ticks = 0_u32;
-                        while is_active(&mgr_mic, generation) {
+                        while is_mic_active(&mgr_mic, generation, mic_gen) {
                             std::thread::sleep(Duration::from_millis(100));
                             if stream_errored.load(Ordering::SeqCst) {
                                 break;
@@ -133,7 +145,7 @@ pub fn spawn_macos_capture(
                         super::emit_audio_status(&app_mic, format!("macOS 麦克风重连等待中: {e}"));
                     }
                 }
-                if is_active(&mgr_mic, generation) {
+                if is_mic_active(&mgr_mic, generation, mic_gen) {
                     reconnect_count += 1;
                     std::thread::sleep(Duration::from_millis(250));
                 }
@@ -148,7 +160,7 @@ pub fn spawn_macos_capture(
         std::thread::spawn(move || {
             let mut err_warned = false;
             let mut reconnect_count = 0_u32;
-            while is_active(&mgr_sys, generation) {
+            while is_sys_active(&mgr_sys, generation, sys_gen) {
                 let ctx_box = Box::new(TapCallbackCtx {
                     mgr: mgr_sys.clone(),
                     generation,
@@ -196,16 +208,11 @@ pub fn spawn_macos_capture(
 
                 let mut last_output_name = query_default_output_name();
                 if let Some(ref name) = last_output_name {
-                    mgr_sys.update_echo_gate_for_output_device(
-                        &app_sys,
-                        name,
-                        capture_mic,
-                        capture_system,
-                    );
+                    mgr_sys.update_echo_gate_for_output_device(&app_sys, name);
                 }
 
                 let mut ticks = 0_u32;
-                while is_active(&mgr_sys, generation) {
+                while is_sys_active(&mgr_sys, generation, sys_gen) {
                     std::thread::sleep(Duration::from_millis(100));
                     ticks = ticks.wrapping_add(1);
                     if ticks % 10 == 0 {
@@ -213,12 +220,7 @@ pub fn spawn_macos_capture(
                         if latest_out != last_output_name {
                             last_output_name = latest_out;
                             if let Some(ref name) = last_output_name {
-                                mgr_sys.update_echo_gate_for_output_device(
-                                    &app_sys,
-                                    name,
-                                    capture_mic,
-                                    capture_system,
-                                );
+                                mgr_sys.update_echo_gate_for_output_device(&app_sys, name);
                             }
                         }
                     }
@@ -229,7 +231,7 @@ pub fn spawn_macos_capture(
                     let _ = Box::from_raw(ctx_ptr);
                 }
 
-                if is_active(&mgr_sys, generation) {
+                if is_sys_active(&mgr_sys, generation, sys_gen) {
                     reconnect_count += 1;
                     std::thread::sleep(Duration::from_millis(300));
                 }
@@ -245,6 +247,8 @@ pub fn spawn_macos_capture(
     _app: tauri::AppHandle,
     _mgr: std::sync::Arc<super::AudioCaptureManager>,
     _generation: u64,
+    _mic_gen: u64,
+    _sys_gen: u64,
     _capture_mic: bool,
     _capture_system: bool,
 ) -> Result<(), String> {

@@ -11,7 +11,7 @@ description: Poll pending transcript segments from an active Voice Kitchen deskt
 
 执行流程：
 1. 调用 `list_recordings` 查找 `isRecentlyActive: true` 或 `pendingSegmentCount > 0` 的最新录音 `sessionId`。
-2. 循环调用 `get_pending_segments` 获取尚未翻译（或因字幕拼接已更新）的新片段，同时参考返回的 `recentContext`（最近 4 条已译上文）以保持专有名词与代词一致。
+2. 优先循环调用 `wait_for_pending_segments(sessionId, timeoutMs: 15000)` 阻塞监听新字幕（文件落盘后 `<50ms` 即时唤醒，无需手动 sleep；若环境不支持阻塞等待也可退回 `get_pending_segments`），同时参考返回的 `recentContext`（最近 4 条已译上文）以保持专有名词与代词一致。
 3. 将新增片段精准、自然地翻译为 `targetLanguage`（保留语气与专业术语）。
 4. 调用 `push_live_translations` 写回译文（建议同时传回每段的原文 `sourceText`），Voice Kitchen 桌面悬浮窗与主界面会自动刷新显示。
 5. 若暂无新片段，简短等待后继续轮询直至用户结束录音。

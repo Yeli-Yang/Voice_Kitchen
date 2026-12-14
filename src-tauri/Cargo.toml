@@ -1,6 +1,6 @@
 [package]
 name = "voice-kitchen"
-version = "1.4.7"
+version = "1.4.8"
 description = "Voice Kitchen - Apple Design 跨平台双轨录音、实时转写、翻译与智能总结"
 authors = ["Voice Kitchen Contributors"]
 edition = "2021"
@@ -29,6 +29,7 @@ reqwest = { version = "0.12", features = ["multipart", "rustls-tls"], default-fe
 base64 = "0.22"
 cpal = "0.15"
 hound = "3.5"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "wav", "pcm"] }
 directories = "6"
 
 [profile.release]

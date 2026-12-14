@@ -215,6 +215,11 @@ pub struct AudioCaptureManager {
     pub running: Arc<AtomicBool>,
     pub paused: Arc<AtomicBool>,
     pub generation: Arc<AtomicU64>,
+    pub mic_generation: Arc<AtomicU64>,
+    pub sys_generation: Arc<AtomicU64>,
+    pub capture_mic_enabled: Arc<AtomicBool>,
+    pub capture_system_enabled: Arc<AtomicBool>,
+    pub last_output_device_name: Arc<Mutex<Option<String>>>,
     pub buffer: Arc<Mutex<Option<ActiveSessionBuffer>>>,
     pub incoming_mic: Arc<Mutex<Vec<f32>>>,
     pub incoming_sys: Arc<Mutex<Vec<f32>>>,
@@ -226,6 +231,11 @@ impl AudioCaptureManager {
             running: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
+            mic_generation: Arc::new(AtomicU64::new(0)),
+            sys_generation: Arc::new(AtomicU64::new(0)),
+            capture_mic_enabled: Arc::new(AtomicBool::new(true)),
+            capture_system_enabled: Arc::new(AtomicBool::new(true)),
+            last_output_device_name: Arc::new(Mutex::new(None)),
             buffer: Arc::new(Mutex::new(None)),
             incoming_mic: Arc::new(Mutex::new(Vec::new())),
             incoming_sys: Arc::new(Mutex::new(Vec::new())),
@@ -256,14 +266,32 @@ impl AudioCaptureManager {
             .and_then(|guard| guard.as_ref().map(|b| b.session_id.clone()))
     }
 
-    pub fn update_echo_gate_for_output_device(
-        &self,
-        app: &AppHandle,
-        device_name: &str,
-        capture_mic: bool,
-        capture_system: bool,
-    ) {
+    pub fn update_echo_gate_for_output_device(&self, app: &AppHandle, device_name: &str) {
+        if let Ok(mut name_guard) = self.last_output_device_name.lock() {
+            *name_guard = Some(device_name.to_string());
+        }
+        let capture_mic = self.capture_mic_enabled.load(Ordering::Relaxed);
+        let capture_system = self.capture_system_enabled.load(Ordering::Relaxed);
         let enabled = capture_mic && capture_system && !is_headphone_device_name(device_name);
+        if let Ok(mut guard) = self.buffer.lock() {
+            if let Some(buf) = guard.as_mut() {
+                buf.vad.set_echo_gate_enabled(enabled);
+            }
+        }
+        emit_echo_gate_state(app, enabled);
+    }
+
+    pub fn refresh_echo_gate_for_current_channels(&self, app: &AppHandle) {
+        let capture_mic = self.capture_mic_enabled.load(Ordering::Relaxed);
+        let capture_system = self.capture_system_enabled.load(Ordering::Relaxed);
+        let is_headphone = self
+            .last_output_device_name
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .map(|name| is_headphone_device_name(&name))
+            .unwrap_or(false);
+        let enabled = capture_mic && capture_system && !is_headphone;
         if let Ok(mut guard) = self.buffer.lock() {
             if let Some(buf) = guard.as_mut() {
                 buf.vad.set_echo_gate_enabled(enabled);
@@ -279,6 +307,10 @@ impl AudioCaptureManager {
     ) -> Result<Option<StopCaptureResult>, String> {
         let was_paused = self.paused.load(Ordering::SeqCst);
         self.running.store(false, Ordering::SeqCst);
+        self.capture_mic_enabled.store(false, Ordering::SeqCst);
+        self.capture_system_enabled.store(false, Ordering::SeqCst);
+        self.mic_generation.fetch_add(1, Ordering::SeqCst);
+        self.sys_generation.fetch_add(1, Ordering::SeqCst);
         self.generation.fetch_add(1, Ordering::SeqCst);
         clear_active_recording_marker();
         let (tail_in_mic, tail_in_sys) = self.drain_incoming_samples();
@@ -353,7 +385,7 @@ impl AudioCaptureManager {
 /// - 48kHz 输入（最常见系统/麦克风采集）：3-tap 低通加权 [0.25, 0.5, 0.25] 抽取防混叠
 /// - 其余高采样率（如 44.1kHz / 96kHz）：按目标步长做窗口均值抗混叠重采样
 pub fn resample_to_16k_mono(samples: &[f32], src_rate: u32, src_channels: usize) -> Vec<f32> {
-    if samples.is_empty() || src_channels == 0 {
+    if samples.is_empty() || src_channels == 0 || src_rate == 0 {
         return Vec::new();
     }
     let mono_len = samples.len() / src_channels;
@@ -417,6 +449,14 @@ pub fn push_captured_samples(
     {
         return;
     }
+    let channel_enabled = if is_mic {
+        mgr.capture_mic_enabled.load(Ordering::Relaxed)
+    } else {
+        mgr.capture_system_enabled.load(Ordering::Relaxed)
+    };
+    if !channel_enabled {
+        return;
+    }
     let target = if is_mic {
         &mgr.incoming_mic
     } else {
@@ -455,6 +495,38 @@ fn emit_echo_gate_state(app: &AppHandle, enabled: bool) {
     let _ = app.emit("vk-audio-echo-gate", enabled);
 }
 
+/// 跨回调保留 48kHz -> 16kHz 的 0~2 帧余数，防止 macOS 512 帧回调每次丢弃 2 帧导致每小时 ~14s 漂移与爆音
+fn resample_callback_to_16k_mono(
+    samples: &[f32],
+    src_rate: u32,
+    src_channels: usize,
+    rem_48k: &mut Vec<f32>,
+) -> Vec<f32> {
+    if src_rate == 48000 && src_channels > 0 {
+        let mono_len = samples.len() / src_channels;
+        if mono_len == 0 {
+            return Vec::new();
+        }
+        let mut combined = Vec::with_capacity(rem_48k.len() + mono_len);
+        combined.extend_from_slice(rem_48k);
+        for frame in samples.chunks_exact(src_channels) {
+            let sum: f32 = frame.iter().copied().sum();
+            combined.push(sum / src_channels as f32);
+        }
+        let out_len = combined.len() / 3;
+        let used = out_len * 3;
+        rem_48k.clear();
+        rem_48k.extend_from_slice(&combined[used..]);
+        let mut out = Vec::with_capacity(out_len);
+        for i in 0..out_len {
+            let base = i * 3;
+            out.push(combined[base] * 0.25 + combined[base + 1] * 0.5 + combined[base + 2] * 0.25);
+        }
+        return out;
+    }
+    resample_to_16k_mono(samples, src_rate, src_channels)
+}
+
 pub fn build_input_stream_for_format(
     device: &Device,
     supported: SupportedStreamConfig,
@@ -484,10 +556,11 @@ pub fn build_input_stream_for_format(
     let stream = match fmt {
         CpalSampleFormat::F32 => {
             let mgr_cb = mgr.clone();
+            let mut rem_48k = Vec::with_capacity(3);
             device.build_input_stream(
                 &cfg,
                 move |data: &[f32], _| {
-                    let resampled = resample_to_16k_mono(data, rate, channels);
+                    let resampled = resample_callback_to_16k_mono(data, rate, channels, &mut rem_48k);
                     push_captured_samples(&mgr_cb, generation, is_mic, &resampled);
                 },
                 err_cb,
@@ -496,6 +569,7 @@ pub fn build_input_stream_for_format(
         }
         CpalSampleFormat::I16 => {
             let mgr_cb = mgr.clone();
+            let mut rem_48k = Vec::with_capacity(3);
             device.build_input_stream(
                 &cfg,
                 move |data: &[i16], _| {
@@ -503,7 +577,8 @@ pub fn build_input_stream_for_format(
                         .iter()
                         .map(|&s| s as f32 / i16::MAX as f32)
                         .collect();
-                    let resampled = resample_to_16k_mono(&floats, rate, channels);
+                    let resampled =
+                        resample_callback_to_16k_mono(&floats, rate, channels, &mut rem_48k);
                     push_captured_samples(&mgr_cb, generation, is_mic, &resampled);
                 },
                 err_cb,
@@ -512,6 +587,7 @@ pub fn build_input_stream_for_format(
         }
         CpalSampleFormat::U16 => {
             let mgr_cb = mgr.clone();
+            let mut rem_48k = Vec::with_capacity(3);
             device.build_input_stream(
                 &cfg,
                 move |data: &[u16], _| {
@@ -519,7 +595,8 @@ pub fn build_input_stream_for_format(
                         .iter()
                         .map(|&s| (s as f32 / u16::MAX as f32) * 2.0 - 1.0)
                         .collect();
-                    let resampled = resample_to_16k_mono(&floats, rate, channels);
+                    let resampled =
+                        resample_callback_to_16k_mono(&floats, rate, channels, &mut rem_48k);
                     push_captured_samples(&mgr_cb, generation, is_mic, &resampled);
                 },
                 err_cb,
@@ -587,6 +664,9 @@ pub async fn start_audio_capture(
     echo_gate_enabled: Option<bool>,
     stream_pcm_enabled: Option<bool>,
 ) -> Result<(), String> {
+    if !capture_mic && !capture_system {
+        return Err("至少需要开启麦克风或系统音中的一个轨道".into());
+    }
     let enable_pcm_stream = stream_pcm_enabled.unwrap_or(false);
     crate::logger::info(
         "audio",
@@ -610,7 +690,7 @@ pub async fn start_audio_capture(
             return Err("已有正在进行的录音会话".into());
         }
 
-        let init_res: Result<u64, String> = (|| {
+        let init_res: Result<(u64, u64, u64), String> = (|| {
             let session_dir = session_dir_checked(&session_id)?;
             fs::create_dir_all(&session_dir).map_err(|e| e.to_string())?;
             let wav_path = session_dir.join("audio.wav");
@@ -655,13 +735,24 @@ pub async fn start_audio_capture(
                 });
             }
             mgr.paused.store(false, Ordering::SeqCst);
-            Ok(my_gen)
+            mgr.capture_mic_enabled.store(capture_mic, Ordering::SeqCst);
+            mgr.capture_system_enabled
+                .store(capture_system, Ordering::SeqCst);
+            let mic_gen = mgr.mic_generation.fetch_add(1, Ordering::SeqCst) + 1;
+            let sys_gen = mgr.sys_generation.fetch_add(1, Ordering::SeqCst) + 1;
+            if let Ok(mut name_guard) = mgr.last_output_device_name.lock() {
+                *name_guard = None;
+            }
+            Ok((my_gen, mic_gen, sys_gen))
         })();
 
-        let my_gen = match init_res {
+        #[allow(unused_variables)]
+        let (my_gen, mic_gen, sys_gen) = match init_res {
             Ok(g) => g,
             Err(e) => {
                 mgr.running.store(false, Ordering::SeqCst);
+                mgr.capture_mic_enabled.store(false, Ordering::SeqCst);
+                mgr.capture_system_enabled.store(false, Ordering::SeqCst);
                 return Err(e);
             }
         };
@@ -671,12 +762,21 @@ pub async fn start_audio_capture(
             app.clone(),
             mgr.clone(),
             my_gen,
+            mic_gen,
+            sys_gen,
             capture_mic,
             capture_system,
         ) {
             mgr.running.store(false, Ordering::SeqCst);
-            if let Ok(mut guard) = mgr.buffer.lock() {
-                *guard = None;
+            mgr.capture_mic_enabled.store(false, Ordering::SeqCst);
+            mgr.capture_system_enabled.store(false, Ordering::SeqCst);
+            let orphan_wav = mgr
+                .buffer
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take().map(|b| b.wav_path));
+            if let Some(p) = orphan_wav {
+                let _ = fs::remove_file(p);
             }
             return Err(e);
         }
@@ -686,12 +786,21 @@ pub async fn start_audio_capture(
             app.clone(),
             mgr.clone(),
             my_gen,
+            mic_gen,
+            sys_gen,
             capture_mic,
             capture_system,
         ) {
             mgr.running.store(false, Ordering::SeqCst);
-            if let Ok(mut guard) = mgr.buffer.lock() {
-                *guard = None;
+            mgr.capture_mic_enabled.store(false, Ordering::SeqCst);
+            mgr.capture_system_enabled.store(false, Ordering::SeqCst);
+            let orphan_wav = mgr
+                .buffer
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take().map(|b| b.wav_path));
+            if let Some(p) = orphan_wav {
+                let _ = fs::remove_file(p);
             }
             return Err(e);
         }
@@ -852,6 +961,157 @@ pub async fn start_audio_capture(
             }
         });
 
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn update_capture_channels(
+    app: AppHandle,
+    state: State<'_, AppRuntimeState>,
+    capture_mic: bool,
+    capture_system: bool,
+) -> Result<(), String> {
+    if !capture_mic && !capture_system {
+        return Err("至少需要开启麦克风或系统音中的一个轨道".into());
+    }
+    let mgr = state.audio_manager.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut flushed_chunks: Option<(String, Vec<VadEmittedChunk>)> = None;
+        let is_paused = mgr.paused.load(Ordering::SeqCst);
+
+        // 在 buffer 锁内原子校验 running + generation、先冲刷残留 WAV 帧，再更新通道门控与每轨 generation
+        #[allow(unused_variables)]
+        let spawn_plan: Option<(u64, u64, u64, bool, bool)> = {
+            let mut guard = mgr.buffer.lock().map_err(|e| e.to_string())?;
+            if !mgr.running.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            let Some(buf) = guard.as_mut() else {
+                return Ok(());
+            };
+            let my_gen = mgr.generation.load(Ordering::SeqCst);
+            let was_mic = buf.capture_mic;
+            let was_sys = buf.capture_system;
+            if was_mic == capture_mic && was_sys == capture_system {
+                return Ok(());
+            }
+
+            // 先把切换前队列中的双轨采样完整落盘对齐，防止残留帧与新切入轨错位
+            let (in_mic, in_sys) = mgr.drain_incoming_samples();
+            if !buf.limit_reached {
+                if was_mic && !in_mic.is_empty() {
+                    buf.mic_frames_seen = buf.mic_frames_seen.saturating_add(in_mic.len() as u64);
+                    buf.write_mic.extend_from_slice(&in_mic);
+                    buf.pending_mic.extend_from_slice(&in_mic);
+                }
+                if was_sys && !in_sys.is_empty() {
+                    buf.sys_frames_seen = buf.sys_frames_seen.saturating_add(in_sys.len() as u64);
+                    buf.write_sys.extend_from_slice(&in_sys);
+                    buf.pending_sys.extend_from_slice(&in_sys);
+                }
+            }
+            let _ = buf.flush_audio_frames(true);
+
+            let dur = buf.active_duration_ms(is_paused);
+            let mut chunks = Vec::new();
+            let mut next_mic_gen = mgr.mic_generation.load(Ordering::SeqCst);
+            let mut next_sys_gen = mgr.sys_generation.load(Ordering::SeqCst);
+            let mut need_spawn_mic = false;
+            let mut need_spawn_sys = false;
+
+            if was_mic && !capture_mic {
+                mgr.capture_mic_enabled.store(false, Ordering::SeqCst);
+                // 递增 mic_generation 让麦克风采集线程立即退出并释放 OS 麦克风 / 蓝牙 HFP
+                next_mic_gen = mgr.mic_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                let tail_mic = std::mem::take(&mut buf.pending_mic);
+                if !tail_mic.is_empty() {
+                    chunks.extend(buf.vad.push(&tail_mic, &[], dur));
+                }
+                if let Some(c) = buf.vad.flush_channel(VadChannel::Mic, dur) {
+                    chunks.push(c);
+                }
+                buf.stream_accum_mic.clear();
+                buf.last_mic_rms = 0.0;
+            } else if !was_mic && capture_mic {
+                next_mic_gen = mgr.mic_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                mgr.capture_mic_enabled.store(true, Ordering::SeqCst);
+                need_spawn_mic = true;
+            }
+
+            if was_sys && !capture_system {
+                mgr.capture_system_enabled.store(false, Ordering::SeqCst);
+                next_sys_gen = mgr.sys_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                let tail_sys = std::mem::take(&mut buf.pending_sys);
+                if !tail_sys.is_empty() {
+                    chunks.extend(buf.vad.push(&[], &tail_sys, dur));
+                }
+                if let Some(c) = buf.vad.flush_channel(VadChannel::Sys, dur) {
+                    chunks.push(c);
+                }
+                buf.stream_accum_sys.clear();
+                buf.last_sys_rms = 0.0;
+            } else if !was_sys && capture_system {
+                next_sys_gen = mgr.sys_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                mgr.capture_system_enabled.store(true, Ordering::SeqCst);
+                need_spawn_sys = true;
+            }
+
+            buf.capture_mic = capture_mic;
+            buf.capture_system = capture_system;
+            if !chunks.is_empty() {
+                flushed_chunks = Some((buf.session_id.clone(), chunks));
+            }
+            if need_spawn_mic || need_spawn_sys {
+                Some((my_gen, next_mic_gen, next_sys_gen, need_spawn_mic, need_spawn_sys))
+            } else {
+                None
+            }
+        };
+
+        if let Some((my_gen, mic_gen, sys_gen, need_spawn_mic, need_spawn_sys)) = spawn_plan {
+            #[cfg(target_os = "windows")]
+            windows_loopback::spawn_windows_capture(
+                app.clone(),
+                mgr.clone(),
+                my_gen,
+                mic_gen,
+                sys_gen,
+                need_spawn_mic,
+                need_spawn_sys,
+            )?;
+
+            #[cfg(target_os = "macos")]
+            macos_loopback::spawn_macos_capture(
+                app.clone(),
+                mgr.clone(),
+                my_gen,
+                mic_gen,
+                sys_gen,
+                need_spawn_mic,
+                need_spawn_sys,
+            )?;
+        }
+
+        mgr.refresh_echo_gate_for_current_channels(&app);
+
+        if let Some((sid, chunks)) = flushed_chunks {
+            for chunk in chunks {
+                emit_vad_chunk(&app, &sid, chunk);
+            }
+        }
+
+        crate::logger::info(
+            "audio",
+            "audio.channels_updated",
+            "Updated active capture channels",
+            Some(serde_json::json!({
+                "captureMic": capture_mic,
+                "captureSystem": capture_system
+            })),
+        );
         Ok(())
     })
     .await

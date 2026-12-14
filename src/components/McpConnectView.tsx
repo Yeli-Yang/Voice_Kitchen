@@ -19,10 +19,13 @@ export function McpConnectView() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useEffect(() => {
-    void bridge.getMcpInstallPaths().then((paths) => {
-      setDataDir(paths.dataDir);
-      setMcpEntry(paths.defaultMcpEntry);
-    });
+    void bridge
+      .getMcpInstallPaths()
+      .then((paths) => {
+        setDataDir(paths.dataDir);
+        setMcpEntry(paths.defaultMcpEntry);
+      })
+      .catch(() => {});
   }, [bridge]);
 
   const defaultMcpPath =
@@ -180,7 +183,7 @@ export function McpConnectView() {
           <div className="p-3 rounded-xl" style={{ background: 'var(--vk-surface-subtle)' }}>
             <div className="font-semibold mb-1">单独实时翻译 · <code>/voice-live-translate</code></div>
             <p style={{ color: 'var(--vk-text-secondary)' }}>
-              仅需实时翻译时可单独调用；若希望在应用内自动直译，也可在「服务与配置 → Model」中配置直连 API 或本地 Ollama。
+              仅需实时翻译时可单独调用；若希望在应用内自动直译，也可在「服务配置 → 大模型」中配置直连 API 或本地 Ollama。
             </p>
           </div>
         </div>

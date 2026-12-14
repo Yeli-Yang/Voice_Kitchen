@@ -159,6 +159,10 @@ body.overlay-body #overlay-root {
   animation: vk-ring-drain 10s linear forwards;
 }
 
+.vk-countdown-ring-paused {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .vk-countdown-ring {
     animation: none;
@@ -347,6 +351,11 @@ button:focus-visible {
 .vk-badge-red {
   background: var(--vk-red-soft);
   color: var(--vk-red);
+}
+
+.vk-badge-orange {
+  background: var(--vk-orange-soft);
+  color: var(--vk-orange);
 }
 
 .vk-badge-indigo {

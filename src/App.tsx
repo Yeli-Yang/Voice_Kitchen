@@ -97,6 +97,7 @@ function DesktopOverlaySync() {
           interimSegments,
           pipelineError: rt.pipelineError,
           retranscribingSessionId: rt.retranscribingSessionId,
+          importingAudio: rt.importingAudio,
           theme: resolveThemeName(app.settings.theme),
         }),
       );

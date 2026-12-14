@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Sparkles,
   Square,
+  Upload,
 } from 'lucide-react';
 import {
   pauseRecordingSession,
@@ -23,6 +24,7 @@ interface StudioControlDockProps {
   liveTranslateEnabled: boolean;
   recordingStatus: 'idle' | 'starting' | 'recording' | 'paused';
   retranscribingSessionId: string | null;
+  importingAudio: boolean;
   summarizingSessionId: string | null;
   sttReady: boolean;
   activeSession?: RecordingSession;
@@ -30,6 +32,7 @@ interface StudioControlDockProps {
   onToggleLiveTranslate: () => void;
   onOpenPiP: () => void;
   onToggleRecord: () => void;
+  onImportAudio: () => void;
   onRetranscribe: () => void;
   onRestorePrevious: () => void;
   onExportWav: () => void;
@@ -42,6 +45,7 @@ export function StudioControlDock({
   liveTranslateEnabled,
   recordingStatus,
   retranscribingSessionId,
+  importingAudio,
   summarizingSessionId,
   sttReady,
   activeSession,
@@ -49,6 +53,7 @@ export function StudioControlDock({
   onToggleLiveTranslate,
   onOpenPiP,
   onToggleRecord,
+  onImportAudio,
   onRetranscribe,
   onRestorePrevious,
   onExportWav,
@@ -60,9 +65,23 @@ export function StudioControlDock({
   );
   const isAnyRetranscribing = Boolean(retranscribingSessionId);
   const isSummarizingCurrent = Boolean(activeSession && summarizingSessionId === activeSession.id);
+  const isAnySummarizing = Boolean(summarizingSessionId);
+  const importDisabled =
+    recordingStatus !== 'idle' || isAnyRetranscribing || isAnySummarizing || importingAudio;
+  const importTitle =
+    recordingStatus !== 'idle'
+      ? '请先停止录音后再导入音频'
+      : importingAudio
+        ? '正在导入音频文件…'
+        : isAnyRetranscribing
+          ? '正在转写中，完成后可导入音频'
+          : isAnySummarizing
+            ? '正在生成总结，完成后可导入音频'
+            : '导入本地 WAV / MP3 录音文件（已配 STT 时自动开始转写）';
   const retranscribeDisabled =
     !activeSession ||
     recordingStatus !== 'idle' ||
+    importingAudio ||
     isAnyRetranscribing ||
     isSummarizingCurrent ||
     !sttReady;
@@ -71,13 +90,15 @@ export function StudioControlDock({
     ? '暂无可重新转写的录音'
     : recordingStatus !== 'idle'
       ? '请先停止录音后再重新转写'
-      : isAnyRetranscribing
-        ? '正在重新转写，请稍候'
-        : isSummarizingCurrent
-          ? '正在生成总结，完成后可重新转写'
-          : !sttReady
-            ? '请先启用并配置 STT 服务'
-            : '使用当前 STT 按双声道重新转写（自动保留撤销备份）';
+      : importingAudio
+        ? '正在导入音频文件，请稍候'
+        : isAnyRetranscribing
+          ? '正在重新转写，请稍候'
+          : isSummarizingCurrent
+            ? '正在生成总结，完成后可重新转写'
+            : !sttReady
+              ? '请先启用并配置 STT 服务'
+              : '使用当前 STT 按双声道重新转写（自动保留撤销备份）';
   return (
     <div
       data-tour="studio-bottom-bar"
@@ -134,9 +155,11 @@ export function StudioControlDock({
           <button
             type="button"
             onClick={() =>
-              void (recordingStatus === 'recording'
-                ? pauseRecordingSession()
-                : resumeRecordingSession())
+              void (
+                recordingStatus === 'recording'
+                  ? pauseRecordingSession()
+                  : resumeRecordingSession()
+              ).catch(() => {})
             }
             className="vk-pressable px-3.5 py-2.5 rounded-full text-xs font-semibold border flex items-center gap-1.5"
             style={{
@@ -160,11 +183,13 @@ export function StudioControlDock({
         )}
         <button
           type="button"
-          disabled={recordingStatus === 'idle' && isAnyRetranscribing}
+          disabled={recordingStatus === 'idle' && (isAnyRetranscribing || importingAudio)}
           title={
-            recordingStatus === 'idle' && isAnyRetranscribing
-              ? '正在重新转写，完成后可开始录音'
-              : undefined
+            recordingStatus === 'idle' && importingAudio
+              ? '正在导入音频文件，完成后可开始录音'
+              : recordingStatus === 'idle' && isAnyRetranscribing
+                ? '正在重新转写，完成后可开始录音'
+                : undefined
           }
           onClick={onToggleRecord}
           className="vk-pressable px-6 py-2.5 rounded-full text-sm font-semibold flex items-center gap-2 shadow-md disabled:opacity-45"
@@ -199,6 +224,17 @@ export function StudioControlDock({
 
       {/* 补救重转与快捷导出组 */}
       <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          disabled={importDisabled}
+          onClick={onImportAudio}
+          className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
+          style={{ borderColor: 'var(--vk-border)' }}
+          title={importTitle}
+        >
+          <Upload className="w-3.5 h-3.5" />
+          {importingAudio ? '导入中…' : '导入'}
+        </button>
         <button
           type="button"
           disabled={retranscribeDisabled}

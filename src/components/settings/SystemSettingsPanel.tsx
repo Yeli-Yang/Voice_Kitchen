@@ -2,6 +2,14 @@ import { useState } from 'react';
 import { motion } from 'motion/react';
 import { getPlatformBridge } from '../../services/platform';
 import { useAppStore } from '../../store/app-store';
+import {
+  clearPersistedAppCache,
+  createInitialAiConfigs,
+  createInitialSearchConfigs,
+  createInitialSttConfigs,
+  DEFAULT_WEB_SEARCH_SETTINGS,
+  getDefaultSttProvider,
+} from '../../store/persistence';
 import { useRuntimeStore } from '../../store/runtime-store';
 import {
   APPLE_SPRING_CRISP,
@@ -17,6 +25,7 @@ export function SystemSettingsPanel() {
   const clearSessions = useAppStore((s) => s.clearSessions);
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
   const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
+  const importingAudio = useRuntimeStore((s) => s.importingAudio);
   const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
   const [shortcutInput, setShortcutInput] = useState(settings.globalShortcut);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -26,7 +35,10 @@ export function SystemSettingsPanel() {
 
   const isMac = bridge.platformName === 'macos';
   const isBusy =
-    recordingStatus !== 'idle' || Boolean(retranscribingSessionId) || Boolean(summarizingSessionId);
+    recordingStatus !== 'idle' ||
+    importingAudio ||
+    Boolean(retranscribingSessionId) ||
+    Boolean(summarizingSessionId);
 
   const executePurgeForUninstall = async () => {
     setConfirmPurge(false);
@@ -37,13 +49,35 @@ export function SystemSettingsPanel() {
     try {
       await bridge.setAutoStart(false).catch(() => {});
       await bridge.purgeAllLocalData?.({ moveAppToTrash: isMac });
-      updateSettings({ autoStart: false });
+      clearPersistedAppCache();
+      useAppStore.setState((prev) => ({
+        sttConfigs: createInitialSttConfigs(bridge.isDesktop),
+        customSttProviders: [],
+        sttFailoverChain: [],
+        activeSttId: getDefaultSttProvider(bridge.isDesktop),
+        aiConfigs: createInitialAiConfigs(),
+        customAiProviders: [],
+        aiFailoverChain: [],
+        searchConfigs: createInitialSearchConfigs(),
+        customSearchProviders: [],
+        searchFailoverChain: [],
+        sessions: [],
+        activeSessionId: null,
+        settings: {
+          ...prev.settings,
+          autoStart: false,
+          glossaryGroups: [],
+          translationAiProviderKey: '',
+          webSearch: { ...DEFAULT_WEB_SEARCH_SETTINGS },
+        },
+      }));
       try {
         window.localStorage?.clear();
         window.sessionStorage?.clear();
       } catch {
         // ignore
       }
+      clearPersistedAppCache();
       clearSessions([]);
       setStatusMsg(
         isMac
@@ -101,6 +135,24 @@ export function SystemSettingsPanel() {
               { value: 'dark', label: '深色' },
             ]}
             onChange={(val) => updateSettings({ theme: val as 'system' | 'light' | 'dark' })}
+          />
+        </div>
+
+        <div
+          onClick={() => updateSettings({ filterFillerWords: !(settings.filterFillerWords ?? true) })}
+          className="flex items-center justify-between gap-3 p-3.5 rounded-xl border cursor-pointer select-none"
+          style={{ borderColor: 'var(--vk-border)' }}
+        >
+          <div>
+            <div className="font-semibold">过滤 STT 语气词</div>
+            <div style={{ color: 'var(--vk-text-secondary)' }}>
+              自动过滤中 / 英 / 日 / 意语中的「嗯、额、um、えーと、ehm」等填充词
+            </div>
+          </div>
+          <AppleSwitch
+            ariaLabel="过滤 STT 语气词"
+            checked={settings.filterFillerWords ?? true}
+            onChange={(val) => updateSettings({ filterFillerWords: val })}
           />
         </div>
 

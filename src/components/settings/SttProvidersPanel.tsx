@@ -182,7 +182,8 @@ export function SttProvidersPanel() {
           lastCheckError: undefined,
         });
         clearProviderVerifyCache('stt', 'local-whisper');
-        setSttFailoverChain(sttFailoverChain.filter((k) => k !== 'local-whisper'));
+        const latestChain = useAppStore.getState().sttFailoverChain;
+        setSttFailoverChain(latestChain.filter((k) => k !== 'local-whisper'));
         setCmdMsg('已卸载本地 Whisper 引擎与模型。');
       })
       .catch((err) => setCmdMsg(err instanceof Error ? err.message : String(err)));
@@ -458,8 +459,9 @@ export function SttProvidersPanel() {
                               lastCheckMessage: '本地 Whisper 安装完成并已就绪',
                               lastCheckError: undefined,
                             });
-                            if (!sttFailoverChain.includes('local-whisper')) {
-                              setSttFailoverChain([...sttFailoverChain, 'local-whisper']);
+                            const latestChain = useAppStore.getState().sttFailoverChain;
+                            if (!latestChain.includes('local-whisper')) {
+                              setSttFailoverChain([...latestChain, 'local-whisper']);
                             }
                             setCmdMsg('本地 Whisper 安装成功，已自动加入 Fallback 链。');
                           }

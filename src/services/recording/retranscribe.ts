@@ -21,6 +21,7 @@ import { executeFailoverChain } from '../failover';
 import { getPlatformBridge } from '../platform';
 import { getEffectiveSttChain } from '../provider-registry';
 import { transcribeAudioChunk } from '../stt';
+import { filterSttFillerWords } from '../stt/filler-filter';
 
 function sliceTrackFallback(
   channel: 'mic' | 'sys',
@@ -54,6 +55,9 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
   if (runtime.recordingStatus !== 'idle') {
     throw new Error('请先停止当前录音，再执行重新转写');
   }
+  if (runtime.importingAudio) {
+    throw new Error('正在导入音频文件，请等待完成后再转写');
+  }
   if (runtime.retranscribingSessionId) {
     throw new Error('已有会话正在重新转写，请稍候完成');
   }
@@ -73,8 +77,13 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
     throw new Error('未找到目标录音会话');
   }
 
+  const isInitialTranscribe = session.segments.length === 0;
+  const actionLabel = isInitialTranscribe ? '转写' : '重新转写';
   runtime.setRetranscribingSessionId(sessionId);
-  runtime.setPipelineStatus('正在读取本地双轨音频准备重新转写…', null);
+  runtime.setPipelineStatus(
+    isInitialTranscribe ? '正在读取本地音频准备转写…' : '正在读取本地双轨音频准备重新转写…',
+    null,
+  );
   try {
     let micTrack: Float32Array = new Float32Array(0);
     let sysTrack: Float32Array = new Float32Array(0);
@@ -175,7 +184,7 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
           doneCount += 1;
           continue;
         }
-        runtime.setPipelineStatus(`正在重新转写（${doneCount + 1}/${allJobs.length}）…`);
+        runtime.setPipelineStatus(`正在${actionLabel}（${doneCount + 1}/${allJobs.length}）…`);
         const sliceWav = encodeMono16kWav(item.samples, 16000);
         const { result: res, used: usedStt } = await executeFailoverChain({
           items: sttChain,
@@ -197,6 +206,14 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
         });
         doneCount += 1;
         if (!res.text) continue;
+        const cleanedText =
+          (state.settings.filterFillerWords ?? true)
+            ? filterSttFillerWords(res.text, {
+                language: session.sourceLanguage,
+                detectedLanguage: res.detectedLanguage,
+              })
+            : res.text.trim();
+        if (!cleanedText) continue;
 
         const role: 'me' | 'remote' = item.channel === 'sys' ? 'remote' : 'me';
         const finalSpeakerId = role === 'remote' ? 'remote' : 'me';
@@ -205,7 +222,7 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
 
         const reSegLang: SupportedLanguageCode =
           res.detectedLanguage ??
-          detectTextLanguage(res.text) ??
+          detectTextLanguage(cleanedText) ??
           (session.sourceLanguage === 'auto' ? session.targetLanguage : session.sourceLanguage);
         results.push({
           id: `seg-re-${Date.now()}-${myIdx}`,
@@ -214,7 +231,7 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
           speakerRole: role,
           startMs: item.startMs,
           endMs: item.endMs,
-          text: res.text,
+          text: cleanedText,
           language: reSegLang,
           provider: usedStt.key,
         });
@@ -227,13 +244,13 @@ export async function retranscribeSession(sessionId: string): Promise<number> {
       throw new Error('重新转写未识别出有效文字，已自动保留原有转写稿');
     }
 
-    useAppStore.getState().replaceSessionSegments(sessionId, results, true);
+    useAppStore.getState().replaceSessionSegments(sessionId, results, !isInitialTranscribe);
     await persistSessionById(sessionId, bridge);
-    runtime.setPipelineStatus(`重新转写完成，共生成 ${results.length} 条转写`, null);
+    runtime.setPipelineStatus(`${actionLabel}完成，共生成 ${results.length} 条转写`, null);
     return results.length;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    runtime.setPipelineStatus(null, `重新转写失败：${msg}`);
+    runtime.setPipelineStatus(null, `${actionLabel}失败：${msg}`);
     throw err;
   } finally {
     useRuntimeStore.getState().setRetranscribingSessionId(null);

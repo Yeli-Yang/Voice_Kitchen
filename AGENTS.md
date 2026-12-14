@@ -30,4 +30,8 @@ description: Voice Kitchen 项目专属架构边界、数据契约、文案锁�
 ## 4. 构建、验证与版本同步
 - **Windows PATH**：Shell 找不到 `npm`/`cargo` 时，前置 `C:\Program Files\nodejs` 与 `$env:USERPROFILE\.cargo\bin`。
 - **验证并发**：同时跑 Vite 与 Cargo 重编译时，控制 `concurrency: 2`、`timeoutSec: 120`；完整校验覆盖 `npm run typecheck`、`npm run mcp:build && npm test`、`npm run build:web`、`cargo test --manifest-path src-tauri/Cargo.toml --lib`。
+- **发版前文档与打包信息必查**：每次功能大改或打包发版前，必须同步核查并更新：
+  1. GitHub `README.md`（功能列表、使用说明、架构与安装/卸载指引、演示链接与限制说明，杜绝过时描述）；
+  2. 打包配置与元数据（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Info.plist`、`src-tauri/nsis/hooks.nsh`、构建脚本与产物命名）；
+  3. 更新日志与配套文档（`CHANGELOG.md`、`Install_for_Agent.md`、`skills/`），确保未发布提交与新增功能完整归档。
 - **发版纪律**：未经用户明确要求不改版本号、不提交、不推送。发版需同步全部 12 处版本号：`package.json`、`package-lock.json`、`mcp-server/package.json`、`mcp-server/package-lock.json`、`mcp-server/src/index.ts`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json`、`src/services/updater.ts`、`Install_for_Agent.md`、`README.md`、`CHANGELOG.md`。

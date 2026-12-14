@@ -33,6 +33,8 @@ interface RuntimeState {
   setPipelineStatus: (message: string | null, error?: string | null) => void;
   retranscribingSessionId: string | null;
   setRetranscribingSessionId: (sessionId: string | null) => void;
+  importingAudio: boolean;
+  setImportingAudio: (importing: boolean) => void;
   summarizingSessionId: string | null;
   summarizingTemplateId: string | null;
   summarizingTargetLanguage: SupportedLanguageCode | null;
@@ -96,6 +98,8 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
     })),
   retranscribingSessionId: null,
   setRetranscribingSessionId: (retranscribingSessionId) => set({ retranscribingSessionId }),
+  importingAudio: false,
+  setImportingAudio: (importingAudio) => set({ importingAudio }),
   summarizingSessionId: null,
   summarizingTemplateId: null,
   summarizingTargetLanguage: null,
@@ -139,6 +143,7 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
       micLevel: 0,
       sysLevel: 0,
       interimSegments: {},
+      importingAudio: false,
       pipelineMessage: null,
     }),
 }));

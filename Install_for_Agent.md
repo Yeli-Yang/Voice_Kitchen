@@ -9,7 +9,7 @@ license: MIT
 compatibility: Windows 10/11 (x64), macOS 14.2+ (arm64/x64), Node.js >= 20 (MCP/Web/source build), Rust stable (source desktop build only).
 metadata:
   author: Yeli-Yang
-  version: "1.4.7"
+  version: "1.4.8"
   repo: "https://github.com/Yeli-Yang/Voice_Kitchen"
   raw_url: "https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/main/Install_for_Agent.md"
   releases_api: "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest"
@@ -42,13 +42,13 @@ Always default to these stable, OS-idiomatic locations unless the user explicitl
 | Component | Windows (Recommended) | macOS (Recommended) | Notes |
 | :--- | :--- | :--- | :--- |
 | **Installer Download** | `%USERPROFILE%\Downloads\` | `~/Downloads/` | Temporary; safe to delete after install |
-| **Desktop App Binary** | `%LOCALAPPDATA%\VoiceKitchen\` (NSIS default) | `/Applications/VoiceKitchen.app` | Standard per-user (Win) / Applications (macOS) |
+| **Desktop App Binary** | `C:\Program Files\VoiceKitchen\` (NSIS `perMachine` default) | `/Applications/VoiceKitchen.app` | Logs at `<InstallDir>\logs\latest.log` (Win) or App Support (macOS) |
 | **Local MCP Server** | `%LOCALAPPDATA%\VoiceKitchen\mcp\` | `~/Library/Application Support/VoiceKitchen/mcp/` | Must be a permanent absolute path; never `/tmp` |
 | **Shared Session Data** | `%APPDATA%\VoiceKitchen\sessions\` | `~/Library/Application Support/VoiceKitchen/sessions/` | Shared by Desktop App & MCP; override via `VOICE_KITCHEN_DATA_DIR` |
 | **User Exported Files** | `%USERPROFILE%\Documents\VoiceKitchen Exports\` | `~/Documents/VoiceKitchen Exports/` | WAV / MD / PDF deliverables; **100% preserved on uninstall** |
 | **Source Repo (if needed)** | `%USERPROFILE%\Projects\Voice_Kitchen` | `~/Projects/Voice_Kitchen` | Only needed for source builds or Cloudflare Workers deploy |
 
-### Agent Skills Target Directories (for `voice-summary` & `voice-live-translate`)
+### Agent Skills Target Directories (for `voice-kitchen`, `voice-summary` & `voice-live-translate`)
 
 Install each skill as `<skills_dir>/<skill-name>/SKILL.md` (preserving folder name = frontmatter `name`):
 
@@ -63,7 +63,7 @@ Install each skill as `<skills_dir>/<skill-name>/SKILL.md` (preserving folder na
 
 | User Goal | Optimal Method (Default) | Fallback Method (Only When Needed) |
 | :--- | :--- | :--- |
-| **Install Desktop App** | **Task 1A**: Download prebuilt Release installer (`.exe` / `.dmg`) + verify `SHA256SUMS.txt`. Already bundles static `whisper-cli` + `ggml-base-q5_1.bin` (`<200 MB`). | **Task 1B**: Build from source (only if user explicitly requests custom code/build). |
+| **Install Desktop App** | **Task 1A**: Download lightweight prebuilt Release installer (`.exe` / `.dmg`) + verify `SHA256SUMS.txt`. Offline Whisper engine & model are downloaded on-demand in-app (`服务配置 → 语音转文字 → 本地 Whisper`). | **Task 1B**: Build from source (only if user explicitly requests custom code/build). |
 | **Setup Local MCP & Skills** | **Task 2A**: Download `voice-kitchen-mcp-v*.zip` from Release → verify SHA-256 → extract to canonical MCP dir → `npm ci --omit=dev` → register absolute path. No repo clone or TypeScript build needed. | **Task 2B**: Build `mcp-server/` from cloned repo if user already cloned it. |
 | **Deploy Web / PWA** | **Task 3A (Cloudflare Workers with `/api/proxy`)**: Clone repo → `npm ci && npm run build:web` → `npx wrangler deploy` (uses `wrangler.jsonc` + `cloudflare/worker.ts`).<br>**Task 3B (Static Hosts: Pages / Vercel / Netlify / Nginx)**: Download `voice-kitchen-web-v*.zip` → verify SHA-256 → extract & deploy directly (no Node build needed). | Build `dist/` from source (`npm ci && npm run build:web`) and upload `dist/`. |
 | **Clean Uninstall** | **Task 4**: OS-native pure uninstall (preserves `VoiceKitchen Exports/`). | Manual cleanup snippet for macOS if app was dragged to Trash directly. |
@@ -98,7 +98,7 @@ done
 
 ## Task 1: Install Desktop App (Windows & macOS 14.2+)
 
-### Option 1A: Prebuilt Release Installer (Recommended — Fastest, Complete Offline Whisper)
+### Option 1A: Prebuilt Release Installer (Recommended — Lightweight Main Package + On-Demand Offline Whisper)
 
 Release asset naming convention:
 - Windows x64: `VoiceKitchen_*_x64-setup.exe`
@@ -164,22 +164,21 @@ git clone https://github.com/Yeli-Yang/Voice_Kitchen.git
 cd Voice_Kitchen
 npm ci
 npm --prefix mcp-server ci && npm run mcp:build
-npm run fetch:whisper
 npm run typecheck && npm test
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 npm run build:tauri
 ```
-> **Important Note on Source Builds**: `npm run fetch:whisper` downloads and verifies `ggml-base-q5_1.bin` only. To enable built-in `local-whisper` in a source build, also compile/place static `whisper-cli` (from `whisper.cpp` v1.7.6) into `src-tauri/resources/binaries/` (or ensure `whisper-cli` is on `PATH`). Prebuilt Release installers already bundle both.
+> **Offline Local Whisper Note**: Desktop installers are lightweight and do not embed `whisper-cli` or `ggml-base-q5_1.bin`. Users enable offline transcription inside the app via **「服务配置 → 语音转文字 → 本地 Whisper → 一键下载安装」** (fetches `voice-kitchen-whisper-*.zip` + HuggingFace/`hf-mirror.com` model).
 
 ### Verify (Task 1)
-- Confirm installer size (`< 200 MB`) and `SHA-256 VERIFIED` against `SHA256SUMS.txt`.
+- Confirm installer downloads cleanly and `SHA-256 VERIFIED` against `SHA256SUMS.txt`.
 - Inform user of first-launch unsigned-binary notice:
   - **Windows SmartScreen**: Click **More info → Run anyway**.
   - **macOS Gatekeeper**: Open **System Settings → Privacy & Security → Open Anyway**.
 - Inform user of audio permissions (NO virtual audio driver required on either OS):
   - **Windows**: Native WASAPI Loopback works out of the box.
   - **macOS 14.2+**: Native Core Audio Process Tap — grant **Microphone** and **System Audio Recording Only** when prompted (no BlackHole, no Screen Recording permission needed).
-- Remind user: Desktop defaults to built-in offline **Local Whisper** (zero API keys required, supports local streaming subtitles) and opens an interactive 9-step beginner tour on first launch.
+- Remind user: Fresh installs start with empty Fallback chains (zero forced defaults); users can record 16kHz dual-track WAV or import WAV/MP3 immediately, enable offline **Local Whisper** in one click, or configure any cloud STT/Model provider.
 
 ---
 
@@ -256,11 +255,12 @@ If the user already cloned `Voice_Kitchen`, run `npm --prefix mcp-server ci && n
      }
      ```
 2. **Copy companion skills** into the user's active agent skills directory (see Section 2):
+   - `<INSTALL_DIR>/skills/voice-kitchen/SKILL.md` → `<SKILLS_DIR>/voice-kitchen/SKILL.md` *(recommended unified workflow)*
    - `<INSTALL_DIR>/skills/voice-summary/SKILL.md` → `<SKILLS_DIR>/voice-summary/SKILL.md`
    - `<INSTALL_DIR>/skills/voice-live-translate/SKILL.md` → `<SKILLS_DIR>/voice-live-translate/SKILL.md`
 
 ### Verify (Task 2 — Mandatory Smoke Test)
-Run this JSON-RPC stdio smoke test and confirm all **7 tools** are listed (`list_recordings`, `get_transcript`, `get_audio_path`, `list_templates`, `save_summary`, `get_pending_segments`, `push_live_translations`):
+Run this JSON-RPC stdio smoke test and confirm all **8 tools** are listed (`list_recordings`, `get_transcript`, `get_audio_path`, `list_templates`, `save_summary`, `get_pending_segments`, `wait_for_pending_segments`, `push_live_translations`):
 ```bash
 node -e '
 const { spawn } = require("node:child_process");
@@ -269,7 +269,7 @@ const p = spawn("node", [entry], { stdio: ["pipe", "pipe", "pipe"] });
 let out = "";
 p.stdout.on("data", d => {
   out += d.toString();
-  if (out.includes("push_live_translations")) { console.log("MCP OK: 7 tools verified"); p.kill(); process.exit(0); }
+  if (out.includes("wait_for_pending_segments") && out.includes("push_live_translations")) { console.log("MCP OK: 8 tools verified"); p.kill(); process.exit(0); }
 });
 p.stderr.on("data", d => process.stderr.write(d));
 p.stdin.write(JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"verify",version:"1.0"}}})+"\n");
@@ -317,15 +317,15 @@ Either download & verify `voice-kitchen-web-v*.zip` from latest Release and extr
 
 All exported user files (`~/Documents/VoiceKitchen Exports/` and any user-saved `.wav`, `.md`, `.pdf`) are **always preserved**.
 
-- **Windows**: Uninstall **VoiceKitchen** via `Settings → Apps → Installed apps`. The NSIS post-uninstall hook (`NSIS_HOOK_POSTUNINSTALL`) automatically removes the app, bundled Whisper model, `HKCU\...\Run\VoiceKitchen` autostart key, and `%APPDATA%\VoiceKitchen` / `%LOCALAPPDATA%\com.voicekitchen.desktop` / `%APPDATA%\com.voicekitchen.desktop`.
-- **macOS**: Open Voice Kitchen → `服务与配置 → 系统` → click **「一键纯净卸载」** (disables LaunchAgent autostart, clears `~/Library/` app data/caches/keys, and moves `/Applications/VoiceKitchen.app` to Trash).
+- **Windows**: Uninstall **VoiceKitchen** via `Settings → Apps → Installed apps`. The NSIS post-uninstall hook (`NSIS_HOOK_POSTUNINSTALL`) automatically removes `C:\Program Files\VoiceKitchen`, `HKCU\...\Run\VoiceKitchen` autostart key, and (upon confirmation) `%APPDATA%\VoiceKitchen`, `%LOCALAPPDATA%\VoiceKitchen` (MCP dir), `%LOCALAPPDATA%\com.voicekitchen.desktop`, and `%APPDATA%\com.voicekitchen.desktop`.
+- **macOS**: Open Voice Kitchen → bottom-left **「设置」** icon → click **「一键纯净卸载」** (disables LaunchAgent autostart, clears `~/Library/` app data/caches/keys, and moves `/Applications/VoiceKitchen.app` to Trash).
   - If the user already dragged `.app` to Trash manually, offer this cleanup command (after confirmation):
     ```bash
     rm -rf ~/Library/Application\ Support/VoiceKitchen ~/Library/Application\ Support/com.voicekitchen.desktop ~/Library/Caches/com.voicekitchen.desktop ~/Library/WebKit/com.voicekitchen.desktop ~/Library/LaunchAgents/*VoiceKitchen*.plist
     ```
 - **Optional MCP & Skills Cleanup** (if Task 2 was installed):
   - Remove MCP registration (`claude mcp remove voice-kitchen` or delete `voice-kitchen` from `.mcp.json`).
-  - Delete `<INSTALL_DIR>` (canonical MCP dir) and `<SKILLS_DIR>/voice-summary` + `<SKILLS_DIR>/voice-live-translate`.
+  - Delete `<INSTALL_DIR>` (canonical MCP dir) and `<SKILLS_DIR>/voice-kitchen`, `<SKILLS_DIR>/voice-summary`, `<SKILLS_DIR>/voice-live-translate`.
 
 ---
 
@@ -343,10 +343,10 @@ All exported user files (`~/Documents/VoiceKitchen Exports/` and any user-saved 
 
 ## Product Reference (for Usage Q&A)
 
-- **Decoupled 3-Subsystem Architecture**: Recording, STT, and AI/Web Search are fully independent. Users can record lossless WAV with zero configuration, then re-transcribe or re-summarize anytime.
-- **Auto-Join Fallback Chain**: Every verified STT, AI, native web search, or external search provider automatically appends to its Fallback chain in configuration order (`main` → `fallback：1 / 2…`). Each provider detail page includes a **「清空配置」** reset button.
-- **STT Defaults & Streaming**: Desktop defaults to built-in offline **Local Whisper** (zero key, supports local incremental streaming subtitles); Web defaults to **Azure China** (supports dual-track true streaming). Also supports Azure Global, faster-whisper, Groq, OpenAI, xAI Grok Voice, ElevenLabs, Mistral, DeepInfra, iFlytek, Doubao, Tencent, Qwen-Audio, Qwen3-ASR, local-command, and custom OpenAI-compatible endpoints.
-- **AI & Web Search**: Supports OpenAI, Claude, Gemini, DeepSeek, Qwen, Zhipu, Ollama, Claude Code MCP, and unified custom OpenAI/Claude endpoints. AI list badges indicate native **联网搜索** and **音频多模态** support; web search unifies **AI 原生联网** + external engines (Bocha, Tavily, Brave, Exa, SearXNG).
-- **Languages (4)**: `zh-CN`, `en-US`, `it-IT`, `ja-JP`.
+- **Decoupled 3-Subsystem Architecture & Audio Import**: Recording, STT, and Model/Web Search are fully independent. Users can record 16kHz dual-track WAV with zero configuration, switch `双轨 / 仅麦克风 / 仅系统音` live mid-recording, or import external `.wav` / `.mp3` files (auto-transcribing when STT is configured), then re-transcribe or re-summarize anytime.
+- **Auto-Join Fallback Chain**: Fresh installs start with empty Fallback chains; every verified STT, Model, native web search, or external search provider automatically appends to its Fallback chain in configuration order (`main` → `fallback：1 / 2…`). Each provider detail page includes a **「清空配置」** reset button.
+- **STT & Multilingual Filler Filter**: Desktop supports on-demand one-click offline **Local Whisper** (incremental local streaming subtitles); cloud STT supports Azure China/Global (dual-track true streaming + `PhraseListGrammar`), faster-whisper (HTTP Endpoint), Groq, OpenAI, xAI Grok Voice, ElevenLabs, Mistral, DeepInfra, iFlytek, Doubao, Tencent, Qwen-Audio, Qwen3-ASR, Wanwu-STT, local-command, and custom OpenAI-compatible endpoints. Includes built-in multilingual filler-word filtering (`zh/en/it/ja`, toggleable in `设置`).
+- **Model & Web Search**: Supports OpenAI, Claude, Gemini, DeepSeek, Qwen-Omni, Groq, xAI Grok, Mistral, Wanwu, Ollama, MCP, and unified custom OpenAI/Claude endpoints. Supports streaming adaptive mono MP3 audio direct-upload up to 2 hours (`<25 MB` peak RAM). Web search unifies **Model 原生联网** + external engines (Bocha, Tavily, Brave, Querit, SearXNG).
+- **Languages (`auto` + 4)**: `auto`, `zh-CN`, `en-US`, `it-IT`, `ja-JP`.
 - **Locked Export Formats**: Audio `.wav` | Transcript `.md` | Summary `.pdf` (Desktop default: `Documents/VoiceKitchen Exports/`).
 - **Desktop Controls**: Global shortcut `Ctrl+Shift+R` (Win) / `Cmd+Shift+R` (macOS), autostart, minimize to tray, always-on-top floating pill, and SHA-256 verified in-app updates.

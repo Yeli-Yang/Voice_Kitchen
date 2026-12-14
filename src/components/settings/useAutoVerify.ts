@@ -171,10 +171,19 @@ export function useSttAutoVerify(params: {
     };
   }, [providerKey]);
 
+  const shouldSkipQwenDiscovery = (() => {
+    if (baseId !== 'qwen3-asr') return false;
+    const ep = config.endpoint.trim();
+    if (/^wss?:\/\//i.test(ep)) return true;
+    const isDashscope = !ep || /dashscope\.aliyuncs\.com/i.test(ep);
+    return isDashscope && !config.apiKey.trim();
+  })();
+
   const runDiscovery = useCallback(async (): Promise<string | null> => {
     if (!meta.supportsModelDiscovery) return null;
     if (baseId === 'local-whisper' && !bridge.isDesktop) return null;
     if (meta.requiresKey && !config.apiKey.trim()) return null;
+    if (shouldSkipQwenDiscovery) return null;
     if (baseId === 'custom-api' && !isLikelyCompleteEndpointUrl(config.endpoint)) return null;
     if (baseId === 'faster-whisper' && !isLikelyCompleteEndpointUrl(config.endpoint)) return null;
 
@@ -208,13 +217,14 @@ export function useSttAutoVerify(params: {
     } finally {
       if (discoverSeqRef.current === mySeq) setDiscovering(false);
     }
-  }, [providerKey, baseId, config, credFp, meta.supportsModelDiscovery, meta.requiresKey, bridge, patchConfig]);
+  }, [providerKey, baseId, config, credFp, meta.supportsModelDiscovery, meta.requiresKey, shouldSkipQwenDiscovery, bridge, patchConfig]);
 
   // 自动拉取可用语音模型列表
   useEffect(() => {
     if (!meta.supportsModelDiscovery) return;
     if (baseId === 'local-whisper' && !bridge.isDesktop) return;
     if (meta.requiresKey && !config.apiKey.trim()) return;
+    if (shouldSkipQwenDiscovery) return;
     if (baseId === 'custom-api' && !isLikelyCompleteEndpointUrl(config.endpoint)) return;
     if (baseId === 'faster-whisper' && !isLikelyCompleteEndpointUrl(config.endpoint)) return;
     if (sttDiscoveryFingerprints.get(providerKey) === credFp) return;
@@ -224,7 +234,7 @@ export function useSttAutoVerify(params: {
     }, 650);
 
     return () => clearTimeout(timer);
-  }, [providerKey, baseId, credFp, config.apiKey, config.endpoint, meta.supportsModelDiscovery, meta.requiresKey, bridge.isDesktop, runDiscovery]);
+  }, [providerKey, baseId, credFp, config.apiKey, config.endpoint, meta.supportsModelDiscovery, meta.requiresKey, shouldSkipQwenDiscovery, bridge.isDesktop, runDiscovery]);
 
   const runCheck = useCallback(async () => {
     // local-command 需要系统弹窗确认，不自动后台执行任意命令

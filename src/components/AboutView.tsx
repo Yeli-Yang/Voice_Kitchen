@@ -56,10 +56,13 @@ export function AboutView() {
     : '尚未检查';
 
   const handleCopyRepo = () => {
-    void navigator.clipboard?.writeText(GITHUB_REPO_URL).then(() => {
-      setCopiedUrl(true);
-      setTimeout(() => setCopiedUrl(false), 1800);
-    });
+    void navigator.clipboard
+      ?.writeText(GITHUB_REPO_URL)
+      .then(() => {
+        setCopiedUrl(true);
+        setTimeout(() => setCopiedUrl(false), 1800);
+      })
+      .catch(() => {});
   };
 
   return (

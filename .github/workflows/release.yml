@@ -172,7 +172,7 @@ jobs:
 
           mkdir -p checksum-staging
           cp "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" checksum-staging/
-          gh release download "$TAG" -p "*.exe" -p "*.dmg" --dir checksum-staging
+          gh release download "$TAG" -p "*.exe" -p "*.dmg" -p "voice-kitchen-whisper-*.zip" --dir checksum-staging
           (cd checksum-staging && sha256sum * > ../SHA256SUMS.txt)
 
       - name: Upload Web, MCP & checksums and publish Release notes

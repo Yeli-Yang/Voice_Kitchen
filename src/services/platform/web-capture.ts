@@ -63,6 +63,7 @@ export function createWebCaptureController() {
   let sysStream: MediaStream | null = null;
   let micSourceNode: MediaStreamAudioSourceNode | null = null;
   let micCompressorNode: DynamicsCompressorNode | null = null;
+  let sysSourceNode: MediaStreamAudioSourceNode | null = null;
   let sysGainNode: GainNode | null = null;
   let sysCompressorNode: DynamicsCompressorNode | null = null;
   let sysCurrentGain = 1.8;
@@ -71,6 +72,10 @@ export function createWebCaptureController() {
   let workletNode: AudioWorkletNode | null = null;
   let stopping = false;
   let micReconnecting = false;
+  let captureMicEnabled = false;
+  let captureSystemEnabled = false;
+  let hasSystemTrack = false;
+  let allowEchoGate = false;
   let activeMicDeviceId = '';
   let deviceChangeTimer: ReturnType<typeof setTimeout> | null = null;
   let onDeviceChangeListener: (() => void) | null = null;
@@ -232,6 +237,220 @@ export function createWebCaptureController() {
     }
   };
 
+  const bindMicTrackEvents = (stream: MediaStream) => {
+    const track = stream.getAudioTracks()[0];
+    if (!track) return;
+    activeMicDeviceId = track.getSettings().deviceId ?? '';
+    track.onended = () => {
+      if (!stopping && captureMicEnabled) {
+        void reconnectMicStream('麦克风设备已断开或切换');
+      }
+    };
+  };
+
+  const reconnectMicStream = async (reason: string) => {
+    if (stopping || micReconnecting || !audioCtx || !mergerNode || !captureMicEnabled) return;
+    micReconnecting = true;
+    savedOnStatus?.(`${reason}，正在自动无缝重连麦克风…`);
+    try {
+      const nextStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      if (stopping || !audioCtx || !mergerNode) {
+        nextStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      const nextTrack = nextStream.getAudioTracks()[0];
+      const nextLabel = nextTrack?.label || '新默认麦克风';
+      micSourceNode?.disconnect();
+      micStream?.getTracks().forEach((t) => {
+        t.onended = null;
+        t.stop();
+      });
+      micStream = nextStream;
+      micSourceNode = audioCtx.createMediaStreamSource(nextStream);
+      if (micCompressorNode) {
+        micSourceNode.connect(micCompressorNode);
+      } else {
+        micSourceNode.connect(mergerNode, 0, 0);
+      }
+      bindMicTrackEvents(nextStream);
+      savedOnStatus?.(`麦克风已自动重连至：${nextLabel}（录音未中断）`);
+    } catch (err) {
+      savedOnError?.(
+        `麦克风自动重连失败（${err instanceof Error ? err.message : String(err)}），请检查系统默认输入设备`,
+      );
+    } finally {
+      micReconnecting = false;
+    }
+  };
+
+  const attachMicCapture = async () => {
+    if (!audioCtx || !mergerNode) return;
+    if (micStream && micStream.getAudioTracks().some((t) => t.readyState === 'live')) {
+      return;
+    }
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    if (stopping || !audioCtx || !mergerNode) {
+      micStream.getTracks().forEach((t) => t.stop());
+      micStream = null;
+      return;
+    }
+    micSourceNode?.disconnect();
+    micSourceNode = audioCtx.createMediaStreamSource(micStream);
+    // 麦克风串联温和防爆音软限幅器，保护近距离大声插话不削波
+    if (!micCompressorNode) {
+      const micComp = audioCtx.createDynamicsCompressor();
+      micComp.threshold.value = -16;
+      micComp.knee.value = 14;
+      micComp.ratio.value = 3;
+      micComp.attack.value = 0.004;
+      micComp.release.value = 0.1;
+      micCompressorNode = micComp;
+      micComp.connect(mergerNode, 0, 0);
+    }
+    micSourceNode.connect(micCompressorNode);
+    bindMicTrackEvents(micStream);
+
+    if (!onDeviceChangeListener && navigator.mediaDevices?.addEventListener) {
+      onDeviceChangeListener = () => {
+        if (stopping || !captureMicEnabled) return;
+        if (deviceChangeTimer) clearTimeout(deviceChangeTimer);
+        deviceChangeTimer = setTimeout(() => {
+          void (async () => {
+            if (stopping || !captureMicEnabled) return;
+            const curTrack = micStream?.getAudioTracks()[0];
+            if (!curTrack || curTrack.readyState === 'ended') {
+              await reconnectMicStream('检测到耳机/麦克风设备变更');
+              return;
+            }
+            const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+            const inputs = devices.filter((d) => d.kind === 'audioinput');
+            const stillPresent =
+              !activeMicDeviceId ||
+              inputs.length === 0 ||
+              inputs.some((d) => d.deviceId === activeMicDeviceId);
+            if (!stillPresent) {
+              await reconnectMicStream('当前耳机/麦克风已拔出');
+            } else if (
+              inputs.length > 0 &&
+              inputs[0].deviceId &&
+              activeMicDeviceId &&
+              inputs[0].deviceId !== activeMicDeviceId
+            ) {
+              await reconnectMicStream('检测到新默认输入设备');
+            }
+          })();
+        }, 450);
+      };
+      navigator.mediaDevices.addEventListener('devicechange', onDeviceChangeListener);
+    }
+  };
+
+  const attachSystemCapture = async (strict: boolean) => {
+    if (!audioCtx || !mergerNode) return;
+    if (hasSystemTrack && sysStream && sysStream.getAudioTracks().some((t) => t.readyState === 'live')) {
+      return;
+    }
+    try {
+      const streamlinedDisplayOptions = {
+        video: { displaySurface: 'monitor' },
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          suppressLocalAudioPlayback: false,
+        },
+        systemAudio: 'include',
+        surfaceSwitching: 'include',
+        selfBrowserSurface: 'exclude',
+        monitorTypeSurfaces: 'include',
+        preferCurrentTab: false,
+      } as DisplayMediaStreamOptions & Record<string, unknown>;
+      let pickedStream: MediaStream;
+      try {
+        pickedStream = await navigator.mediaDevices.getDisplayMedia(streamlinedDisplayOptions);
+      } catch (err) {
+        const name = err instanceof Error ? err.name : '';
+        if (name === 'TypeError' || name === 'OverconstrainedError') {
+          pickedStream = await navigator.mediaDevices.getDisplayMedia({
+            audio: true,
+            video: true,
+          });
+        } else {
+          throw err;
+        }
+      }
+      pickedStream.getVideoTracks().forEach((t) => t.stop());
+      if (stopping || !audioCtx || !mergerNode) {
+        pickedStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      const sysAudioTracks = pickedStream.getAudioTracks();
+      if (sysAudioTracks.length > 0) {
+        sysSourceNode?.disconnect();
+        sysStream?.getTracks().forEach((t) => {
+          t.onended = null;
+          t.stop();
+        });
+        sysStream = pickedStream;
+        const sysSrc = audioCtx.createMediaStreamSource(pickedStream);
+        // 为浏览器系统内录串联 80Hz 高通 + 2.8kHz 人声临场感提升 + 自适应 AGC + 广播级软压缩限幅
+        const sysHpf = audioCtx.createBiquadFilter();
+        sysHpf.type = 'highpass';
+        sysHpf.frequency.value = 80;
+        const sysPresence = audioCtx.createBiquadFilter();
+        sysPresence.type = 'peaking';
+        sysPresence.frequency.value = 2800;
+        sysPresence.Q.value = 1.0;
+        sysPresence.gain.value = 2.5;
+        const gainNode = audioCtx.createGain();
+        sysCurrentGain = 1.8;
+        gainNode.gain.value = sysCurrentGain;
+        const comp = audioCtx.createDynamicsCompressor();
+        comp.threshold.value = -24;
+        comp.knee.value = 18;
+        comp.ratio.value = 4;
+        comp.attack.value = 0.005;
+        comp.release.value = 0.12;
+        sysSrc.connect(sysHpf);
+        sysHpf.connect(sysPresence);
+        sysPresence.connect(gainNode);
+        gainNode.connect(comp);
+        comp.connect(mergerNode, 0, 1);
+        sysSourceNode = sysSrc;
+        sysGainNode = gainNode;
+        sysCompressorNode = comp;
+        hasSystemTrack = true;
+        sysAudioTracks[0].onended = () => {
+          if (!stopping) {
+            hasSystemTrack = false;
+            savedOnStatus?.(
+              '浏览器系统音频共享已停止，当前继续录制麦克风；如需恢复系统内录请重新切换或共享。',
+            );
+          }
+        };
+      } else {
+        pickedStream.getTracks().forEach((t) => t.stop());
+        const noAudioMsg =
+          '未检测到系统音频轨道（请在共享窗口底部开启「分享系统音频」）。';
+        if (strict) {
+          throw new Error(noAudioMsg);
+        }
+        savedOnError?.(`${noAudioMsg}本次将仅录制麦克风。`);
+      }
+    } catch (err) {
+      if (strict) {
+        throw err instanceof Error
+          ? err
+          : new Error('未完成浏览器系统音频共享，已保留原采集模式');
+      }
+      // 首次启动时用户取消或浏览器不支持系统音共享时，自动降级为仅麦克风录音
+    }
+  };
+
   return {
     async start(options: {
       sessionId: string;
@@ -249,6 +468,10 @@ export function createWebCaptureController() {
       activeSessionId = options.sessionId;
       stopping = false;
       micReconnecting = false;
+      captureMicEnabled = options.captureMic;
+      captureSystemEnabled = options.captureSystem;
+      hasSystemTrack = false;
+      allowEchoGate = options.echoGateEnabled ?? true;
       activeMicDeviceId = '';
       savedOnChunk = options.onChunk;
       savedOnPcmFrame = options.onPcmFrame ?? null;
@@ -296,7 +519,6 @@ export function createWebCaptureController() {
 
       audioCtx = new AudioContext({ sampleRate: 48000 });
       capturedSampleRate = audioCtx.sampleRate || 48000;
-      let hasSystemTrack = false;
       try {
         if (audioCtx.state === 'suspended') {
           await audioCtx.resume();
@@ -304,198 +526,34 @@ export function createWebCaptureController() {
         const merger = audioCtx.createChannelMerger(2);
         mergerNode = merger;
 
-        const bindMicTrackEvents = (stream: MediaStream) => {
-          const track = stream.getAudioTracks()[0];
-          if (!track) return;
-          activeMicDeviceId = track.getSettings().deviceId ?? '';
-          track.onended = () => {
-            if (!stopping) {
-              void reconnectMicStream('麦克风设备已断开或切换');
-            }
-          };
-        };
-
-        const reconnectMicStream = async (reason: string) => {
-          if (stopping || micReconnecting || !audioCtx || !mergerNode || !options.captureMic) return;
-          micReconnecting = true;
-          savedOnStatus?.(`${reason}，正在自动无缝重连麦克风…`);
-          try {
-            const nextStream = await navigator.mediaDevices.getUserMedia({
-              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-            });
-            if (stopping || !audioCtx || !mergerNode) {
-              nextStream.getTracks().forEach((t) => t.stop());
-              return;
-            }
-            const nextTrack = nextStream.getAudioTracks()[0];
-            const nextLabel = nextTrack?.label || '新默认麦克风';
-            micSourceNode?.disconnect();
-            micStream?.getTracks().forEach((t) => {
-              t.onended = null;
-              t.stop();
-            });
-            micStream = nextStream;
-            micSourceNode = audioCtx.createMediaStreamSource(nextStream);
-            if (micCompressorNode) {
-              micSourceNode.connect(micCompressorNode);
-            } else {
-              micSourceNode.connect(mergerNode, 0, 0);
-            }
-            bindMicTrackEvents(nextStream);
-            savedOnStatus?.(`麦克风已自动重连至：${nextLabel}（录音未中断）`);
-          } catch (err) {
-            savedOnError?.(
-              `麦克风自动重连失败（${err instanceof Error ? err.message : String(err)}），请检查系统默认输入设备`,
-            );
-          } finally {
-            micReconnecting = false;
-          }
-        };
-
         if (options.captureMic) {
-          micStream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-          });
-          micSourceNode = audioCtx.createMediaStreamSource(micStream);
-          // 麦克风串联温和防爆音软限幅器，保护近距离大声插话不削波
-          const micComp = audioCtx.createDynamicsCompressor();
-          micComp.threshold.value = -16;
-          micComp.knee.value = 14;
-          micComp.ratio.value = 3;
-          micComp.attack.value = 0.004;
-          micComp.release.value = 0.1;
-          micCompressorNode = micComp;
-          micSourceNode.connect(micComp);
-          micComp.connect(merger, 0, 0);
-          bindMicTrackEvents(micStream);
-
-          if (navigator.mediaDevices?.addEventListener) {
-            onDeviceChangeListener = () => {
-              if (stopping) return;
-              if (deviceChangeTimer) clearTimeout(deviceChangeTimer);
-              deviceChangeTimer = setTimeout(() => {
-                void (async () => {
-                  if (stopping) return;
-                  const curTrack = micStream?.getAudioTracks()[0];
-                  if (!curTrack || curTrack.readyState === 'ended') {
-                    await reconnectMicStream('检测到耳机/麦克风设备变更');
-                    return;
-                  }
-                  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
-                  const inputs = devices.filter((d) => d.kind === 'audioinput');
-                  const stillPresent =
-                    !activeMicDeviceId ||
-                    inputs.length === 0 ||
-                    inputs.some((d) => d.deviceId === activeMicDeviceId);
-                  if (!stillPresent) {
-                    await reconnectMicStream('当前耳机/麦克风已拔出');
-                  } else if (
-                    inputs.length > 0 &&
-                    inputs[0].deviceId &&
-                    activeMicDeviceId &&
-                    inputs[0].deviceId !== activeMicDeviceId
-                  ) {
-                    await reconnectMicStream('检测到新默认输入设备');
-                  }
-                })();
-              }, 450);
-            };
-            navigator.mediaDevices.addEventListener('devicechange', onDeviceChangeListener);
-          }
+          await attachMicCapture();
         }
 
         if (options.captureSystem) {
-          try {
-            const streamlinedDisplayOptions = {
-              video: { displaySurface: 'monitor' },
-              audio: {
-                echoCancellation: false,
-                noiseSuppression: false,
-                autoGainControl: false,
-                suppressLocalAudioPlayback: false,
-              },
-              systemAudio: 'include',
-              surfaceSwitching: 'include',
-              selfBrowserSurface: 'exclude',
-              monitorTypeSurfaces: 'include',
-              preferCurrentTab: false,
-            } as DisplayMediaStreamOptions & Record<string, unknown>;
-            try {
-              sysStream = await navigator.mediaDevices.getDisplayMedia(streamlinedDisplayOptions);
-            } catch (err) {
-              const name = err instanceof Error ? err.name : '';
-              if (name === 'TypeError' || name === 'OverconstrainedError') {
-                sysStream = await navigator.mediaDevices.getDisplayMedia({
-                  audio: true,
-                  video: true,
-                });
-              } else {
-                throw err;
-              }
-            }
-            sysStream.getVideoTracks().forEach((t) => t.stop());
-            const sysAudioTracks = sysStream.getAudioTracks();
-            if (sysAudioTracks.length > 0) {
-              const sysSrc = audioCtx.createMediaStreamSource(sysStream);
-              // 为浏览器系统内录串联 80Hz 高通 + 2.8kHz 人声临场感提升 + 自适应 AGC + 广播级软压缩限幅
-              const sysHpf = audioCtx.createBiquadFilter();
-              sysHpf.type = 'highpass';
-              sysHpf.frequency.value = 80;
-              const sysPresence = audioCtx.createBiquadFilter();
-              sysPresence.type = 'peaking';
-              sysPresence.frequency.value = 2800;
-              sysPresence.Q.value = 1.0;
-              sysPresence.gain.value = 2.5;
-              const gainNode = audioCtx.createGain();
-              sysCurrentGain = 1.8;
-              gainNode.gain.value = sysCurrentGain;
-              const comp = audioCtx.createDynamicsCompressor();
-              comp.threshold.value = -24;
-              comp.knee.value = 18;
-              comp.ratio.value = 4;
-              comp.attack.value = 0.005;
-              comp.release.value = 0.12;
-              sysSrc.connect(sysHpf);
-              sysHpf.connect(sysPresence);
-              sysPresence.connect(gainNode);
-              gainNode.connect(comp);
-              comp.connect(merger, 0, 1);
-              sysGainNode = gainNode;
-              sysCompressorNode = comp;
-              hasSystemTrack = true;
-              sysAudioTracks[0].onended = () => {
-                if (!stopping) {
-                  hasSystemTrack = false;
-                  savedOnStatus?.('浏览器系统音频共享已停止，当前继续录制麦克风；如需恢复系统内录请重新开始或共享。');
-                }
-              };
-            } else {
-              savedOnError?.(
-                '未检测到系统音频轨道（请在共享窗口底部开启「分享系统音频」），本次将仅录制麦克风。',
-              );
-            }
-          } catch {
-            // 用户取消或浏览器不支持系统音共享时，自动降级为仅麦克风录音
-          }
+          // 仅系统音模式下必须严格获取系统音频轨道，取消或漏勾音频时直接报错，禁止静默录空音
+          await attachSystemCapture(!options.captureMic);
         }
 
         vadSegmenter = new DualChannelVadSegmenter({
           captureSystem: hasSystemTrack,
-          echoGateEnabled: options.echoGateEnabled ?? hasSystemTrack,
+          echoGateEnabled: allowEchoGate && captureMicEnabled && hasSystemTrack,
         });
 
         const silentGain = audioCtx.createGain();
         silentGain.gain.value = 0;
         const pushSamples = (left: Float32Array, right: Float32Array) => {
           if (paused) return;
-          if (options.captureMic && left.length > 0) {
+          const activeMic = captureMicEnabled && Boolean(micStream);
+          const activeSys = captureSystemEnabled && hasSystemTrack;
+          if (activeMic && left.length > 0) {
             pendingMic.push(left);
             pendingMicLen += left.length;
           } else if (left.length > 0) {
             pendingMic.push(new Float32Array(left.length));
             pendingMicLen += left.length;
           }
-          if (hasSystemTrack && right.length > 0) {
+          if (activeSys && right.length > 0) {
             pendingSys.push(right);
             pendingSysLen += right.length;
           } else if (right.length > 0) {
@@ -507,9 +565,9 @@ export function createWebCaptureController() {
           const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
           if (now - lastLevelEmitAt >= 50) {
             lastLevelEmitAt = now;
-            const micRms = options.captureMic ? computeRms(left) : 0;
-            const sysRms = hasSystemTrack ? computeRms(right) : 0;
-            if (hasSystemTrack && sysGainNode && audioCtx && sysRms > 0.004) {
+            const micRms = activeMic ? computeRms(left) : 0;
+            const sysRms = activeSys ? computeRms(right) : 0;
+            if (activeSys && sysGainNode && audioCtx && sysRms > 0.004) {
               const targetRms = 0.11;
               const desiredGain = Math.max(1.0, Math.min(4.5, (sysCurrentGain * targetRms) / sysRms));
               const alpha = desiredGain < sysCurrentGain ? 0.35 : 0.08;
@@ -615,7 +673,16 @@ export function createWebCaptureController() {
         micSourceNode = null;
         micCompressorNode?.disconnect();
         micCompressorNode = null;
+        sysSourceNode?.disconnect();
+        sysSourceNode = null;
+        sysGainNode?.disconnect();
+        sysGainNode = null;
+        sysCompressorNode?.disconnect();
+        sysCompressorNode = null;
         mergerNode = null;
+        hasSystemTrack = false;
+        captureMicEnabled = false;
+        captureSystemEnabled = false;
         micStream?.getTracks().forEach((t) => {
           t.onended = null;
           t.stop();
@@ -631,6 +698,32 @@ export function createWebCaptureController() {
         audioCtx = null;
         throw err;
       }
+    },
+    async updateChannels(captureMic: boolean, captureSystem: boolean) {
+      if (!captureMic && !captureSystem) {
+        throw new Error('至少需要开启麦克风或系统音中的一个轨道');
+      }
+      if (stopping || !audioCtx || !mergerNode) return;
+      if (captureMic && (!micStream || !micStream.getAudioTracks().some((t) => t.readyState === 'live'))) {
+        await attachMicCapture();
+      }
+      if (stopping || !audioCtx || !mergerNode) return;
+      if (captureSystem && (!hasSystemTrack || !sysStream || !sysStream.getAudioTracks().some((t) => t.readyState === 'live'))) {
+        await attachSystemCapture(true);
+      }
+      if (stopping || !audioCtx || !mergerNode) return;
+      const nowMs = getActiveDurationMs();
+      if (captureMicEnabled && !captureMic && vadSegmenter) {
+        const flushed = vadSegmenter.flushChannel('mic', nowMs);
+        if (flushed) forwardVadEvents([flushed]);
+      }
+      if (captureSystemEnabled && !captureSystem && vadSegmenter) {
+        const flushed = vadSegmenter.flushChannel('sys', nowMs);
+        if (flushed) forwardVadEvents([flushed]);
+      }
+      captureMicEnabled = captureMic;
+      captureSystemEnabled = captureSystem;
+      vadSegmenter?.setEchoGateEnabled(allowEchoGate && captureMicEnabled && captureSystemEnabled && hasSystemTrack);
     },
     async pause() {
       if (!paused) {
@@ -673,11 +766,16 @@ export function createWebCaptureController() {
       micSourceNode = null;
       micCompressorNode?.disconnect();
       micCompressorNode = null;
+      sysSourceNode?.disconnect();
+      sysSourceNode = null;
       sysGainNode?.disconnect();
       sysGainNode = null;
       sysCompressorNode?.disconnect();
       sysCompressorNode = null;
       mergerNode = null;
+      hasSystemTrack = false;
+      captureMicEnabled = false;
+      captureSystemEnabled = false;
       micStream?.getTracks().forEach((t) => {
         t.onended = null;
         t.stop();

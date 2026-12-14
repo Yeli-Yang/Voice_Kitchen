@@ -470,6 +470,7 @@ export const useAppStore = create<AppState>()(
         captureMicAudio: true,
         liveSttEnabled: true,
         liveStreamingSttEnabled: true,
+        filterFillerWords: true,
         liveTranslateEnabled: false,
         sourceLanguage: 'auto',
         targetLanguage: 'zh-CN',

@@ -255,6 +255,8 @@ export interface SystemSettings {
   captureMicAudio: boolean;
   liveSttEnabled: boolean;
   liveStreamingSttEnabled?: boolean;
+  /** 是否自动过滤 STT 输出中的多语言语气词/填充词（默认开启） */
+  filterFillerWords?: boolean;
   liveTranslateEnabled: boolean;
   sourceLanguage: SourceLanguageCode;
   targetLanguage: SupportedLanguageCode;

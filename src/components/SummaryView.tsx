@@ -64,6 +64,7 @@ export function SummaryView() {
   const summarizingError = useRuntimeStore((s) => s.summarizingError);
   const setSummarizingState = useRuntimeStore((s) => s.setSummarizingState);
   const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
+  const importingAudio = useRuntimeStore((s) => s.importingAudio);
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
   const recordingSessionId = useRuntimeStore((s) => s.recordingSessionId);
   const bridge = getPlatformBridge();
@@ -113,17 +114,32 @@ export function SummaryView() {
   // - 切换会话或切回应用窗口（focus）时立即同步（即使主用 Model 不是 MCP，临时用 Claude Code 总结也能即刻刷新）
   // - 当 MCP 处于 Model Fallback 链中时，额外开启 3 秒周期轮询
   const hasMcpInChain = isMcpMode || aiChain.some((entry) => entry.baseId === 'claude-code-mcp');
+  const activeSessionIdForSync = activeSession?.id;
   useEffect(() => {
-    if (!bridge.isDesktop || !activeSession?.id) return;
+    if (!bridge.isDesktop || !activeSessionIdForSync) return;
+    let cancelled = false;
     const syncOnce = () => {
-      void bridge.readSessionSummary(activeSession.id).then((synced) => {
-        if (synced?.summaryMarkdown && synced.summaryMarkdown !== activeSession.summaryMarkdown) {
+      if (useRuntimeStore.getState().summarizingSessionId === activeSessionIdForSync) return;
+      void bridge
+        .readSessionSummary(activeSessionIdForSync)
+        .then((synced) => {
+          if (cancelled || !synced?.summaryMarkdown) return;
+          if (useRuntimeStore.getState().summarizingSessionId === activeSessionIdForSync) return;
+          const latestStore = useAppStore.getState();
+          const cur = latestStore.sessions.find((s) => s.id === activeSessionIdForSync);
+          if (!cur || synced.summaryMarkdown === cur.summaryMarkdown) return;
+          // 仅当磁盘时间戳更新，或内存尚未有总结时才同步，防止读到写入前的旧磁盘数据回盖新总结
+          const curTs = cur.summaryUpdatedAt ?? 0;
+          const diskTs = synced.updatedAt ?? 0;
+          if (cur.summaryMarkdown && diskTs > 0 && curTs > 0 && diskTs <= curTs) {
+            return;
+          }
           const tplId = synced.summaryTemplateId || 'general-meeting';
           const tplName =
-            synced.summaryTemplateName || templates.find((t) => t.id === tplId)?.name;
+            synced.summaryTemplateName || latestStore.templates.find((t) => t.id === tplId)?.name;
           const syncedLang = synced.summaryTargetLanguage as SupportedLanguageCode | undefined;
           updateSessionSummary(
-            activeSession.id,
+            activeSessionIdForSync,
             synced.summaryMarkdown,
             tplId,
             synced.summaryMode ?? 'mcp-agent',
@@ -133,18 +149,19 @@ export function SummaryView() {
               autoTitle: extractTitleFromSummary(synced.summaryMarkdown) ?? undefined,
             },
           );
-          void persistSessionById(activeSession.id, bridge).catch(() => {});
-        }
-      });
+          void persistSessionById(activeSessionIdForSync, bridge).catch(() => {});
+        })
+        .catch(() => {});
     };
     syncOnce();
     window.addEventListener('focus', syncOnce);
     const timer = hasMcpInChain ? setInterval(syncOnce, 3000) : null;
     return () => {
+      cancelled = true;
       window.removeEventListener('focus', syncOnce);
       if (timer) clearInterval(timer);
     };
-  }, [bridge, hasMcpInChain, activeSession?.id, activeSession?.summaryMarkdown, templates, updateSessionSummary]);
+  }, [bridge, hasMcpInChain, activeSessionIdForSync, updateSessionSummary]);
 
   const summarizingSession = summarizingSessionId
     ? sessions.find((s) => s.id === summarizingSessionId)
@@ -209,15 +226,17 @@ export function SummaryView() {
       ? '请先在「模板管理」创建或恢复模板'
       : recordingStatus !== 'idle'
         ? '请先停止录音后再生成总结'
-        : retranscribingSessionId
-          ? '正在重新转写，完成后可生成总结'
-          : isBusyAny
-            ? '正在生成总结，请稍候'
-            : aiDisplay.status === 'disabled'
-              ? 'Model 总开关已停用，请先在「服务与配置 → Model」开启'
-              : !hasHttpModel
-                ? '请先在「服务与配置 → Model」配置可用的 API 或本地 Model'
-                : undefined;
+        : importingAudio
+          ? '正在导入音频文件，完成后可生成总结'
+          : retranscribingSessionId
+            ? '正在重新转写，完成后可生成总结'
+            : isBusyAny
+              ? '正在生成总结，请稍候'
+              : aiDisplay.status === 'disabled'
+                ? 'Model 总开关已停用，请先在「服务配置 → 大模型」开启'
+                : !hasHttpModel
+                  ? '请先在「服务配置 → 大模型」配置可用的 API 或本地 Model'
+                  : undefined;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full min-h-0 overflow-y-auto lg:overflow-hidden">
@@ -625,6 +644,7 @@ export function SummaryView() {
                     isBusyAny ||
                     !hasHttpModel ||
                     recordingStatus !== 'idle' ||
+                    importingAudio ||
                     Boolean(retranscribingSessionId)
                   }
                   title={generateDisabledReason}
@@ -641,13 +661,15 @@ export function SummaryView() {
                   )}
                   {recordingStatus !== 'idle'
                     ? '停止录音后可总结'
-                    : retranscribingSessionId
-                      ? '转写中…'
-                      : isCurrentSummarizing
-                        ? '正在总结…'
-                        : activeSession?.summaryMarkdown
-                          ? '重新总结'
-                          : '生成 AI 总结'}
+                    : importingAudio
+                      ? '导入中…'
+                      : retranscribingSessionId
+                        ? '转写中…'
+                        : isCurrentSummarizing
+                          ? '正在总结…'
+                          : activeSession?.summaryMarkdown
+                            ? '重新总结'
+                            : '生成 AI 总结'}
                 </button>
               )}
             </div>

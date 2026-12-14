@@ -22,6 +22,7 @@ import {
 import { getPlatformBridge } from './platform';
 import type { PlatformAudioChunkEvent } from './platform/platform-bridge';
 import { transcribeAudioChunk } from './stt';
+import { filterSttFillerWords } from './stt/filler-filter';
 import { AzureDualStreamSession } from './stt/azure-stream';
 import {
   LocalWhisperStreamSession,
@@ -72,6 +73,7 @@ let mcpPollTimer: ReturnType<typeof setInterval> | null = null;
 let mcpPollInFlight = false;
 let startInFlight = false;
 let stopInFlight = false;
+let channelSwitchInFlight = false;
 let stopRequestedDuringStart = false;
 let limitWarningShown = false;
 let autoStopTriggered = false;
@@ -705,6 +707,9 @@ export async function startRecordingSession(): Promise<void> {
   const runtime = useRuntimeStore.getState();
   const store = useAppStore.getState();
   if (runtime.recordingStatus !== 'idle' || startInFlight) return;
+  if (runtime.importingAudio) {
+    throw new Error('正在导入音频文件，请等待完成后再开始新录音');
+  }
   if (runtime.retranscribingSessionId) {
     throw new Error('正在重新转写，请等待完成后再开始新录音');
   }
@@ -872,7 +877,12 @@ export async function startRecordingSession(): Promise<void> {
       const streamCallbacks = {
         onInterim: (channel: 'mic' | 'sys', text: string) => {
           const rt = useRuntimeStore.getState();
-          if (!useAppStore.getState().settings.liveSttEnabled || !text.trim()) {
+          const curSettings = useAppStore.getState().settings;
+          const displayInterim =
+            (curSettings.filterFillerWords ?? true)
+              ? filterSttFillerWords(text, { language: curSettings.sourceLanguage })
+              : text.trim();
+          if (!curSettings.liveSttEnabled || !displayInterim) {
             rt.setInterimSegment(channel, null);
             return;
           }
@@ -889,11 +899,11 @@ export async function startRecordingSession(): Promise<void> {
             speakerLabel,
             speakerRole: channel === 'mic' ? 'me' : 'remote',
             startMs: rt.recordingDurationMs,
-            text: text.trim(),
+            text: displayInterim,
             translation: prevInterim?.translation,
             updatedAt: Date.now(),
           });
-          maybeTriggerSpeculativeInterimTranslation(channel, text);
+          maybeTriggerSpeculativeInterimTranslation(channel, displayInterim);
         },
         onFinal: (
           channel: 'mic' | 'sys',
@@ -908,6 +918,15 @@ export async function startRecordingSession(): Promise<void> {
           const curState = useAppStore.getState();
           const curCaps = evaluateStoreCapabilities(curState, bridge.isDesktop);
           if (!curState.settings.liveSttEnabled) return;
+
+          const cleanedText =
+            (curState.settings.filterFillerWords ?? true)
+              ? filterSttFillerWords(text, {
+                  language: curState.settings.sourceLanguage,
+                  detectedLanguage,
+                })
+              : text.trim();
+          if (!cleanedText) return;
 
           const curSession = curState.sessions.find((s) => s.id === sessionId);
           const role: 'me' | 'remote' = channel === 'sys' ? 'remote' : 'me';
@@ -929,7 +948,7 @@ export async function startRecordingSession(): Promise<void> {
           );
           const isMcp = !hasDedicatedHttpTrans && curAiChain[0]?.baseId === 'claude-code-mcp';
           const skipTranslate = shouldSkipTranslation({
-            text,
+            text: cleanedText,
             targetLanguage: curState.settings.targetLanguage,
             detectedLanguage,
             sourceLanguage: curState.settings.sourceLanguage,
@@ -943,7 +962,7 @@ export async function startRecordingSession(): Promise<void> {
             curState.settings.liveTranslateEnabled && isMcp && !skipTranslate;
           const segLanguage: SupportedLanguageCode =
             detectedLanguage ??
-            detectTextLanguage(text) ??
+            detectTextLanguage(cleanedText) ??
             (curState.settings.sourceLanguage === 'auto'
               ? curState.settings.targetLanguage
               : curState.settings.sourceLanguage);
@@ -955,7 +974,7 @@ export async function startRecordingSession(): Promise<void> {
             role,
             startMs,
             endMs,
-            text,
+            text: cleanedText,
             providerId: `${primaryStt.key}-stream`,
             language: segLanguage,
             willTranslate,
@@ -1102,6 +1121,77 @@ export async function resumeRecordingSession(): Promise<void> {
   activeSttStream?.resume();
   runtime.setPipelineStatus(limitWarningShown ? RECORDING_LIMIT_APPROACHING_MSG : null);
   runtime.setRecordingStatus('recording');
+}
+
+export async function updateRecordingCaptureChannels(
+  captureMic: boolean,
+  captureSystem: boolean,
+): Promise<string> {
+  if (!captureMic && !captureSystem) {
+    throw new Error('至少需要开启麦克风或系统音中的一个轨道');
+  }
+  const runtime = useRuntimeStore.getState();
+  if (runtime.recordingStatus === 'starting') {
+    throw new Error('正在初始化录音设备，请稍后再切换轨道');
+  }
+  if (channelSwitchInFlight) {
+    throw new Error('正在切换采集轨道，请稍候');
+  }
+  const store = useAppStore.getState();
+  const prevMic = store.settings.captureMicAudio;
+  const prevSys = store.settings.captureSystemAudio;
+  const modeLabel =
+    captureMic && captureSystem ? '双轨采集' : captureMic ? '仅麦克风' : '仅系统音';
+
+  if (prevMic === captureMic && prevSys === captureSystem) {
+    return `当前已是${modeLabel}`;
+  }
+
+  channelSwitchInFlight = true;
+  store.updateSettings({ captureMicAudio: captureMic, captureSystemAudio: captureSystem });
+
+  try {
+    if (runtime.recordingStatus === 'recording' || runtime.recordingStatus === 'paused') {
+      const bridge = getPlatformBridge();
+      try {
+        await bridge.updateCaptureChannels?.(captureMic, captureSystem);
+        if (!captureMic) runtime.setInterimSegment('mic', null);
+        if (!captureSystem) runtime.setInterimSegment('sys', null);
+        runtime.setAudioLevels(
+          captureMic ? runtime.micLevel : 0,
+          captureSystem ? runtime.sysLevel : 0,
+        );
+        await activeSttStream?.setCaptureChannels?.(captureMic, captureSystem);
+
+        const activeId = currentRecordingSessionId || runtime.recordingSessionId;
+        if (activeId) {
+          const curSession = useAppStore.getState().sessions.find((s) => s.id === activeId);
+          if (curSession) {
+            useAppStore.getState().upsertSession({
+              ...curSession,
+              hasMicAudio: curSession.hasMicAudio || captureMic,
+              hasSystemAudio: curSession.hasSystemAudio || captureSystem,
+            });
+            schedulePersistSession(activeId);
+          }
+        }
+        logInfo('recording', 'Updated live capture channels', {
+          event: 'recording.channels_updated',
+          sessionId: activeId ?? undefined,
+          data: { captureMic, captureSystem },
+        });
+      } catch (err) {
+        // 切换失败（例如用户在浏览器取消系统音频共享弹窗）时诚实回退原设置
+        useAppStore
+          .getState()
+          .updateSettings({ captureMicAudio: prevMic, captureSystemAudio: prevSys });
+        throw err;
+      }
+    }
+    return `已切换为${modeLabel}`;
+  } finally {
+    channelSwitchInFlight = false;
+  }
 }
 
 export async function stopRecordingSession(options?: {
@@ -1283,6 +1373,14 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
       });
       useRuntimeStore.getState().setPipelineStatus(null, null);
       if (!res.text) return;
+      const cleanedText =
+        (state.settings.filterFillerWords ?? true)
+          ? filterSttFillerWords(res.text, {
+              language: state.settings.sourceLanguage,
+              detectedLanguage: res.detectedLanguage,
+            })
+          : res.text.trim();
+      if (!cleanedText) return;
 
       const effectiveSpeakerId = speakerId;
       const effectiveLabel = speakerLabel;
@@ -1296,7 +1394,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
       );
       const isMcp = !hasDedicatedHttpTrans && aiChain[0]?.baseId === 'claude-code-mcp';
       const skipTranslate = shouldSkipTranslation({
-        text: res.text,
+        text: cleanedText,
         targetLanguage: state.settings.targetLanguage,
         detectedLanguage: res.detectedLanguage,
         sourceLanguage: state.settings.sourceLanguage,
@@ -1310,7 +1408,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
         state.settings.liveTranslateEnabled && isMcp && !skipTranslate;
       const segLanguage: SupportedLanguageCode =
         res.detectedLanguage ??
-        detectTextLanguage(res.text) ??
+        detectTextLanguage(cleanedText) ??
         (state.settings.sourceLanguage === 'auto'
           ? state.settings.targetLanguage
           : state.settings.sourceLanguage);
@@ -1322,7 +1420,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
         role,
         startMs: chunk.startMs,
         endMs: chunk.endMs,
-        text: res.text,
+        text: cleanedText,
         providerId: usedStt.key,
         language: segLanguage,
         willTranslate,
@@ -1364,8 +1462,15 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
             .setPipelineStatus(`音频直传 Model ${from} 失败，已切换 Fallback：${to}`, null);
         },
       });
-      const { originalText, translation } = directRes;
+      const { originalText: rawOriginalText, translation } = directRes;
       useRuntimeStore.getState().setPipelineStatus(null, null);
+      const rawTrimmed = rawOriginalText?.trim() ?? '';
+      const originalText =
+        rawTrimmed && (state.settings.filterFillerWords ?? true)
+          ? filterSttFillerWords(rawTrimmed, { language: state.settings.sourceLanguage })
+          : rawTrimmed;
+      // 若原文非空但被语气词过滤清空（纯语气词切片），直接丢弃避免写入虚假占位文本
+      if (rawTrimmed && !originalText) return;
       if (!originalText && !translation) return;
 
       const skipDirectTranslate =

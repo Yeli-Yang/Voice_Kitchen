@@ -644,15 +644,24 @@ pub fn init(version: &str) {
         } else {
             "non-string panic payload".to_string()
         };
-        error(
-            "panic",
-            "rust.panic",
-            "Unhandled Rust panic",
-            Some(json!({
-                "location": location,
-                "payload": payload
-            })),
-        );
+        // 使用 try_lock 防止在持有 LOGGER_STATE 期间 panic 触发重入死锁
+        if let Some(state) = LOGGER_STATE.get() {
+            if let Ok(mut guard) = state.try_lock() {
+                guard.write_record(
+                    None,
+                    "ERROR",
+                    "rust",
+                    "panic",
+                    "rust.panic",
+                    "Unhandled Rust panic",
+                    None,
+                    Some(json!({
+                        "location": location,
+                        "payload": payload
+                    })),
+                );
+            }
+        }
         prev_hook(panic_info);
     }));
 }

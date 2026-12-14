@@ -246,13 +246,33 @@ export function parseDiscoveredModels(
   });
 }
 
+function isLocalOrLanEndpoint(rawEndpoint: string): boolean {
+  try {
+    const host = new URL(rawEndpoint.trim()).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function fetchProviderModels(
   providerId: AiProviderId,
   config: AiProviderConfig,
   bridge: PlatformBridge,
 ): Promise<AiDiscoveredModel[]> {
   const meta = getAiProviderMeta(providerId);
-  if (meta.requiresKey && !config.apiKey.trim()) {
+  const isCustomLocalKeyless =
+    (providerId === 'custom-openai' || providerId === 'custom-claude') &&
+    isLocalOrLanEndpoint(config.endpoint);
+  if (meta.requiresKey && !isCustomLocalKeyless && !config.apiKey.trim()) {
     throw new Error(`请先填写 ${meta.name} 的 API Key 再拉取模型列表`);
   }
   const endpoints = deriveModelsEndpoints(providerId, config);
@@ -336,7 +356,10 @@ export async function probeModelAudioMultimodal(
       detail: `${meta.name} 当前协议不支持音频多模态直传（将使用 STT 转写稿生成总结）`,
     };
   }
-  if (meta.requiresKey && !config.apiKey.trim()) {
+  const isCustomLocalKeyless =
+    (providerId === 'custom-openai' || providerId === 'custom-claude') &&
+    isLocalOrLanEndpoint(config.endpoint);
+  if (meta.requiresKey && !isCustomLocalKeyless && !config.apiKey.trim()) {
     throw new Error(`请先填写 ${meta.name} 的 API Key 再检测音频多模态能力`);
   }
   const targetModel = config.model.trim();

@@ -207,7 +207,7 @@ function isRecordingSessionActive(
 
 const server = new McpServer({
   name: 'voice-kitchen-mcp',
-  version: '1.4.7',
+  version: '1.4.8',
 });
 
 server.tool(
@@ -564,6 +564,7 @@ server.tool(
       };
 
       const checkNow = () => {
+        if (settled) return;
         const cur = computePendingSegmentsState(sessionId);
         if (!cur) {
           done(initial, true);
@@ -579,6 +580,9 @@ server.tool(
           if (!filename || String(filename).includes('session.json')) {
             setTimeout(checkNow, 30);
           }
+        });
+        watcher.on('error', () => {
+          checkNow();
         });
       } catch {
         // fallback to lightweight interval if fs.watch unsupported

@@ -34,6 +34,14 @@ export interface PlatformLogEntry {
   data?: Record<string, unknown>;
 }
 
+export interface ImportedAudioFileResult {
+  wavPath?: string;
+  wavSizeBytes: number;
+  durationMs: number;
+  channels: number;
+  fileName: string;
+}
+
 export interface PlatformBridge {
   isDesktop: boolean;
   platformName: 'windows' | 'macos' | 'web';
@@ -53,6 +61,7 @@ export interface PlatformBridge {
   }) => Promise<void>;
   pauseCapture: () => Promise<void>;
   resumeCapture: () => Promise<void>;
+  updateCaptureChannels?: (captureMic: boolean, captureSystem: boolean) => Promise<void>;
   stopCapture: () => Promise<{ wavBytes?: Uint8Array; wavPath?: string; wavSizeBytes?: number; durationMs: number }>;
   loadSessions: () => Promise<RecordingSession[]>;
   saveSessionData: (sessionId: string, metadataJson: string, wavBytes?: Uint8Array) => Promise<string | undefined>;
@@ -68,6 +77,7 @@ export interface PlatformBridge {
     updatedAt?: number;
   } | null>;
   exportSessionWav: (sessionId: string, filename: string, wavPath?: string) => Promise<boolean>;
+  importAudioFile?: (sessionId: string, filePath?: string) => Promise<ImportedAudioFileResult | null>;
   getPlaybackAudioUrl: (sessionId: string, wavPath?: string) => Promise<string | null>;
   readSessionWav16k: (sessionId: string) => Promise<Uint8Array | null>;
   readSessionWavBlob?: (sessionId: string) => Promise<Blob | null>;

@@ -513,7 +513,10 @@ async fn download_to_file_with_progress(
             if dest_path.exists() {
                 let _ = fs::remove_file(dest_path);
             }
-            fs::rename(&part_path, dest_path).map_err(|e| format!("保存文件失败: {e}"))?;
+            fs::rename(&part_path, dest_path).map_err(|e| {
+                let _ = fs::remove_file(&part_path);
+                format!("保存文件失败: {e}")
+            })?;
             emit_whisper_progress(app, stage, pct_end, &format!("{label} 下载完成"));
             return Ok(());
         } else {
@@ -523,8 +526,30 @@ async fn download_to_file_with_progress(
     Err(format!("下载 {label} 失败: {last_err}"))
 }
 
+static WHISPER_INSTALLING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+struct WhisperInstallGuard;
+impl Drop for WhisperInstallGuard {
+    fn drop(&mut self) {
+        WHISPER_INSTALLING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 #[tauri::command]
 pub async fn install_local_whisper(app: AppHandle) -> Result<LocalWhisperStatus, String> {
+    if WHISPER_INSTALLING
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .is_err()
+    {
+        return Err("正在安装本地 Whisper，请等待当前安装任务完成".into());
+    }
+    let _install_guard = WhisperInstallGuard;
     crate::logger::info("stt_local", "whisper.install_start", "Installing local Whisper engine and model", None);
     let root = local_whisper_root_dir();
     let bin_dir = root.join("bin");
@@ -812,12 +837,12 @@ pub async fn run_local_stt(
                     .map(|p| p.display().to_string())
                     .unwrap_or_default();
                 format!(
-                    "本地 Whisper 模型 {model_name} 尚未就绪（已检查 {hint_dir} 及安装包内置资源；内置版可在打包前运行 npm run fetch:whisper）。"
+                    "本地 Whisper 模型 {model_name} 尚未安装（已检查 {hint_dir}），请前往「服务配置 → 语音转文字 → 本地 Whisper」一键下载安装。"
                 )
             })?;
 
         let cli_path = find_whisper_cli(&app)
-            .ok_or_else(|| "未找到 whisper-cli 可执行文件，请检查内置资源或 PATH".to_string())?;
+            .ok_or_else(|| "未找到本地 whisper-cli 推理引擎，请前往「服务配置 → 语音转文字 → 本地 Whisper」一键下载安装。".to_string())?;
 
         let mut args = vec![
             "-m".to_string(),
@@ -838,7 +863,7 @@ pub async fn run_local_stt(
         cmd.args(&args);
         let output = run_command_with_timeout(&mut cmd, Duration::from_secs(60), "whisper-cli").map_err(|e| {
             format!(
-                "{e}（当前版本需在 PATH 中提供 whisper-cli 或将其置于安装目录 binaries/ 下）"
+                "{e}（请前往「服务配置 → 语音转文字 → 本地 Whisper」检查或重新安装推理引擎）"
             )
         })?;
 

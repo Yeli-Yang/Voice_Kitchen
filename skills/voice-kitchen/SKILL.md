@@ -27,4 +27,4 @@ description: One-click unified Voice Kitchen companion skill via local MCP: auto
   1. 调用 `get_transcript(sessionId)` 获取完整带发言人（我方 / 对方）与时间戳的逐字稿。
   2. **结合 Agent 自身联网搜索能力**：针对逐字稿中出现的关键专有名词、错误码、云服务产品或官方文档依据，主动进行必要联网核查并纠正同音误识。
   3. 严格按照所选模板格式与用户目标语言生成结构清晰、可读性强的 Markdown 总结（忠于事实，不臆造未提及内容）。
-  4. 调用 **`save_summary(sessionId, templateId, summaryMarkdown, targetLanguage)`** 写回 `summary.json` / `summary.md`，提示用户切回 Voice Kitchen「总结工坊」即可直接查看并导出 PDF。
+  4. 调用 **`save_summary(sessionId, templateId, summaryMarkdown, targetLanguage)`** 写回 `summary.json` / `summary.md`，提示用户切回 Voice Kitchen「AI总结」即可直接查看并导出 PDF。

@@ -73,6 +73,8 @@ const DEFAULT_ALLOWED_EXACT_HOSTS = new Set([
 const DEFAULT_ALLOWED_HOST_SUFFIXES = [
   '.stt.speech.microsoft.com',
   '.stt.speech.azure.cn',
+  '.api.cognitive.microsoft.com',
+  '.api.cognitive.azure.cn',
   '.cognitiveservices.azure.com',
   '.cognitiveservices.azure.cn',
   '.openai.azure.com',

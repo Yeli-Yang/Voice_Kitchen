@@ -48,6 +48,7 @@ interface OverlaySyncedState {
   interimSegments?: InterimSegment[];
   pipelineError?: string | null;
   retranscribingSessionId?: string | null;
+  importingAudio?: boolean;
   theme?: 'light' | 'dark';
 }
 
@@ -104,6 +105,9 @@ export function FloatingPill({
   const localRetranscribingId = useRuntimeStore((s) =>
     isRemoteOverlay ? null : s.retranscribingSessionId,
   );
+  const localImportingAudio = useRuntimeStore((s) =>
+    isRemoteOverlay ? false : s.importingAudio,
+  );
   const localInterimsMap = useRuntimeStore((s) => (isRemoteOverlay ? EMPTY_INTERIMS : s.interimSegments));
 
   useEffect(() => {
@@ -148,6 +152,9 @@ export function FloatingPill({
     : localPipelineError;
   const isRetranscribing = Boolean(
     isRemoteOverlay ? syncedState?.retranscribingSessionId : localRetranscribingId,
+  );
+  const isImportingAudio = Boolean(
+    isRemoteOverlay ? syncedState?.importingAudio : localImportingAudio,
   );
 
   const recentSegments = isRemoteOverlay
@@ -252,7 +259,7 @@ export function FloatingPill({
     const next = !expanded;
     setExpanded(next);
     if (isStandaloneWindow) {
-      await getPlatformBridge().setOverlayVisible(true, next);
+      await getPlatformBridge().setOverlayVisible(true, next).catch(() => {});
     }
   };
 
@@ -419,12 +426,24 @@ export function FloatingPill({
           {recordingStatus === 'idle' ? (
             <button
               type="button"
-              disabled={isRetranscribing}
+              disabled={isRetranscribing || isImportingAudio}
               onClick={() => void dispatchAction('start')}
               className="vk-pressable p-1.5 rounded-full text-white disabled:opacity-45"
               style={{ background: 'var(--vk-red)' }}
-              title={isRetranscribing ? '正在重新转写，完成后可开始录音' : '开始录音'}
-              aria-label={isRetranscribing ? '正在重新转写，暂不可开始录音' : '开始录音'}
+              title={
+                isImportingAudio
+                  ? '正在导入音频文件，完成后可开始录音'
+                  : isRetranscribing
+                    ? '正在重新转写，完成后可开始录音'
+                    : '开始录音'
+              }
+              aria-label={
+                isImportingAudio
+                  ? '正在导入音频，暂不可开始录音'
+                  : isRetranscribing
+                    ? '正在重新转写，暂不可开始录音'
+                    : '开始录音'
+              }
             >
               <Mic className="w-3.5 h-3.5" />
             </button>

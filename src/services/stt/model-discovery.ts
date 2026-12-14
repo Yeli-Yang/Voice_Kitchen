@@ -48,7 +48,7 @@ export function deriveSttModelsEndpoint(
     return { url, headers, kind: 'elevenlabs' };
   }
 
-  if (!rawEndpoint) {
+  if (!rawEndpoint || /^wss?:\/\//i.test(rawEndpoint)) {
     return null;
   }
 

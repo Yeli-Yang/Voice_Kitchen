@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowDown, Edit3, Mic, Search, X } from 'lucide-react';
+import { ArrowDown, Edit3, Mic, Search, Upload, X } from 'lucide-react';
 import {
   resolvePrimaryAiDisplay,
   resolvePrimarySttDisplay,
@@ -22,7 +22,12 @@ import {
   retranscribeSession,
   startRecordingSession,
   stopRecordingSession,
+  updateRecordingCaptureChannels,
 } from '../services/recording-controller';
+import {
+  importAudioFileAndTranscribe,
+  isSupportedImportAudioFilename,
+} from '../services/recording/import-audio';
 import { WaveformVisualizer } from './WaveformVisualizer';
 import { APPLE_SPRING_CRISP, AppleConfirmDialog } from './SpringPrimitives';
 import { StudioTopBar } from './studio/StudioTopBar';
@@ -120,6 +125,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
   const interimSegments = useRuntimeStore((s) => s.interimSegments);
   const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
+  const importingAudio = useRuntimeStore((s) => s.importingAudio);
   const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
   const pipelineMessage = useRuntimeStore((s) => s.pipelineMessage);
   const pipelineError = useRuntimeStore((s) => s.pipelineError);
@@ -133,23 +139,33 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const [textDraft, setTextDraft] = useState('');
   const [translationDraft, setTranslationDraft] = useState('');
   const [confirmRetranscribe, setConfirmRetranscribe] = useState(false);
+  const [switchingChannels, setSwitchingChannels] = useState(false);
+  const [dragOverAudio, setDragOverAudio] = useState(false);
   const [segmentQuery, setSegmentQuery] = useState('');
   const [speakerFilter, setSpeakerFilter] = useState<'all' | 'me' | 'remote'>('all');
 
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const stickBottomRef = useRef(true);
   const programmaticScrollLockUntilRef = useRef(0);
   const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoReturnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editingRef = useRef(false);
+  const wasEditingRef = useRef(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [autoReturnSeq, setAutoReturnSeq] = useState(0);
-  editingRef.current = Boolean(editingTextSegmentId || editingSegmentId);
 
   const caps = evaluateStoreCapabilities(providerSlice, bridge.isDesktop);
   const sttDisplay = resolvePrimarySttDisplay(providerSlice, bridge.isDesktop);
   const aiDisplay = resolvePrimaryAiDisplay(providerSlice, bridge.isDesktop);
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
+  const hasEditingSegmentInActive = Boolean(
+    activeSession &&
+      ((editingTextSegmentId && activeSession.segments.some((s) => s.id === editingTextSegmentId)) ||
+        (editingSegmentId && activeSession.segments.some((s) => s.id === editingSegmentId))),
+  );
+  const isEditingTranscript = hasEditingSegmentInActive;
+  editingRef.current = isEditingTranscript;
   const isRetranscribingActive = Boolean(
     activeSession && retranscribingSessionId === activeSession.id,
   );
@@ -167,6 +183,16 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
       setEditingTextSegmentId(null);
     }
   }, [isRetranscribingActive]);
+
+  useEffect(() => {
+    // 切换会话（或通过快捷键/导入创建新会话）时清空编辑态与滚动倒计时，防止圆环永久暂停
+    setEditingSegmentId(null);
+    setEditingTextSegmentId(null);
+    wasEditingRef.current = false;
+    clearAutoReturnTimer();
+    stickBottomRef.current = true;
+    setShowScrollBottom(false);
+  }, [activeSession?.id]);
 
   const clearAutoReturnTimer = () => {
     if (autoReturnTimerRef.current) {
@@ -206,6 +232,43 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
     return () => clearTimeout(t);
   }, [statusNotice]);
 
+  useEffect(() => {
+    if (!bridge.isDesktop) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void import('@tauri-apps/api/webview')
+      .then(({ getCurrentWebview }) =>
+        getCurrentWebview().onDragDropEvent((event) => {
+          if (!active) return;
+          if (event.payload.type === 'enter' || event.payload.type === 'over') {
+            setDragOverAudio(true);
+          } else if (event.payload.type === 'leave') {
+            setDragOverAudio(false);
+          } else if (event.payload.type === 'drop') {
+            setDragOverAudio(false);
+            const targetPath = event.payload.paths.find((p) => isSupportedImportAudioFilename(p));
+            if (!targetPath) {
+              setStatusNotice('仅支持拖入 WAV 或 MP3 音频文件');
+              return;
+            }
+            void runImportAudio({ desktopFilePath: targetPath });
+          }
+        }),
+      )
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [bridge.isDesktop]);
+
   const scrollToBottom = (smooth = true) => {
     clearAutoReturnTimer();
     if (scrollSettleTimerRef.current) {
@@ -233,17 +296,34 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
   const scheduleAutoReturn = () => {
     clearAutoReturnTimer();
+    if (editingRef.current) return;
     setAutoReturnSeq((n) => n + 1);
     autoReturnTimerRef.current = setTimeout(() => {
       const hasSelection =
         typeof window !== 'undefined' && Boolean(window.getSelection()?.toString().trim());
       if (editingRef.current || hasSelection) {
-        scheduleAutoReturn();
+        if (!editingRef.current) {
+          scheduleAutoReturn();
+        }
         return;
       }
       scrollToBottom(true);
     }, AUTO_RETURN_LATEST_MS);
   };
+
+  useEffect(() => {
+    if (isEditingTranscript) {
+      wasEditingRef.current = true;
+      clearAutoReturnTimer();
+      return;
+    }
+    if (wasEditingRef.current) {
+      wasEditingRef.current = false;
+      if (!stickBottomRef.current && showScrollBottom) {
+        scheduleAutoReturn();
+      }
+    }
+  }, [isEditingTranscript, showScrollBottom]);
 
   const handleListScroll = () => {
     if (Date.now() < programmaticScrollLockUntilRef.current) return;
@@ -257,7 +337,59 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
     } else {
       stickBottomRef.current = false;
       setShowScrollBottom(segmentCount > 1);
-      scheduleAutoReturn();
+      if (editingRef.current) {
+        clearAutoReturnTimer();
+      } else {
+        scheduleAutoReturn();
+      }
+    }
+  };
+
+  const runImportAudio = async (options?: { file?: File; desktopFilePath?: string }) => {
+    try {
+      setStatusNotice(null);
+      const outcome = await importAudioFileAndTranscribe(options);
+      if (!outcome) return;
+      if (outcome.transcribedCount !== null) {
+        setStatusNotice(
+          `已导入「${outcome.title}」并自动转写完成，共 ${outcome.transcribedCount} 条字幕`,
+        );
+      } else {
+        setStatusNotice(`已导入「${outcome.title}」`);
+      }
+    } catch (err) {
+      setStatusNotice(err instanceof Error ? err.message : '导入音频文件失败');
+    }
+  };
+
+  const handleImportAudioClick = () => {
+    if (
+      recordingStatus !== 'idle' ||
+      importingAudio ||
+      Boolean(retranscribingSessionId) ||
+      Boolean(summarizingSessionId)
+    ) {
+      return;
+    }
+    if (bridge.isDesktop) {
+      void runImportAudio();
+    } else {
+      importFileInputRef.current?.click();
+    }
+  };
+
+  const handleSwitchCaptureMode = async (captureMic: boolean, captureSystem: boolean) => {
+    if (switchingChannels || recordingStatus === 'starting') return;
+    setSwitchingChannels(true);
+    try {
+      const msg = await updateRecordingCaptureChannels(captureMic, captureSystem);
+      if (recordingStatus !== 'idle') {
+        setStatusNotice(msg);
+      }
+    } catch (err) {
+      setStatusNotice(err instanceof Error ? err.message : '切换采集轨道失败');
+    } finally {
+      setSwitchingChannels(false);
     }
   };
 
@@ -346,6 +478,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         aiDisplay={aiDisplay}
         recordingStatus={recordingStatus}
         retranscribingSessionId={retranscribingSessionId}
+        importingAudio={importingAudio}
         sourceLanguage={settings.sourceLanguage}
         targetLanguage={settings.targetLanguage}
         isDesktop={bridge.isDesktop}
@@ -428,7 +561,64 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
       )}
 
       {/* 中央区：双轨声波 + 实时分角色字幕流 */}
-      <div className="vk-card flex-1 min-h-0 flex flex-col overflow-hidden relative">
+      <div
+        className="vk-card flex-1 min-h-0 flex flex-col overflow-hidden relative"
+        onDragOver={(e) => {
+          if (bridge.isDesktop) return;
+          e.preventDefault();
+          setDragOverAudio(true);
+        }}
+        onDragLeave={(e) => {
+          if (bridge.isDesktop) return;
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setDragOverAudio(false);
+          }
+        }}
+        onDrop={(e) => {
+          if (bridge.isDesktop) return;
+          e.preventDefault();
+          setDragOverAudio(false);
+          const dropped = Array.from(e.dataTransfer.files).find((f) =>
+            isSupportedImportAudioFilename(f.name),
+          );
+          if (!dropped) {
+            setStatusNotice('仅支持拖入 WAV 或 MP3 音频文件');
+            return;
+          }
+          void runImportAudio({ file: dropped });
+        }}
+      >
+        <input
+          ref={importFileInputRef}
+          type="file"
+          accept=".wav,.mp3,audio/wav,audio/mpeg"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) {
+              void runImportAudio({ file });
+            }
+          }}
+        />
+        {dragOverAudio && (
+          <div
+            className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 pointer-events-none rounded-2xl border-2 border-dashed"
+            style={{
+              background: 'color-mix(in srgb, var(--vk-bg-elevated) 82%, transparent)',
+              backdropFilter: 'blur(16px)',
+              borderColor: 'var(--vk-accent)',
+            }}
+          >
+            <Upload className="w-7 h-7" style={{ color: 'var(--vk-accent)' }} />
+            <div className="text-sm font-semibold" style={{ color: 'var(--vk-accent)' }}>
+              松开即可导入 WAV / MP3 录音
+            </div>
+            <div className="text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
+              {caps.sttReady ? '导入完成后将自动开始转写' : '导入后可随时转写或直传音频总结'}
+            </div>
+          </div>
+        )}
         <div
           className="px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-4"
           style={{ borderColor: 'var(--vk-border)' }}
@@ -453,15 +643,13 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                   key={mode.id}
                   type="button"
                   aria-pressed={active}
-                  disabled={recordingStatus !== 'idle'}
+                  disabled={recordingStatus === 'starting' || switchingChannels}
                   title={
                     !bridge.isDesktop && mode.sys
-                      ? '开始录音时请在浏览器弹窗中勾选分享系统音频'
-                      : undefined
+                      ? '支持录音中切换；首次开启系统音时请在浏览器弹窗中勾选分享系统音频'
+                      : '支持在录音开始前或录音过程中实时切换采集轨道'
                   }
-                  onClick={() =>
-                    updateSettings({ captureMicAudio: mode.mic, captureSystemAudio: mode.sys })
-                  }
+                  onClick={() => void handleSwitchCaptureMode(mode.mic, mode.sys)}
                   className="vk-pressable px-2.5 py-1 rounded-lg font-medium transition-colors disabled:opacity-60"
                   style={{
                     background: active ? 'var(--vk-surface-solid)' : 'transparent',
@@ -527,10 +715,10 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           ref={listRef}
           onScroll={handleListScroll}
           onWheel={() => {
-            if (!stickBottomRef.current) scheduleAutoReturn();
+            if (!stickBottomRef.current && !editingRef.current) scheduleAutoReturn();
           }}
           onTouchMove={() => {
-            if (!stickBottomRef.current) scheduleAutoReturn();
+            if (!stickBottomRef.current && !editingRef.current) scheduleAutoReturn();
           }}
           className="flex-1 overflow-y-auto p-5 space-y-2.5 vk-scroll-fade"
         >
@@ -548,19 +736,40 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                   ? '当前尚未启用或配置 STT 服务，录音将保存为 16kHz 双声道 WAV；配置 STT 后可随时「重新转写」。'
                   : '双轨采集就绪：我方麦克风与对方系统音自动分离，支持实时字幕、Model 翻译与 16kHz 双声道 WAV 保存。'}
               </p>
-              {!caps.sttReady && (
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                {!caps.sttReady && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsSubTab('stt');
+                      setActiveTab('settings');
+                    }}
+                    className="vk-pressable px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white"
+                    style={{ background: 'var(--vk-accent)' }}
+                  >
+                    去配置 STT（推荐 Azure / Groq）
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    setSettingsSubTab('stt');
-                    setActiveTab('settings');
+                  disabled={
+                    recordingStatus !== 'idle' ||
+                    importingAudio ||
+                    Boolean(retranscribingSessionId) ||
+                    Boolean(summarizingSessionId)
+                  }
+                  onClick={handleImportAudioClick}
+                  className="vk-pressable px-3.5 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1.5 disabled:opacity-45"
+                  style={{
+                    borderColor: 'var(--vk-border)',
+                    background: 'var(--vk-surface-solid)',
+                    color: 'var(--vk-text-primary)',
                   }}
-                  className="vk-pressable mt-3 px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white"
-                  style={{ background: 'var(--vk-accent)' }}
                 >
-                  去配置 STT（推荐 Azure / Groq）
+                  <Upload className="w-3.5 h-3.5" />
+                  {importingAudio ? '正在导入…' : '导入 WAV / MP3 录音'}
                 </button>
-              )}
+              </div>
             </div>
           ) : (
             activeSession.segments
@@ -666,7 +875,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                           nextText,
                           seg.translation !== undefined || nextTrans ? nextTrans : undefined,
                         );
-                        void persistSessionById(activeSession.id, bridge);
+                        void persistSessionById(activeSession.id, bridge).catch(() => {});
                         setEditingTextSegmentId(null);
                         setStatusNotice('已保存字幕修改');
                       }}
@@ -768,6 +977,11 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             type="button"
             onClick={() => scrollToBottom(true)}
             aria-label="回到最新字幕"
+            title={
+              isEditingTranscript
+                ? '编辑中，自动回底倒计时已暂停（点击可立即回到最新）'
+                : '回到最新字幕'
+            }
             className="vk-pressable absolute bottom-4 right-5 pl-2 pr-3 py-1.5 rounded-full text-xs font-semibold text-white shadow-md inline-flex items-center gap-1.5"
             style={{ background: 'var(--vk-accent)' }}
           >
@@ -795,7 +1009,11 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                   strokeWidth="2"
                   strokeLinecap="round"
                   strokeDasharray="43.98"
-                  className="vk-countdown-ring"
+                  className={
+                    isEditingTranscript
+                      ? 'vk-countdown-ring vk-countdown-ring-paused'
+                      : 'vk-countdown-ring'
+                  }
                 />
               </svg>
               <ArrowDown className="w-2.5 h-2.5 absolute" />
@@ -811,6 +1029,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         liveTranslateEnabled={settings.liveTranslateEnabled}
         recordingStatus={recordingStatus}
         retranscribingSessionId={retranscribingSessionId}
+        importingAudio={importingAudio}
         summarizingSessionId={summarizingSessionId}
         sttReady={caps.sttReady}
         activeSession={activeSession}
@@ -820,6 +1039,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         }
         onOpenPiP={() => void handleOpenPiP()}
         onToggleRecord={() => void handleToggleRecord()}
+        onImportAudio={handleImportAudioClick}
         onRetranscribe={handleRetranscribe}
         onRestorePrevious={() => void handleRestorePrevious()}
         onExportWav={() => void handleExportWav()}

@@ -12,4 +12,4 @@ description: Read the latest or specified Voice Kitchen recording transcript via
 1. 调用 `list_recordings` 获取最近的录音会话列表（含 `hasSummary`、`updatedAt` 与片段数），如用户未指定 ID 则选用最新一条。
 2. 调用 `get_transcript` 读取完整的带发言人与时间戳转写稿；同时调用 `list_templates` 查看可选模板。
 3. 严格依据转写事实与用户目标语言（如用户提到专业术语或最新事实，可结合自身联网搜索核查）生成结构清晰、可读性强的 Markdown 总结（保留发言人观点区分，不臆造事实）。
-4. 调用 `save_summary`（传入 `sessionId`、`templateId`、`summaryMarkdown` 与可选 `targetLanguage`）将结果写入独立的 `summary.json` / `summary.md`；提示用户切回 Voice Kitchen「总结工坊」即可自动同步并点击「导出 PDF」。
+4. 调用 `save_summary`（传入 `sessionId`、`templateId`、`summaryMarkdown` 与可选 `targetLanguage`）将结果写入独立的 `summary.json` / `summary.md`；提示用户切回 Voice Kitchen「AI总结」即可自动同步并点击「导出 PDF」。

@@ -30,6 +30,10 @@ export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
 
 const lastPersistedValues = new Map<string, string>();
 
+export function clearPersistedAppCache(): void {
+  lastPersistedValues.clear();
+}
+
 export const safeLocalStorage: StateStorage = {
   getItem: (name) => {
     if (typeof window === 'undefined' || !window.localStorage) return null;

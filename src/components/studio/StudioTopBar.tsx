@@ -24,6 +24,7 @@ interface StudioTopBarProps {
   };
   recordingStatus: 'idle' | 'starting' | 'recording' | 'paused';
   retranscribingSessionId: string | null;
+  importingAudio?: boolean;
   sourceLanguage: SourceLanguageCode;
   targetLanguage: SupportedLanguageCode;
   isDesktop: boolean;
@@ -39,6 +40,7 @@ export function StudioTopBar({
   aiDisplay,
   recordingStatus,
   retranscribingSessionId,
+  importingAudio = false,
   sourceLanguage,
   targetLanguage,
   isDesktop,
@@ -54,9 +56,11 @@ export function StudioTopBar({
         ? { className: 'vk-badge-orange', label: '已暂停', pulse: false }
         : recordingStatus === 'starting'
           ? { className: 'vk-badge-orange', label: '正在启动', pulse: true }
-          : retranscribingSessionId
-            ? { className: 'vk-badge-accent', label: '转写中', pulse: true }
-            : { className: 'vk-badge-green', label: '录音就绪', pulse: false };
+          : importingAudio
+            ? { className: 'vk-badge-accent', label: '导入中', pulse: true }
+            : retranscribingSessionId
+              ? { className: 'vk-badge-accent', label: '转写中', pulse: true }
+              : { className: 'vk-badge-green', label: '录音就绪', pulse: false };
 
   return (
     <>

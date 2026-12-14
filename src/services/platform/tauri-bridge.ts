@@ -7,6 +7,7 @@ import type { RecordingSession } from '../../types/domain';
 import { base64ToUint8Array, uint8ArrayToBase64 } from '../audio/wav-encoder';
 import { sanitizeFilename } from '../../utils/time';
 import type {
+  ImportedAudioFileResult,
   PlatformAudioChunkEvent,
   PlatformBridge,
   PlatformHttpResponse,
@@ -148,6 +149,13 @@ export function createTauriBridge(): PlatformBridge {
       await invoke('resume_audio_capture');
     },
 
+    async updateCaptureChannels(captureMic, captureSystem) {
+      await invoke('update_capture_channels', {
+        captureMic,
+        captureSystem,
+      });
+    },
+
     async stopCapture() {
       const chunkCb = savedOnChunk;
       try {
@@ -216,6 +224,13 @@ export function createTauriBridge(): PlatformBridge {
       return await invoke<boolean>('export_session_wav', {
         sessionId,
         suggestedName: sanitizeFilename(filename),
+      });
+    },
+
+    async importAudioFile(sessionId, filePath) {
+      return await invoke<ImportedAudioFileResult | null>('import_audio_file_to_session', {
+        sessionId,
+        filePath: filePath ?? null,
       });
     },
 

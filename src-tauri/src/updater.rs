@@ -497,19 +497,20 @@ pub async fn download_and_install_update(
         },
     );
 
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("读取更新流失败: {e}"))?
-    {
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        let _ = fs::remove_file(&part_path);
+        format!("读取更新流失败: {e}")
+    })? {
         downloaded_bytes = downloaded_bytes.saturating_add(chunk.len() as u64);
         if downloaded_bytes > MAX_INSTALLER_BYTES {
             let _ = fs::remove_file(&part_path);
             return Err("更新安装包体积超出 400MB 安全限制".into());
         }
         hasher.update(&chunk);
-        file.write_all(&chunk)
-            .map_err(|e| format!("写入更新包失败: {e}"))?;
+        file.write_all(&chunk).map_err(|e| {
+            let _ = fs::remove_file(&part_path);
+            format!("写入更新包失败: {e}")
+        })?;
 
         if last_emit.elapsed() >= Duration::from_millis(150) {
             let percent = if total_bytes > 0 {
@@ -529,7 +530,10 @@ pub async fn download_and_install_update(
         }
     }
 
-    file.flush().map_err(|e| e.to_string())?;
+    file.flush().map_err(|e| {
+        let _ = fs::remove_file(&part_path);
+        e.to_string()
+    })?;
     drop(file);
 
     let computed_sha256 = hasher.finalize_hex();

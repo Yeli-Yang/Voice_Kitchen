@@ -10,6 +10,7 @@ import {
   Edit3,
   RefreshCw,
   LayoutTemplate,
+  Upload,
 } from 'lucide-react';
 import { getLanguageOption, getSourceLanguageLabel } from '../config/languages';
 import {
@@ -21,6 +22,7 @@ import {
 import { formatTimestamp } from '../utils/time';
 import { getPlatformBridge } from '../services/platform';
 import { retranscribeSession } from '../services/recording-controller';
+import { importAudioFileAndTranscribe } from '../services/recording/import-audio';
 import { evaluateStoreCapabilities, useAppStore } from '../store/app-store';
 import { useProviderSlice } from '../store/useProviderSlice';
 import { useRuntimeStore } from '../store/runtime-store';
@@ -40,9 +42,11 @@ export function HistoryView() {
   const recordingSessionId = useRuntimeStore((s) => s.recordingSessionId);
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
   const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
+  const importingAudio = useRuntimeStore((s) => s.importingAudio);
   const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
 
   const bridge = getPlatformBridge();
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   audioUrlRef.current = audioUrl;
@@ -129,6 +133,27 @@ export function HistoryView() {
     }
   };
 
+  const handleImportAudio = async (file?: File) => {
+    try {
+      setNotice(null);
+      const outcome = await importAudioFileAndTranscribe(file ? { file } : undefined);
+      if (!outcome) return;
+      setNotice(
+        outcome.transcribedCount !== null
+          ? `已导入「${outcome.title}」并自动转写完成，共 ${outcome.transcribedCount} 条转写`
+          : `已导入「${outcome.title}」`,
+      );
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : '导入音频失败');
+    }
+  };
+
+  const isImportBusy =
+    recordingStatus !== 'idle' ||
+    importingAudio ||
+    Boolean(retranscribingSessionId) ||
+    Boolean(summarizingSessionId);
+
   const handleExportWav = async (session: RecordingSession) => {
     try {
       const ok = await exportSessionWavFile(session, bridge);
@@ -149,7 +174,7 @@ export function HistoryView() {
 
   const executeRetranscribe = async (session: RecordingSession) => {
     setRetranscribeTarget(null);
-    if (retranscribingSessionId || recordingStatus !== 'idle') return;
+    if (retranscribingSessionId || recordingStatus !== 'idle' || importingAudio) return;
     try {
       const count = await retranscribeSession(session.id);
       setNotice(`「${session.title}」双轨重新转写完成，共生成 ${count} 条转写`);
@@ -159,7 +184,7 @@ export function HistoryView() {
   };
 
   const handleRetranscribe = (session: RecordingSession) => {
-    if (retranscribingSessionId || recordingStatus !== 'idle') return;
+    if (retranscribingSessionId || recordingStatus !== 'idle' || importingAudio) return;
     if (session.segments.length > 0) {
       setRetranscribeTarget(session);
       return;
@@ -251,6 +276,17 @@ export function HistoryView() {
         </div>
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".wav,.mp3,audio/wav,audio/mpeg"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) void handleImportAudio(file);
+            }}
+          />
           <label className="vk-search-box flex items-center gap-2 px-3 py-1.5 text-xs flex-1 sm:w-64">
             <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-text-tertiary)' }} />
             <input
@@ -261,6 +297,31 @@ export function HistoryView() {
               className="w-full bg-transparent outline-none"
             />
           </label>
+          <button
+            type="button"
+            disabled={isImportBusy}
+            onClick={() => {
+              if (bridge.isDesktop) {
+                void handleImportAudio();
+              } else {
+                importInputRef.current?.click();
+              }
+            }}
+            className="vk-pressable px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-40"
+            style={{
+              borderColor: 'var(--vk-accent)',
+              color: 'var(--vk-accent)',
+              background: 'var(--vk-accent-soft)',
+            }}
+            title={
+              isImportBusy
+                ? '录音、导入、转写或总结进行中，暂不可导入'
+                : '导入本地 WAV / MP3 录音文件（已配 STT 时自动转写）'
+            }
+          >
+            <Upload className="w-3.5 h-3.5" />
+            {importingAudio ? '导入中…' : '导入音频'}
+          </button>
           <button
             type="button"
             disabled={clearableSessions.length === 0 || clearingAll}
@@ -423,7 +484,7 @@ export function HistoryView() {
                         onSubmit={(e) => {
                           e.preventDefault();
                           renameSession(session.id, titleDraft);
-                          void persistSessionById(session.id, bridge);
+                          void persistSessionById(session.id, bridge).catch(() => {});
                           setEditingId(null);
                         }}
                       >
@@ -514,6 +575,7 @@ export function HistoryView() {
                     type="button"
                     disabled={
                       recordingStatus !== 'idle' ||
+                      importingAudio ||
                       !caps.sttReady ||
                       Boolean(retranscribingSessionId) ||
                       summarizingSessionId === session.id
@@ -524,13 +586,15 @@ export function HistoryView() {
                     title={
                       recordingStatus !== 'idle'
                         ? '请先停止录音后再重新转写'
-                        : !caps.sttReady
-                          ? '请先启用并配置 STT 服务'
-                          : retranscribingSessionId
-                            ? '正在重新转写，请稍候'
-                            : summarizingSessionId === session.id
-                              ? '正在生成总结，完成后可重新转写'
-                              : '使用当前 STT 按双声道重新转写'
+                        : importingAudio
+                          ? '正在导入音频文件，完成后可重新转写'
+                          : !caps.sttReady
+                            ? '请先启用并配置 STT 服务'
+                            : retranscribingSessionId
+                              ? '正在重新转写，请稍候'
+                              : summarizingSessionId === session.id
+                                ? '正在生成总结，完成后可重新转写'
+                                : '使用当前 STT 按双声道重新转写'
                     }
                   >
                     <RefreshCw

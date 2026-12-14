@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod audio_import;
 pub mod logger;
 pub mod proxy_http;
 pub mod storage;
@@ -270,6 +271,7 @@ pub fn run() {
             set_overlay_visible,
             update_global_shortcut,
             audio::start_audio_capture,
+            audio::update_capture_channels,
             audio::pause_audio_capture,
             audio::resume_audio_capture,
             audio::stop_audio_capture,
@@ -281,6 +283,7 @@ pub fn run() {
             storage::read_session_live_queue,
             storage::read_session_summary,
             storage::export_session_wav,
+            audio_import::import_audio_file_to_session,
             storage::read_session_wav_16k_stereo_base64,
             storage::read_session_wav_16k_base64,
             storage::delete_session_data,
@@ -300,9 +303,13 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building Voice Kitchen")
-        .run(|_app_handle, event| {
+        .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 logger::info("app", "app.exit", "Voice Kitchen exiting", None);
+                let _ = app_handle
+                    .state::<AppRuntimeState>()
+                    .audio_manager
+                    .finalize_active_capture_sync(None);
                 stt_local::shutdown_whisper_server();
             }
         });

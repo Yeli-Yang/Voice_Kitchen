@@ -158,7 +158,7 @@ export function OnboardingTour() {
             label: '本地保存 API Key',
             text: isDesktop
               ? '所有 API Key 仅保存在本机。'
-              : 'Web 版可在「系统」中开启「仅本次会话保存 API Key」。',
+              : 'Web 版可在左下角「设置」中开启「仅本次会话保存 API Key」。',
           },
         ],
       },

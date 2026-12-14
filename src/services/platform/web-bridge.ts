@@ -63,6 +63,7 @@ export function createWebBridge(): PlatformBridge {
     startCapture: recorder.start,
     pauseCapture: recorder.pause,
     resumeCapture: recorder.resume,
+    updateCaptureChannels: recorder.updateChannels,
     stopCapture: recorder.stop,
     async loadSessions() {
       return await loadAllSessionsFromBrowserDb();
