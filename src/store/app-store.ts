@@ -431,26 +431,34 @@ export const useAppStore = create<AppState>()(
           const headKey = deduped.find((k) => k !== LLM_NATIVE_SEARCH_ID) ?? deduped[0];
           const customHead = state.customSearchProviders.find((c) => c.id === headKey);
           const builtinHead = EXTERNAL_SEARCH_PROVIDERS.find((p) => p.id === headKey);
+          const builtinCfg = builtinHead ? state.searchConfigs[builtinHead.id] : undefined;
+          const nextMode: 'auto' | 'external-only' =
+            deduped[0] === LLM_NATIVE_SEARCH_ID ? 'auto' : 'external-only';
           const nextWebSearch =
             deduped.length === 0
               ? { ...DEFAULT_WEB_SEARCH_SETTINGS }
               : customHead
                 ? {
                     ...state.settings.webSearch,
+                    mode: nextMode,
                     externalProvider: customHead.baseType,
                     apiKey: customHead.config.apiKey,
                     endpoint: customHead.config.endpoint,
                     maxResults: customHead.config.maxResults || 5,
                   }
-                : builtinHead
+                : builtinHead && builtinCfg
                   ? {
                       ...state.settings.webSearch,
+                      mode: nextMode,
                       externalProvider: builtinHead.id,
-                      apiKey: state.searchConfigs[builtinHead.id].apiKey,
-                      endpoint: state.searchConfigs[builtinHead.id].endpoint,
-                      maxResults: state.searchConfigs[builtinHead.id].maxResults || 5,
+                      apiKey: builtinCfg.apiKey,
+                      endpoint: builtinCfg.endpoint,
+                      maxResults: builtinCfg.maxResults || 5,
                     }
-                  : state.settings.webSearch;
+                  : {
+                      ...state.settings.webSearch,
+                      mode: nextMode,
+                    };
           return {
             searchFailoverChain: deduped,
             settings: {

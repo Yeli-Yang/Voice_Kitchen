@@ -20,7 +20,9 @@ use tauri::{AppHandle, Emitter, State};
 use vad::{DualChannelVad, VadChannel, VadEmittedChunk};
 
 pub const RECORDING_SAMPLE_RATE: u32 = 16000;
-pub const MAX_RECORDING_DURATION_MS: u64 = 2 * 60 * 60 * 1000;
+/// 标准 32-bit RIFF WAV 数据区安全上限（3.95 GB，约 17.1 小时 16kHz 立体声 16-bit PCM），留出充足头部与对齐余量防溢出
+pub const MAX_WAV_DATA_BYTES: u64 = 3_950_000_000;
+pub const MAX_WAV_FRAMES_16K: u64 = MAX_WAV_DATA_BYTES / 4;
 
 fn write_active_recording_marker(session_id: &str) {
     let started_at = std::time::SystemTime::now()
@@ -169,9 +171,10 @@ impl ActiveSessionBuffer {
         total.saturating_sub(self.paused_accum_ms.saturating_add(current_pause))
     }
 
-    /// 将 16kHz 环形采集队列流式写入磁盘 WAV；当双路速率不均衡超过 200ms 时对短轨道自动补静音帧，避免错位与内存累积
-    pub fn flush_audio_frames(&mut self, flush_all: bool) -> Result<(), String> {
-        let count = if flush_all {
+    /// 将 16kHz 环形采集队列流式写入磁盘 WAV；当双路速率不均衡超过 200ms 时对短轨道自动补静音帧，避免错位与内存累积。
+    /// 返回 `Ok(true)` 表示已安全触达标准 WAV 4GB 格式上限并截断写入，`Ok(false)` 为正常写入，`Err(e)` 为磁盘 I/O 失败。
+    pub fn flush_audio_frames(&mut self, flush_all: bool) -> Result<bool, String> {
+        let mut count = if flush_all {
             self.write_mic.len().max(self.write_sys.len())
         } else if !self.capture_mic || (self.mic_frames_seen == 0 && self.write_sys.len() > 16000) {
             self.write_sys.len()
@@ -188,7 +191,19 @@ impl ActiveSessionBuffer {
         };
 
         if count == 0 {
-            return Ok(());
+            return Ok(false);
+        }
+
+        let remaining_capacity = MAX_WAV_FRAMES_16K.saturating_sub(self.frames_written);
+        let mut hit_wav_limit = false;
+        if remaining_capacity == 0 {
+            self.write_mic.clear();
+            self.write_sys.clear();
+            return Ok(true);
+        }
+        if (count as u64) >= remaining_capacity {
+            count = remaining_capacity as usize;
+            hit_wav_limit = true;
         }
 
         let mic_take = count.min(self.write_mic.len());
@@ -207,7 +222,11 @@ impl ActiveSessionBuffer {
                 .map_err(|e| e.to_string())?;
         }
         self.frames_written = self.frames_written.saturating_add(count as u64);
-        Ok(())
+        if hit_wav_limit {
+            self.write_mic.clear();
+            self.write_sys.clear();
+        }
+        Ok(hit_wav_limit)
     }
 }
 
@@ -359,16 +378,20 @@ impl AudioCaptureManager {
             Vec::new()
         };
 
-        buf.flush_audio_frames(true)?;
-        if buf.frames_written == 0 {
-            for _ in 0..480 {
-                buf.wav_writer.write_sample(0_i16).map_err(|e| e.to_string())?;
-                buf.wav_writer.write_sample(0_i16).map_err(|e| e.to_string())?;
+        if !buf.limit_reached {
+            // 若尾帧写入时刚好磁盘已满，忽略该次写入失败并继续 finalize，确保已写入的录音完整可用
+            let _ = buf.flush_audio_frames(true);
+            if buf.frames_written == 0 {
+                for _ in 0..480 {
+                    let _ = buf.wav_writer.write_sample(0_i16);
+                    let _ = buf.wav_writer.write_sample(0_i16);
+                }
             }
         }
         let session_buf = session_buf.unwrap();
         let wav_path = session_buf.wav_path;
-        session_buf.wav_writer.finalize().map_err(|e| e.to_string())?;
+        // finalize 仅原地回写 8 字节 RIFF/data 长度头，不额外分配磁盘块，最大限度保住已录音频
+        let _ = session_buf.wav_writer.finalize();
         let wav_size_bytes = fs::metadata(&wav_path).map(|m| m.len()).unwrap_or(0);
 
         Ok(Some(StopCaptureResult {
@@ -851,8 +874,7 @@ pub async fn start_audio_capture(
                 let mut maybe_level: Option<LevelPayload> = None;
                 let mut pcm_frame_payload: Option<PcmFramePayload> = None;
                 let mut vad_chunks: Option<(String, Vec<VadEmittedChunk>)> = None;
-                let mut flush_err: Option<String> = None;
-                let mut hit_limit_now = false;
+                let mut fatal_limit_msg: Option<String> = None;
 
                 if let Ok(mut guard) = mgr_tick.buffer.lock() {
                     if let Some(buf) = guard.as_mut() {
@@ -869,24 +891,48 @@ pub async fn start_audio_capture(
                                 buf.write_sys.extend_from_slice(&in_sys);
                                 buf.pending_sys.extend_from_slice(&in_sys);
                             }
-                        }
 
-                        if let Err(e) = buf.flush_audio_frames(false) {
-                            flush_err = Some(e);
-                        }
-                        // 每 2.5s 刷新一次 WAV 文件头，防止托盘退出/崩溃导致长度字段为 0
-                        if last_header_flush.elapsed() >= Duration::from_millis(2500) {
-                            let _ = buf.wav_writer.flush();
-                            last_header_flush = Instant::now();
+                            match buf.flush_audio_frames(false) {
+                                Ok(true) => {
+                                    buf.limit_reached = true;
+                                    let _ = buf.wav_writer.flush();
+                                    if !limit_emitted {
+                                        fatal_limit_msg = Some(
+                                            "已接近标准 WAV 单文件 4GB 格式上限（约 17 小时），为保护本次录音完整无损，已自动停止录音并保存全部音频与字幕".into(),
+                                        );
+                                    }
+                                }
+                                Ok(false) => {
+                                    // 每 2.5s 刷新一次 WAV 文件头，防止托盘退出/崩溃导致长度字段为 0
+                                    if last_header_flush.elapsed() >= Duration::from_millis(2500) {
+                                        if let Err(e) = buf.wav_writer.flush() {
+                                            buf.limit_reached = true;
+                                            buf.write_mic.clear();
+                                            buf.write_sys.clear();
+                                            if !limit_emitted {
+                                                fatal_limit_msg = Some(format!(
+                                                    "磁盘空间不足或写入受限（{e}），为保护本次录音不被损坏，已立即自动停止录音并保存已录制的全部音频与字幕"
+                                                ));
+                                            }
+                                        }
+                                        last_header_flush = Instant::now();
+                                    }
+                                }
+                                Err(e) => {
+                                    buf.limit_reached = true;
+                                    buf.write_mic.clear();
+                                    buf.write_sys.clear();
+                                    let _ = buf.wav_writer.flush();
+                                    if !limit_emitted {
+                                        fatal_limit_msg = Some(format!(
+                                            "磁盘空间不足或写入失败（{e}），为保护本次录音不被损坏，已立即自动停止录音并保存已录制的全部音频与字幕"
+                                        ));
+                                    }
+                                }
+                            }
                         }
 
                         let duration_ms = buf.active_duration_ms(false);
-                        if duration_ms >= MAX_RECORDING_DURATION_MS {
-                            buf.limit_reached = true;
-                            if !limit_emitted {
-                                hit_limit_now = true;
-                            }
-                        }
                         if !buf.pending_mic.is_empty() {
                             let tail_mic = &buf.pending_mic[buf.pending_mic.len().saturating_sub(800)..];
                             buf.last_mic_rms = (compute_rms(tail_mic) * 5.0).min(1.0);
@@ -903,7 +949,7 @@ pub async fn start_audio_capture(
                         maybe_level = Some(LevelPayload {
                             mic_level: buf.last_mic_rms,
                             sys_level: buf.last_sys_rms,
-                            duration_ms: duration_ms.min(MAX_RECORDING_DURATION_MS),
+                            duration_ms,
                         });
 
                         if !buf.pending_mic.is_empty() || !buf.pending_sys.is_empty() {
@@ -927,7 +973,7 @@ pub async fn start_audio_capture(
                                         session_id: buf.session_id.clone(),
                                         mic_i16_base64: encode_16k_f32_to_i16_base64(&mic_pcm),
                                         sys_i16_base64: encode_16k_f32_to_i16_base64(&sys_pcm),
-                                        timestamp_ms: duration_ms.min(MAX_RECORDING_DURATION_MS),
+                                        timestamp_ms: duration_ms,
                                     });
                                 }
                             }
@@ -940,18 +986,15 @@ pub async fn start_audio_capture(
                     }
                 }
 
-                if let Some(err) = flush_err {
-                    emit_audio_error(&app, format!("写入磁盘音频失败: {err}"));
-                }
                 if let Some(lvl) = maybe_level {
                     let _ = app.emit("vk-audio-levels", lvl);
                 }
                 if let Some(frame) = pcm_frame_payload {
                     let _ = app.emit("vk-audio-pcm", frame);
                 }
-                if hit_limit_now {
+                if let Some(msg) = fatal_limit_msg {
                     limit_emitted = true;
-                    let _ = app.emit("vk-audio-limit-reached", MAX_RECORDING_DURATION_MS);
+                    let _ = app.emit("vk-audio-fatal-pressure", msg);
                 }
                 if let Some((sid, chunks)) = vad_chunks {
                     for chunk in chunks {
@@ -1187,12 +1230,13 @@ pub async fn stop_audio_capture(
 mod tests {
     use super::{
         is_headphone_device_name, resample_to_16k_mono, should_reconnect_device, DeviceSignature,
-        MAX_RECORDING_DURATION_MS,
+        MAX_WAV_DATA_BYTES, MAX_WAV_FRAMES_16K,
     };
 
     #[test]
-    fn max_recording_duration_is_two_hours() {
-        assert_eq!(MAX_RECORDING_DURATION_MS, 7_200_000);
+    fn wav_format_safety_cap_is_safely_below_4gb() {
+        assert!(MAX_WAV_DATA_BYTES < u32::MAX as u64 - 1024);
+        assert_eq!(MAX_WAV_FRAMES_16K, MAX_WAV_DATA_BYTES / 4);
     }
 
     #[test]

@@ -66,10 +66,16 @@ jobs:
         shell: bash
         run: |
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            echo "name=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+            TAG="${{ github.ref_name }}"
           else
             VER=$(node -p "require('./package.json').version")
-            echo "name=v${VER}" >> "$GITHUB_OUTPUT"
+            TAG="v${VER}"
+          fi
+          echo "name=${TAG}" >> "$GITHUB_OUTPUT"
+          if [[ "$TAG" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build static whisper-cli & whisper-server archive (on-demand download asset)
@@ -125,7 +131,7 @@ jobs:
 
             正在构建跨平台安装包并汇总版本更新日志…
           releaseDraft: false
-          prerelease: false
+          prerelease: ${{ steps.tag.outputs.prerelease == 'true' }}
           args: ${{ matrix.args }}
 
       - name: Upload on-demand Whisper engine archive to Release
@@ -186,4 +192,8 @@ jobs:
           fi
           gh release upload "$TAG" "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" SHA256SUMS.txt --clobber
           node scripts/extract-release-notes.mjs "$TAG" --with-assets > release-notes.md
-          gh release edit "$TAG" --notes-file release-notes.md
+          if [[ "$TAG" == *-* ]]; then
+            gh release edit "$TAG" --notes-file release-notes.md --prerelease
+          else
+            gh release edit "$TAG" --notes-file release-notes.md --prerelease=false
+          fi

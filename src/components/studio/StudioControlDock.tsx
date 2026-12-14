@@ -245,7 +245,7 @@ export function StudioControlDock({
         >
           <RefreshCw
             className={`w-3.5 h-3.5 ${
-              isRetranscribingCurrent ? 'animate-spin motion-reduce:animate-none' : ''
+              isRetranscribingCurrent ? 'animate-spin' : ''
             }`}
           />
           {isRetranscribingCurrent ? '转写中…' : '重新转写'}

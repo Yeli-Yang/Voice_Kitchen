@@ -2,6 +2,23 @@
 
 所有正式版本的变更记录均按发布标签倒序维护于此，GitHub Releases 页面会自动同步对应版本的更新内容。
 
+## v1.4.9-beta.1 (2026-12-14 · 测试版)
+
+### 本版测试内容（Pre-release，不影响正式版用户自动更新）
+- **移除单次录音 2 小时硬上限，新增设备上限无损保护**：
+  - 取消桌面端与 Web 端 2 小时强制停录，录音满 2 小时仅弹出非阻塞提醒（提示留意磁盘剩余空间）；
+  - 桌面端按标准 32-bit RIFF WAV 数据区安全上限（3.95 GB，约 17.1 小时）与磁盘 I/O 状态实时防护，一旦触达磁盘满或格式上限立即原地回写 WAV 头部并触发 `vk-audio-fatal-pressure` 自动安全保存，避免损坏本次录音；WAV/MP3 导入同步放宽至 WAV 4GB 上限。
+- **修复系统关闭动画效果时进度圆环消失**：
+  - 移除「回到最新」倒计时圆环与「正在总结 / 转写 / 检测」旋转加载图标上的 `prefers-reduced-motion` 禁用规则（编辑字幕时暂停倒计时圆环保持不变；装饰性呼吸灯仍尊重系统设置）。
+- **修复 Brave Search 及代理环境下 HTTP 请求发送失败**：
+  - 桌面端 `reqwest` 启用 `system-proxy`、`http2`、`gzip/deflate/brotli` 与 `rustls-tls-native-roots` 系统根证书，补全默认 `User-Agent` 并展开底层错误链便于排查；
+  - 联网搜索 Fallback 链中检测失败节点显式展示「检测失败·运行时跳过」徽章，`setSearchFailoverChain` 同步更新 `settings.webSearch.mode`。
+- **温和优化 STT 切句完整度与 Qwen3-ASR 原生能力**：
+  - 桌面端与 Web/重转端 VAD 静音切分由 `330ms` 调至 `510ms`、软切分由 `3.6s/120ms` 调至 `5.4s/210ms`、硬上限 `10.8s`；Qwen-ASR HTTP 流式滑窗静音切分调至 `600ms / 10.5s`；
+  - 为 `qwen3-asr` `/chat/completions` 补齐官方 `role: 'system'` 热词透传（兼容自建 vLLM `Qwen3-ASR-1.7B` 与百炼 DashScope），并在百炼与 Realtime WS 路径透传原生 `enable_itn: true`。
+- **发布流水线支持 Pre-release 测试通道**：
+  - `.github/workflows/release.yml` 自动识别带 `-beta` / `-rc` 后缀的 Tag 并标记为 GitHub Pre-release，确保正式版客户端 `/releases/latest` 不受测试版频繁打包打扰。
+
 ## v1.4.8 (2026-12-14)
 
 ### 本版更新内容

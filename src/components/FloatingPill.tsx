@@ -16,7 +16,6 @@ import { useAppStore } from '../store/app-store';
 import { useRuntimeStore, type InterimSegment } from '../store/runtime-store';
 import { formatTimestamp } from '../utils/time';
 import {
-  MAX_RECORDING_DURATION_MS,
   RECORDING_LIMIT_WARNING_MS,
   pauseRecordingSession,
   resumeRecordingSession,
@@ -168,7 +167,6 @@ export function FloatingPill({
     .join('|')}|${interimSegments.map((i) => `${i.channel}:${i.text}`).join('|')}`;
   const nearLimit =
     recordingStatus !== 'idle' && recordingDurationMs >= RECORDING_LIMIT_WARNING_MS;
-  const remainingMs = Math.max(0, MAX_RECORDING_DURATION_MS - recordingDurationMs);
 
   const clearPillAutoReturn = () => {
     if (pillAutoReturnTimerRef.current) {
@@ -335,8 +333,8 @@ export function FloatingPill({
               style={nearLimit ? { color: 'var(--vk-orange)' } : undefined}
               title={
                 nearLimit
-                  ? `即将达到 2 小时上限，剩余 ${formatTimestamp(remainingMs)}`
-                  : '单次录音最长 2 小时'
+                  ? '已连续录音超过 2 小时，请留意磁盘剩余空间（触及设备上限将自动安全保存）'
+                  : '无固定时长上限，超 2 小时将提醒留意磁盘空间'
               }
             >
               {formatTimestamp(recordingDurationMs)}
@@ -555,7 +553,7 @@ export function FloatingPill({
                 className="mb-2 px-2.5 py-1.5 rounded-lg text-[11px]"
                 style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
               >
-                即将达到 2 小时上限（剩余 {formatTimestamp(remainingMs)}），届时将自动停止保存
+                已连续录音超过 2 小时（约 230 MB/小时），请留意磁盘剩余空间；触及设备上限时将自动安全保存
               </div>
             )}
 

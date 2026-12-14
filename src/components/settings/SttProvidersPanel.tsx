@@ -478,7 +478,7 @@ export function SttProvidersPanel() {
                     style={{ background: 'var(--vk-accent)' }}
                   >
                     {whisperInstalling ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <DownloadCloud className="w-3.5 h-3.5" />
                     )}

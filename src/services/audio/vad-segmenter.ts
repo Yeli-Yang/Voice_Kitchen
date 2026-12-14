@@ -13,10 +13,10 @@ export const VAD_FRAME_MS = 30;
 
 const PRE_ROLL_FRAMES = 10; // 300ms（更完整保留句首轻声起音）
 const ONSET_FRAMES = 3; // 90ms
-const END_SILENCE_FRAMES = 11; // 330ms（同传级快速换人/插话切句）
-const SOFT_MAX_FRAMES = 120; // 3.6s（按意群自然切分，再由同发言人语义拼接）
-const SOFT_PAUSE_FRAMES = 4; // 120ms 短换气停顿切分
-const HARD_MAX_FRAMES = 300; // 9s 硬上限能量谷底切分
+const END_SILENCE_FRAMES = 17; // 510ms（兼顾换气完整性与低延迟切句）
+const SOFT_MAX_FRAMES = 180; // 5.4s（按完整意群自然切分，避免换气截断）
+const SOFT_PAUSE_FRAMES = 7; // 210ms 短停顿切分
+const HARD_MAX_FRAMES = 360; // 10.8s 硬上限能量谷底切分
 const MIN_UTTERANCE_FRAMES = 15; // 450ms 麦克风最小有效整句
 const MIN_SYS_UTTERANCE_FRAMES = 9; // 270ms 系统音最小有效句（保留“好的/对/明白”等短回应）
 const MIN_FLUSH_FRAMES = 8; // 240ms 暂停/停止冲刷最小长度

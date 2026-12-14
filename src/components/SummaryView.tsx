@@ -278,7 +278,7 @@ export function SummaryView() {
             }}
           >
             <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--vk-indigo)' }}>
-              <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
               <span>正在执行总结</span>
             </div>
             <div className="text-xs font-medium truncate">
@@ -350,7 +350,7 @@ export function SummaryView() {
                         className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
                         style={{ background: 'var(--vk-indigo-soft)', color: 'var(--vk-indigo)' }}
                       >
-                        <Loader2 className="w-2.5 h-2.5 animate-spin motion-reduce:animate-none" />
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
                         总结中
                       </span>
                     ) : isRecordingThis ? (
@@ -440,7 +440,7 @@ export function SummaryView() {
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold"
                     style={{ background: 'var(--vk-indigo-soft)', color: 'var(--vk-indigo)' }}
                   >
-                    <Loader2 className="w-3 h-3 animate-spin motion-reduce:animate-none" />
+                    <Loader2 className="w-3 h-3 animate-spin" />
                     正在总结当前录音
                   </span>
                 )}
@@ -464,7 +464,7 @@ export function SummaryView() {
                 ) : willUseAudioMultimodal ? (
                   <span className="inline-flex items-center gap-1">
                     <AudioLines className="w-3.5 h-3.5" style={{ color: 'var(--vk-indigo)' }} />
-                    将向 {aiDisplay.name} 直传自适应单声道 MP3 音频（支持最长 2 小时）
+                    将向 {aiDisplay.name} 直传自适应单声道 MP3 音频（超长录音将自动切回转写稿总结）
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1">
@@ -653,7 +653,7 @@ export function SummaryView() {
                   style={{ background: 'var(--vk-accent)' }}
                 >
                   {isCurrentSummarizing ? (
-                    <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none" />
+                    <Loader2 className="w-4 h-4 animate-spin" />
                   ) : activeSession?.summaryMarkdown ? (
                     <RefreshCw className="w-3.5 h-3.5" />
                   ) : (

@@ -194,7 +194,7 @@ export function AboutView() {
                 style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)' }}
               >
                 <RefreshCw
-                  className={`w-3.5 h-3.5 ${updateChecking ? 'animate-spin motion-reduce:animate-none' : ''}`}
+                  className={`w-3.5 h-3.5 ${updateChecking ? 'animate-spin' : ''}`}
                 />
                 {updateChecking ? '检查中…' : '立即检查更新'}
               </button>
@@ -235,7 +235,7 @@ export function AboutView() {
                       style={{ background: 'var(--vk-accent)' }}
                     >
                       <RefreshCw
-                        className={`w-3.5 h-3.5 ${updateApplying ? 'animate-spin motion-reduce:animate-none' : ''}`}
+                        className={`w-3.5 h-3.5 ${updateApplying ? 'animate-spin' : ''}`}
                       />
                       {updateApplying
                         ? updateInfo.source === 'desktop-github'

@@ -6,8 +6,9 @@ import { persistSessionById } from '../export/session-export';
 import { logInfo, logWarn } from '../logger';
 import { getPlatformBridge } from '../platform';
 import { getEffectiveSttChain } from '../provider-registry';
-import { MAX_RECORDING_DURATION_MS } from '../recording-controller';
 import { retranscribeSession } from './retranscribe';
+
+const MAX_IMPORT_WAV_DURATION_MS = 17 * 60 * 60 * 1000;
 
 const SUPPORTED_IMPORT_EXT_RE = /\.(wav|mp3)$/i;
 
@@ -101,8 +102,8 @@ export async function decodeBrowserAudioFileTo16kWav(file: File): Promise<{
   if (durationMs <= 0 || decoded.length === 0) {
     throw new Error('音频文件内容为空，无法导入');
   }
-  if (durationMs > MAX_RECORDING_DURATION_MS) {
-    throw new Error('导入失败：音频时长超过 2 小时单次上限，请分段后导入');
+  if (durationMs > MAX_IMPORT_WAV_DURATION_MS) {
+    throw new Error('导入失败：音频时长超过标准 WAV 4GB 格式上限（约 17 小时），请分段后导入');
   }
 
   const isWav = /\.wav$/i.test(file.name);

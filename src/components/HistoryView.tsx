@@ -600,7 +600,7 @@ export function HistoryView() {
                     <RefreshCw
                       className={`w-3.5 h-3.5 ${
                         retranscribingSessionId === session.id
-                          ? 'animate-spin motion-reduce:animate-none'
+                          ? 'animate-spin'
                           : ''
                       }`}
                     />

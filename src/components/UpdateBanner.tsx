@@ -141,7 +141,7 @@ export function UpdateBanner() {
             style={{ background: 'var(--vk-accent)' }}
           >
             <RefreshCw
-              className={`w-3.5 h-3.5 ${updating ? 'animate-spin motion-reduce:animate-none' : ''}`}
+              className={`w-3.5 h-3.5 ${updating ? 'animate-spin' : ''}`}
             />
             {updating ? '更新中…' : info.source === 'web-deploy' ? '立即刷新更新' : '立即下载安装'}
           </button>

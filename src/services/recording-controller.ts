@@ -40,22 +40,18 @@ import type { RecordingSession, SupportedLanguageCode, TranscriptSegment } from 
 
 export { retranscribeSession } from './recording/retranscribe';
 
-export const MAX_RECORDING_DURATION_MS = 2 * 60 * 60 * 1000;
-export const RECORDING_LIMIT_WARNING_MS = 115 * 60 * 1000;
+export const RECORDING_LIMIT_WARNING_MS = 2 * 60 * 60 * 1000;
 export const RECORDING_LIMIT_APPROACHING_MSG =
-  '录音即将达到 2 小时单次上限（剩余不足 5 分钟），届时将自动停止并保存';
-export const RECORDING_LIMIT_REACHED_MSG =
-  '已达到单次录音 2 小时上限，系统已自动停止录音并保存当前音频与字幕';
+  '已连续录音超过 2 小时（约 230 MB/小时），请留意磁盘剩余空间；若触及设备或格式上限将自动安全保存';
+export const RECORDING_DEVICE_LIMIT_MSG =
+  '检测到设备磁盘、内存或 WAV 格式上限，已立即自动停止录音并完整保存当前音频与字幕';
 
-export type RecordingLimitDecision = 'none' | 'warn' | 'stop';
+export type RecordingLimitDecision = 'none' | 'warn';
 
 export function evaluateRecordingLimit(
   durationMs: number,
-  flags: { warningShown: boolean; autoStopTriggered: boolean },
+  flags: { warningShown: boolean },
 ): RecordingLimitDecision {
-  if (durationMs >= MAX_RECORDING_DURATION_MS) {
-    return flags.autoStopTriggered ? 'none' : 'stop';
-  }
   if (durationMs >= RECORDING_LIMIT_WARNING_MS) {
     return flags.warningShown ? 'none' : 'warn';
   }
@@ -819,22 +815,15 @@ export async function startRecordingSession(): Promise<void> {
       },
       onLevels: (mic, sys, durationMs) => {
         const rt = useRuntimeStore.getState();
-        const clampedDurationMs = Math.min(durationMs, MAX_RECORDING_DURATION_MS);
         rt.setAudioLevels(mic, sys);
-        rt.setRecordingDurationMs(clampedDurationMs);
+        rt.setRecordingDurationMs(durationMs);
 
         const decision = evaluateRecordingLimit(durationMs, {
           warningShown: limitWarningShown,
-          autoStopTriggered,
         });
         if (decision === 'warn') {
           limitWarningShown = true;
           rt.setPipelineStatus(RECORDING_LIMIT_APPROACHING_MSG);
-        } else if (decision === 'stop') {
-          limitWarningShown = true;
-          autoStopTriggered = true;
-          rt.setPipelineStatus('已达到单次录音 2 小时上限，正在自动停止并保存…');
-          void stopRecordingSession({ reason: 'limit-reached' }).catch(() => {});
         }
       },
       onPcmFrame: (frame) => {
@@ -859,6 +848,7 @@ export async function startRecordingSession(): Promise<void> {
         useRuntimeStore.getState().setPipelineStatus(null, msg);
       },
       onFatalPressure: (msg) => {
+        if (autoStopTriggered) return;
         autoStopTriggered = true;
         useRuntimeStore.getState().setPipelineStatus(null, msg);
         void stopRecordingSession({ reason: 'memory-limit', fatalMessage: msg }).catch(() => {});
@@ -1279,13 +1269,11 @@ export async function stopRecordingSession(options?: {
     }
     if (stopCaptureError) {
       runtime.setPipelineStatus(null, `音频封装保存出现异常（已尽量保留转写数据）：${stopCaptureError}`);
-    } else if (options?.reason === 'memory-limit') {
+    } else if (options?.reason === 'memory-limit' || options?.reason === 'limit-reached') {
       runtime.setPipelineStatus(
         null,
-        options.fatalMessage || '检测到内存或存储空间紧张，已立即自动停止录音并保存当前内容',
+        options.fatalMessage || RECORDING_DEVICE_LIMIT_MSG,
       );
-    } else if (options?.reason === 'limit-reached') {
-      runtime.setPipelineStatus(null, RECORDING_LIMIT_REACHED_MSG);
     } else {
       runtime.setPipelineStatus(null);
     }

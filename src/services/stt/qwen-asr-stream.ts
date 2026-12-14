@@ -27,8 +27,8 @@ export interface QwenAsrStreamOptions {
 const SAMPLE_RATE = 16000;
 const PRE_ROLL_MAX_SAMPLES = 4800; // 300ms
 const SPEECH_RMS_THRESHOLD = 0.01;
-const DEFAULT_END_SILENCE_MS = 450;
-const DEFAULT_MAX_UTTERANCE_MS = 8500;
+const DEFAULT_END_SILENCE_MS = 600;
+const DEFAULT_MAX_UTTERANCE_MS = 10500;
 const DEFAULT_INTERIM_INTERVAL_MS = 850;
 const MIN_INTERIM_SAMPLES = 11_200; // 700ms
 const MIN_FINAL_SAMPLES = 4_800; // 300ms
@@ -249,8 +249,12 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
               sample_rate: SAMPLE_RATE,
               input_audio_transcription: {
                 model,
+                enable_itn: true,
                 ...(this.opts.language !== 'auto'
                   ? { language: this.opts.language.slice(0, 2).toLowerCase() }
+                  : {}),
+                ...(this.opts.glossaryHint?.trim()
+                  ? { corpus: { text: this.opts.glossaryHint.trim() } }
                   : {}),
               },
             },

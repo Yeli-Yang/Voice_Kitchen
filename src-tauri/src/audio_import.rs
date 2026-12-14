@@ -1,4 +1,4 @@
-use crate::audio::{MAX_RECORDING_DURATION_MS, RECORDING_SAMPLE_RATE};
+use crate::audio::{MAX_WAV_FRAMES_16K, RECORDING_SAMPLE_RATE};
 use crate::storage::session_dir_checked;
 use crate::AppRuntimeState;
 use hound::{SampleFormat, WavSpec, WavWriter};
@@ -18,7 +18,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
 static IMPORT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-const MAX_IMPORT_FRAMES_16K: u64 = (MAX_RECORDING_DURATION_MS / 1000) * RECORDING_SAMPLE_RATE as u64;
+const MAX_IMPORT_FRAMES_16K: u64 = MAX_WAV_FRAMES_16K;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -350,7 +350,7 @@ pub fn transcode_audio_file_to_16k_wav(
                 let n = out_l.len().min(out_r.len());
                 frames_written = frames_written.saturating_add(n as u64);
                 if frames_written > MAX_IMPORT_FRAMES_16K {
-                    return Err("导入失败：音频时长超过 2 小时单次上限，请分段后导入".into());
+                    return Err("导入失败：音频体积超过标准 WAV 4GB 格式上限（约 17 小时），请分段后导入".into());
                 }
                 for i in 0..n {
                     let l = (out_l[i].clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
@@ -366,7 +366,7 @@ pub fn transcode_audio_file_to_16k_wav(
                 resampler_l.as_mut().unwrap().process(&ch_l_buf, &mut out_l);
                 frames_written = frames_written.saturating_add(out_l.len() as u64);
                 if frames_written > MAX_IMPORT_FRAMES_16K {
-                    return Err("导入失败：音频时长超过 2 小时单次上限，请分段后导入".into());
+                    return Err("导入失败：音频体积超过标准 WAV 4GB 格式上限（约 17 小时），请分段后导入".into());
                 }
                 for &s in &out_l {
                     let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;

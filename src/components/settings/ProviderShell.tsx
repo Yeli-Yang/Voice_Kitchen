@@ -25,7 +25,7 @@ export function VerifyStatusBadge(props: {
           checkingTone === 'indigo' ? 'vk-badge-indigo' : 'vk-badge-accent'
         }`}
       >
-        <Loader2 className="w-3 h-3 animate-spin motion-reduce:animate-none" />
+        <Loader2 className="w-3 h-3 animate-spin" />
         自动检测中…
       </span>
     );
@@ -214,7 +214,7 @@ export function ProviderDetailHeader(props: {
             style={{ borderColor: 'var(--vk-border)' }}
           >
             <RefreshCw
-              className={`w-3.5 h-3.5 ${checking ? 'animate-spin motion-reduce:animate-none' : ''}`}
+              className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`}
             />
           </button>
         )}

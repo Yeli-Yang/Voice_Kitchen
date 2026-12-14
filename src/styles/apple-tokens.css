@@ -163,12 +163,6 @@ body.overlay-body #overlay-root {
   animation-play-state: paused;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .vk-countdown-ring {
-    animation: none;
-  }
-}
-
 /* Unified elevated frosted-glass popover for dropdowns & floating tour cards */
 .vk-glass-popover {
   background: var(--vk-bg-elevated);

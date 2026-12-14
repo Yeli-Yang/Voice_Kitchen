@@ -17,7 +17,6 @@ import {
   persistSessionById,
 } from '../services/export/session-export';
 import {
-  MAX_RECORDING_DURATION_MS,
   RECORDING_LIMIT_WARNING_MS,
   retranscribeSession,
   startRecordingSession,
@@ -66,7 +65,6 @@ function StudioLiveMeter({ fallbackDurationMs }: { fallbackDurationMs: number })
   }, [recordingStatus]);
 
   const displayDurationMs = recordingStatus === 'idle' ? fallbackDurationMs : clockStep * 500;
-  const remainingMs = Math.max(0, MAX_RECORDING_DURATION_MS - displayDurationMs);
   const showLimitWarning =
     recordingStatus !== 'idle' && displayDurationMs >= RECORDING_LIMIT_WARNING_MS;
   const showSilentWarning =
@@ -78,8 +76,9 @@ function StudioLiveMeter({ fallbackDurationMs }: { fallbackDurationMs: number })
         <span
           className="text-[11px] px-2 py-1 rounded-lg font-medium"
           style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
+          title="连续录音已超 2 小时，请留意磁盘空间；触及设备或 WAV 4GB 格式上限时将自动安全保存"
         >
-          即将达 2 小时上限（剩余 {formatTimestamp(remainingMs)}）
+          已录超 2 小时 · 请留意磁盘空间
         </span>
       )}
       {showSilentWarning && (

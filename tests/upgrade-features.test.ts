@@ -59,9 +59,8 @@ import { buildMarkdownTranscript } from '../src/services/export/text-export';
 import type { PlatformBridge } from '../src/services/platform/platform-bridge';
 import * as platformIndex from '../src/services/platform';
 import {
-  MAX_RECORDING_DURATION_MS,
+  RECORDING_DEVICE_LIMIT_MSG,
   RECORDING_LIMIT_APPROACHING_MSG,
-  RECORDING_LIMIT_REACHED_MSG,
   RECORDING_LIMIT_WARNING_MS,
   evaluateRecordingLimit,
   shouldStitchSegments,
@@ -935,45 +934,30 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     expect(workletSrc).toContain('voice-kitchen-capture-processor');
   });
 
-  it('enforces hardcoded 2h recording cap with approaching warning and single auto-stop', async () => {
-    expect(MAX_RECORDING_DURATION_MS).toBe(7_200_000);
-    expect(RECORDING_LIMIT_WARNING_MS).toBe(6_900_000);
+  it('warns at 2h without forced stop and safely auto-stops on device limit', async () => {
+    expect(RECORDING_LIMIT_WARNING_MS).toBe(7_200_000);
 
-    // Pure decision checks
+    // Pure decision checks: warns once at 2h, never forces stop on duration
     expect(
       evaluateRecordingLimit(RECORDING_LIMIT_WARNING_MS - 1, {
         warningShown: false,
-        autoStopTriggered: false,
       }),
     ).toBe('none');
     expect(
       evaluateRecordingLimit(RECORDING_LIMIT_WARNING_MS, {
         warningShown: false,
-        autoStopTriggered: false,
       }),
     ).toBe('warn');
     expect(
-      evaluateRecordingLimit(RECORDING_LIMIT_WARNING_MS + 1000, {
+      evaluateRecordingLimit(RECORDING_LIMIT_WARNING_MS + 600_000, {
         warningShown: true,
-        autoStopTriggered: false,
-      }),
-    ).toBe('none');
-    expect(
-      evaluateRecordingLimit(MAX_RECORDING_DURATION_MS, {
-        warningShown: false,
-        autoStopTriggered: false,
-      }),
-    ).toBe('stop');
-    expect(
-      evaluateRecordingLimit(MAX_RECORDING_DURATION_MS + 5000, {
-        warningShown: true,
-        autoStopTriggered: true,
       }),
     ).toBe('none');
 
     let capturedOnLevels: ((mic: number, sys: number, durationMs: number) => void) | null = null;
+    let capturedOnFatalPressure: ((message: string) => void) | null = null;
     const stopCaptureMock = vi.fn(async () => ({
-      durationMs: MAX_RECORDING_DURATION_MS,
+      durationMs: RECORDING_LIMIT_WARNING_MS + 600_000,
       wavSizeBytes: 123456,
     }));
     const saveSessionDataMock = vi.fn(async () => undefined);
@@ -983,6 +967,7 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
       platformName: 'web' as const,
       startCapture: vi.fn(async (opts) => {
         capturedOnLevels = opts.onLevels;
+        capturedOnFatalPressure = opts.onFatalPressure ?? null;
       }),
       stopCapture: stopCaptureMock,
       saveSessionData: saveSessionDataMock,
@@ -997,25 +982,30 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
       await startRecordingSession();
       expect(useRuntimeStore.getState().recordingStatus).toBe('recording');
       expect(capturedOnLevels).toBeTypeOf('function');
+      expect(capturedOnFatalPressure).toBeTypeOf('function');
 
-      // 1h55m -> approaching warning once
+      // 2h00m -> non-blocking warning once, recording continues past 2h
       capturedOnLevels!(0.1, 0.1, RECORDING_LIMIT_WARNING_MS);
+      capturedOnLevels!(0.1, 0.1, RECORDING_LIMIT_WARNING_MS + 600_000);
       expect(useRuntimeStore.getState().pipelineMessage).toBe(RECORDING_LIMIT_APPROACHING_MSG);
+      expect(useRuntimeStore.getState().recordingDurationMs).toBe(
+        RECORDING_LIMIT_WARNING_MS + 600_000,
+      );
+      expect(useRuntimeStore.getState().recordingStatus).toBe('recording');
       expect(stopCaptureMock).not.toHaveBeenCalled();
 
-      // 2h00m -> auto-stop once even if duplicate level events arrive
-      capturedOnLevels!(0.1, 0.1, MAX_RECORDING_DURATION_MS);
-      capturedOnLevels!(0.1, 0.1, MAX_RECORDING_DURATION_MS + 1000);
-      expect(useRuntimeStore.getState().recordingDurationMs).toBe(MAX_RECORDING_DURATION_MS);
+      // Real device limit (disk/memory/WAV 4GB) -> clean single auto-stop & save
+      capturedOnFatalPressure!(RECORDING_DEVICE_LIMIT_MSG);
+      capturedOnFatalPressure!(RECORDING_DEVICE_LIMIT_MSG);
 
       await vi.waitFor(() => {
         expect(useRuntimeStore.getState().recordingStatus).toBe('idle');
-        expect(useRuntimeStore.getState().pipelineError).toBe(RECORDING_LIMIT_REACHED_MSG);
+        expect(useRuntimeStore.getState().pipelineError).toBe(RECORDING_DEVICE_LIMIT_MSG);
       });
 
       expect(stopCaptureMock).toHaveBeenCalledTimes(1);
       // Calling stopRecordingSession again after auto-stop should be a no-op
-      await stopRecordingSession({ reason: 'limit-reached' });
+      await stopRecordingSession({ reason: 'memory-limit' });
       expect(stopCaptureMock).toHaveBeenCalledTimes(1);
     } finally {
       vi.restoreAllMocks();
@@ -1071,16 +1061,16 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
       }),
     ).toBe(false);
 
-    // 2. Hard-cap energy-trough overlap split retains trailing speech without dropping frames (9s / 300 frames)
+    // 2. Hard-cap energy-trough overlap split retains trailing speech without dropping frames (10.8s / 360 frames)
     const vad = new DualChannelVadSegmenter({ captureSystem: false });
-    const first270 = makeTone(270, 0.2);
+    const first330 = makeTone(330, 0.2);
     const quietDip = makeTone(5, 0.02); // low-energy trough inside the last 1.2s window
-    const tail25 = makeTone(25, 0.22); // pushes activeFrames to 300 -> triggers split
-    expect(vad.push(first270, new Float32Array(0), 8100)).toHaveLength(0);
-    expect(vad.push(quietDip, new Float32Array(0), 8250)).toHaveLength(0);
-    const splitChunks = vad.push(tail25, new Float32Array(0), 9000);
+    const tail25 = makeTone(25, 0.22); // pushes activeFrames to 360 -> triggers split
+    expect(vad.push(first330, new Float32Array(0), 9900)).toHaveLength(0);
+    expect(vad.push(quietDip, new Float32Array(0), 10050)).toHaveLength(0);
+    const splitChunks = vad.push(tail25, new Float32Array(0), 10800);
     expect(splitChunks).toHaveLength(1);
-    const flushed = vad.flush(9000);
+    const flushed = vad.flush(10800);
     expect(flushed).toHaveLength(1); // tail frames were retained into next active utterance
 
     // 3. External search connectivity test + native search detection

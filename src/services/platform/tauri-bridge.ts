@@ -55,6 +55,7 @@ export function createTauriBridge(): PlatformBridge {
   let unlistenPcm: UnlistenFn | null = null;
   let unlistenStatus: UnlistenFn | null = null;
   let unlistenError: UnlistenFn | null = null;
+  let unlistenFatalPressure: UnlistenFn | null = null;
   let unlistenEchoGate: UnlistenFn | null = null;
   let savedOnChunk: ((chunk: PlatformAudioChunkEvent) => void) | null = null;
   let savedOnPcmFrame: ((frame: PlatformPcmFrameEvent) => void) | null = null;
@@ -66,12 +67,14 @@ export function createTauriBridge(): PlatformBridge {
     unlistenPcm?.();
     unlistenStatus?.();
     unlistenError?.();
+    unlistenFatalPressure?.();
     unlistenEchoGate?.();
     unlistenChunk = null;
     unlistenLevel = null;
     unlistenPcm = null;
     unlistenStatus = null;
     unlistenError = null;
+    unlistenFatalPressure = null;
     unlistenEchoGate = null;
     savedOnChunk = null;
     savedOnPcmFrame = null;
@@ -120,6 +123,10 @@ export function createTauriBridge(): PlatformBridge {
 
         unlistenError = await listen<string>('vk-audio-error', (ev) => {
           options.onError?.(ev.payload);
+        });
+
+        unlistenFatalPressure = await listen<string>('vk-audio-fatal-pressure', (ev) => {
+          options.onFatalPressure?.(ev.payload);
         });
 
         if (options.onEchoGateChange) {

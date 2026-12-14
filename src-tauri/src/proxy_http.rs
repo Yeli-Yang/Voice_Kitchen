@@ -15,12 +15,26 @@ const MAX_RESPONSE_BYTES: usize = 20 * 1024 * 1024;
 fn get_shared_client() -> &'static reqwest::Client {
     SHARED_HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
+            .user_agent(concat!("VoiceKitchen/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(180))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })
+}
+
+fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut current = std::error::Error::source(err);
+    while let Some(src) = current {
+        let s = src.to_string();
+        if !parts.iter().any(|p| p == &s) {
+            parts.push(s);
+        }
+        current = src.source();
+    }
+    parts.join(" -> ")
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -226,7 +240,8 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
     }
 
     let mut resp = builder.send().await.map_err(|e| {
-        let msg = format!("HTTP 请求发送失败: {e}");
+        let detail = format_reqwest_error(&e);
+        let msg = format!("HTTP 请求发送失败: {detail}");
         logger::warn(
             "proxy_http",
             "http.send_failed",
@@ -235,7 +250,7 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
                 "method": method_label,
                 "url": safe_url,
                 "durationMs": started.elapsed().as_millis() as u64,
-                "error": e.to_string()
+                "error": detail
             })),
         );
         msg

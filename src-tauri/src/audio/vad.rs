@@ -6,10 +6,10 @@ const VAD_FRAME_MS: u64 = 30;
 
 const PRE_ROLL_FRAMES: usize = 10; // 300ms
 const ONSET_FRAMES: usize = 3; // 90ms
-const END_SILENCE_FRAMES: usize = 11; // 330ms（同传级快速换人/插话切句）
-const SOFT_MAX_FRAMES: usize = 120; // 3.6s（按意群自然切分，再由同发言人语义拼接）
-const SOFT_PAUSE_FRAMES: usize = 4; // 120ms
-const HARD_MAX_FRAMES: usize = 300; // 9s 硬上限能量谷底切分
+const END_SILENCE_FRAMES: usize = 17; // 510ms（兼顾换气完整性与低延迟切句）
+const SOFT_MAX_FRAMES: usize = 180; // 5.4s（按完整意群自然切分，避免换气截断）
+const SOFT_PAUSE_FRAMES: usize = 7; // 210ms
+const HARD_MAX_FRAMES: usize = 360; // 10.8s 硬上限能量谷底切分
 const MIN_UTTERANCE_FRAMES: usize = 15; // 450ms
 const MIN_SYS_UTTERANCE_FRAMES: usize = 9; // 270ms 系统音短回应保留
 const MIN_FLUSH_FRAMES: usize = 8; // 240ms
@@ -574,16 +574,16 @@ mod tests {
     #[test]
     fn hard_cap_splits_at_energy_trough_and_retains_tail() {
         let mut vad = DualChannelVad::new(false);
-        let part1 = make_tone(270, 0.20);
+        let part1 = make_tone(330, 0.20);
         let quiet_dip = make_tone(5, 0.02);
         let tail = make_tone(25, 0.22);
 
-        assert!(vad.push(&part1, &[], 8100).is_empty());
-        assert!(vad.push(&quiet_dip, &[], 8250).is_empty());
-        let split_chunks = vad.push(&tail, &[], 9000);
+        assert!(vad.push(&part1, &[], 9900).is_empty());
+        assert!(vad.push(&quiet_dip, &[], 10050).is_empty());
+        let split_chunks = vad.push(&tail, &[], 10800);
         assert_eq!(split_chunks.len(), 1);
 
-        let flushed = vad.flush(9000);
+        let flushed = vad.flush(10800);
         assert_eq!(flushed.len(), 1);
     }
 

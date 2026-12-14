@@ -38,31 +38,51 @@ export async function transcribeWithChineseCloud(
     if (config.apiKey.trim()) {
       headers.Authorization = `Bearer ${config.apiKey.trim()}`;
     }
+    const glossaryHint = options.glossaryHint?.trim() || '';
+    const isDashScope = /dashscope[^/]*\.aliyuncs\.com/i.test(url);
+    const messages: Array<Record<string, unknown>> = [];
+    if (glossaryHint) {
+      messages.push({
+        role: 'system',
+        content: glossaryHint,
+      });
+    }
+    const userContent: Array<Record<string, unknown>> = [
+      {
+        type: 'input_audio',
+        input_audio: {
+          data: `data:audio/wav;base64,${audioBase64}`,
+          format: 'wav',
+        },
+      },
+    ];
+    if (providerId === 'qwen-audio') {
+      userContent.push({
+        type: 'text',
+        text: `请精确转录上述音频内容（语言提示：${lang.name}），仅返回转写原文，不要添加额外说明。`,
+      });
+    }
+    messages.push({
+      role: 'user',
+      content: userContent,
+    });
+
+    const payload: Record<string, unknown> = {
+      model,
+      messages,
+    };
+    if (providerId === 'qwen3-asr' && isDashScope) {
+      payload.asr_options = {
+        enable_itn: true,
+        ...(language !== 'auto' ? { language: lang.whisperCode } : {}),
+      };
+    }
+
     const resp = await bridge.proxyHttp({
       url,
       method: 'POST',
       headers,
-      bodyText: JSON.stringify({
-        model,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'input_audio',
-                input_audio: {
-                  data: `data:audio/wav;base64,${audioBase64}`,
-                  format: 'wav',
-                },
-              },
-              {
-                type: 'text',
-                text: `请精确转录上述音频内容（语言提示：${lang.name}），仅返回转写原文，不要添加额外说明。`,
-              },
-            ],
-          },
-        ],
-      }),
+      bodyText: JSON.stringify(payload),
     });
 
     if (!resp.ok) {
