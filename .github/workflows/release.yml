@@ -22,16 +22,6 @@ jobs:
             args: "--bundles nsis"
             rust_targets: ""
             whisper_arch: "win-x64"
-          - os: macos-latest
-            label: macOS Apple Silicon (DMG)
-            args: "--target aarch64-apple-darwin --bundles dmg"
-            rust_targets: "aarch64-apple-darwin"
-            whisper_arch: "macos-arm64"
-          - os: macos-latest
-            label: macOS Intel (DMG)
-            args: "--target x86_64-apple-darwin --bundles dmg"
-            rust_targets: "x86_64-apple-darwin"
-            whisper_arch: "macos-x64"
 
     steps:
       - uses: actions/checkout@v6
@@ -72,7 +62,7 @@ jobs:
             TAG="v${VER}"
           fi
           echo "name=${TAG}" >> "$GITHUB_OUTPUT"
-          if [[ "$TAG" == *-* ]]; then
+          if [[ "$TAG" == *-* || "$TAG" == v0.* ]]; then
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
           else
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
@@ -192,7 +182,7 @@ jobs:
           fi
           gh release upload "$TAG" "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" SHA256SUMS.txt --clobber
           node scripts/extract-release-notes.mjs "$TAG" --with-assets > release-notes.md
-          if [[ "$TAG" == *-* ]]; then
+          if [[ "$TAG" == *-* || "$TAG" == v0.* ]]; then
             gh release edit "$TAG" --notes-file release-notes.md --prerelease
           else
             gh release edit "$TAG" --notes-file release-notes.md --prerelease=false
