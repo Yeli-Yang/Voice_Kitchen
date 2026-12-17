@@ -89,7 +89,7 @@ export function StudioTopBar({
                   ? '尚未配置 STT 服务，点击前往配置'
                   : '管理 STT 服务商'
             }
-            className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium"
+            className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap max-w-[270px]"
             style={{
               background:
                 sttDisplay.status === 'ready'
@@ -126,7 +126,7 @@ export function StudioTopBar({
                   ? '尚未配置 Model，点击前往配置'
                   : '管理 Model 服务商'
             }
-            className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium"
+            className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap max-w-[270px]"
             style={{
               background:
                 aiDisplay.status === 'ready'

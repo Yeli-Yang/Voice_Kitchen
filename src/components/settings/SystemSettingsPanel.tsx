@@ -245,7 +245,7 @@ export function SystemSettingsPanel() {
             </div>
 
             <label
-              className="block p-3.5 rounded-xl border space-y-1.5"
+              className="md:col-span-2 block p-3.5 rounded-xl border space-y-1.5"
               style={{ borderColor: 'var(--vk-border)' }}
             >
               <div className="flex items-center justify-between">

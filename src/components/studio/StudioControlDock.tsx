@@ -102,41 +102,41 @@ export function StudioControlDock({
   return (
     <div
       data-tour="studio-bottom-bar"
-      className="vk-glass-chrome rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+      className="vk-glass-chrome rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-center gap-2.5 lg:grid lg:grid-cols-[1fr_auto_1fr] lg:items-center lg:gap-3"
     >
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center justify-start gap-1.5">
         <button
           type="button"
           aria-pressed={liveSttEnabled}
           onClick={onToggleLiveStt}
-          className="vk-pressable inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border"
+          className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border whitespace-nowrap shrink-0"
           style={{
             background: liveSttEnabled ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
             color: liveSttEnabled ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
             borderColor: liveSttEnabled ? 'var(--vk-accent)' : 'var(--vk-border)',
           }}
         >
-          <Captions className="w-4 h-4" />
+          <Captions className="w-3.5 h-3.5 shrink-0" />
           实时字幕
         </button>
         <button
           type="button"
           aria-pressed={liveTranslateEnabled}
           onClick={onToggleLiveTranslate}
-          className="vk-pressable inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border"
+          className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border whitespace-nowrap shrink-0"
           style={{
             background: liveTranslateEnabled ? 'var(--vk-indigo-soft)' : 'var(--vk-surface-subtle)',
             color: liveTranslateEnabled ? 'var(--vk-indigo)' : 'var(--vk-text-secondary)',
             borderColor: liveTranslateEnabled ? 'var(--vk-indigo)' : 'var(--vk-border)',
           }}
         >
-          <Languages className="w-4 h-4" />
+          <Languages className="w-3.5 h-3.5 shrink-0" />
           实时翻译
         </button>
         <button
           type="button"
           onClick={onOpenPiP}
-          className="vk-pressable inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border"
+          className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border whitespace-nowrap shrink-0"
           style={{
             background: 'var(--vk-surface-subtle)',
             borderColor: 'var(--vk-border)',
@@ -144,13 +144,13 @@ export function StudioControlDock({
           }}
           title="开启桌面/浏览器置顶悬浮窗"
         >
-          <PictureInPicture2 className="w-4 h-4" />
+          <PictureInPicture2 className="w-3.5 h-3.5 shrink-0" />
           悬浮窗
         </button>
       </div>
 
-      {/* 主录音物理按压按钮 */}
-      <div className="flex items-center gap-2.5">
+      {/* 主录音物理按压按钮（永远居中对齐） */}
+      <div className="flex items-center justify-center gap-2 shrink-0">
         {recordingStatus !== 'idle' && recordingStatus !== 'starting' && (
           <button
             type="button"
@@ -161,7 +161,7 @@ export function StudioControlDock({
                   : resumeRecordingSession()
               ).catch(() => {})
             }
-            className="vk-pressable px-3.5 py-2.5 rounded-full text-xs font-semibold border flex items-center gap-1.5"
+            className="vk-pressable px-3 py-2 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             style={{
               borderColor: recordingStatus === 'paused' ? 'var(--vk-accent)' : 'var(--vk-orange)',
               background:
@@ -172,11 +172,11 @@ export function StudioControlDock({
           >
             {recordingStatus === 'paused' ? (
               <>
-                <Play className="w-4 h-4" /> 继续录音
+                <Play className="w-3.5 h-3.5 shrink-0" /> 继续
               </>
             ) : (
               <>
-                <Pause className="w-4 h-4" /> 暂停录音
+                <Pause className="w-3.5 h-3.5 shrink-0" /> 暂停
               </>
             )}
           </button>
@@ -192,7 +192,7 @@ export function StudioControlDock({
                 : undefined
           }
           onClick={onToggleRecord}
-          className="vk-pressable px-6 py-2.5 rounded-full text-sm font-semibold flex items-center gap-2 shadow-md disabled:opacity-45"
+          className="vk-pressable px-5 py-2 rounded-full text-sm font-semibold inline-flex items-center gap-2 shadow-md disabled:opacity-45 whitespace-nowrap shrink-0"
           style={{
             background:
               recordingStatus === 'idle'
@@ -208,47 +208,47 @@ export function StudioControlDock({
         >
           {recordingStatus === 'idle' ? (
             <>
-              <Mic className="w-4 h-4" /> 开始录音
+              <Mic className="w-4 h-4 shrink-0" /> 开始录音
             </>
           ) : recordingStatus === 'starting' ? (
             <>
-              <Square className="w-4 h-4 fill-current" /> 启动中 · 取消
+              <Square className="w-4 h-4 fill-current shrink-0" /> 启动中 · 取消
             </>
           ) : (
             <>
-              <Square className="w-4 h-4 fill-current" /> 停止录音
+              <Square className="w-4 h-4 fill-current shrink-0" /> 停止录音
             </>
           )}
         </button>
       </div>
 
-      {/* 补救重转与快捷导出组 */}
-      <div className="flex flex-wrap items-center gap-1.5">
+      {/* 补救重转与快捷导出组（右对齐） */}
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
         <button
           type="button"
           disabled={importDisabled}
           onClick={onImportAudio}
-          className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
+          className="vk-pressable px-2 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40 whitespace-nowrap shrink-0"
           style={{ borderColor: 'var(--vk-border)' }}
           title={importTitle}
         >
-          <Upload className="w-3.5 h-3.5" />
+          <Upload className="w-3.5 h-3.5 shrink-0" />
           {importingAudio ? '导入中…' : '导入'}
         </button>
         <button
           type="button"
           disabled={retranscribeDisabled}
           onClick={onRetranscribe}
-          className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
+          className="vk-pressable px-2 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40 whitespace-nowrap shrink-0"
           style={{ borderColor: 'var(--vk-border)' }}
           title={retranscribeTitle}
         >
           <RefreshCw
-            className={`w-3.5 h-3.5 ${
+            className={`w-3.5 h-3.5 shrink-0 ${
               isRetranscribingCurrent ? 'animate-spin' : ''
             }`}
           />
-          {isRetranscribingCurrent ? '转写中…' : '重新转写'}
+          {isRetranscribingCurrent ? '转写中…' : '重转'}
         </button>
         {Boolean(activeSession?.previousSegmentsBackup?.length) &&
           recordingStatus === 'idle' &&
@@ -256,19 +256,19 @@ export function StudioControlDock({
             <button
               type="button"
               onClick={onRestorePrevious}
-              className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1"
+              className="vk-pressable px-2 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1 whitespace-nowrap shrink-0"
               style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-orange)' }}
               title="撤销上次重新转写，恢复原有转写稿"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              撤销重转
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              撤销
             </button>
           )}
         <button
           type="button"
           disabled={!activeSession || recordingStatus !== 'idle'}
           onClick={onExportWav}
-          className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
+          className="vk-pressable px-2 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40 whitespace-nowrap shrink-0"
           style={{ borderColor: 'var(--vk-border)' }}
           title={
             !activeSession
@@ -278,14 +278,14 @@ export function StudioControlDock({
                 : '导出 WAV 音频'
           }
         >
-          <FileAudio className="w-3.5 h-3.5" />
+          <FileAudio className="w-3.5 h-3.5 shrink-0" />
           WAV
         </button>
         <button
           type="button"
           disabled={!activeSession || recordingStatus !== 'idle'}
           onClick={onExportMd}
-          className="vk-pressable px-2.5 py-2 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
+          className="vk-pressable px-2 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40 whitespace-nowrap shrink-0"
           style={{ borderColor: 'var(--vk-border)' }}
           title={
             !activeSession
@@ -295,7 +295,7 @@ export function StudioControlDock({
                 : '导出 Markdown'
           }
         >
-          <FileText className="w-3.5 h-3.5" />
+          <FileText className="w-3.5 h-3.5 shrink-0" />
           MD
         </button>
         <button
@@ -311,10 +311,10 @@ export function StudioControlDock({
                   : '前往总结工坊'
           }
           onClick={onSummaryOrPdf}
-          className="vk-pressable px-3 py-2 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1 disabled:opacity-40"
+          className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1 disabled:opacity-40 whitespace-nowrap shrink-0"
           style={{ background: 'var(--vk-accent)' }}
         >
-          <Sparkles className="w-3.5 h-3.5" />
+          <Sparkles className="w-3.5 h-3.5 shrink-0" />
           {activeSession?.summaryMarkdown ? '导出 PDF' : '去总结'}
         </button>
       </div>
