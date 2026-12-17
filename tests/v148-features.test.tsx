@@ -13,7 +13,15 @@ import {
   extractSessionTitleFromFilename,
   isSupportedImportAudioFilename,
 } from '../src/services/recording/import-audio';
-import { updateRecordingCaptureChannels } from '../src/services/recording-controller';
+import {
+  coalescePendingAudioChunks,
+  updateRecordingCaptureChannels,
+} from '../src/services/recording-controller';
+import { parseRefinementResponse } from '../src/services/ai/transcript-refiner';
+import {
+  selectRefinementWindow,
+  shouldTriggerRefinementNow,
+} from '../src/services/recording/live-refiner';
 import * as platformModule from '../src/services/platform';
 import type { PlatformBridge } from '../src/services/platform/platform-bridge';
 import { useAppStore } from '../src/store/app-store';
@@ -319,5 +327,185 @@ describe('v1.4.8 UX & audio features', () => {
       role: 'system',
       content: 'Azure, WAF',
     });
+  });
+
+  it('coalesces adjacent same-channel pending audio chunks under load instead of dropping speech', () => {
+    const queue = [
+      {
+        sessionId: 's1',
+        channel: 'mic' as const,
+        micSamples: new Float32Array([0.1, 0.2]),
+        sysSamples: new Float32Array(0),
+        sampleRate: 16000,
+        startMs: 1000,
+        endMs: 4000,
+      },
+      {
+        sessionId: 's1',
+        channel: 'sys' as const,
+        micSamples: new Float32Array(0),
+        sysSamples: new Float32Array([0.3, 0.4]),
+        sampleRate: 16000,
+        startMs: 2000,
+        endMs: 5000,
+      },
+      {
+        sessionId: 's1',
+        channel: 'mic' as const,
+        micSamples: new Float32Array([0.5, 0.6]),
+        sysSamples: new Float32Array(0),
+        sampleRate: 16000,
+        startMs: 4500,
+        endMs: 8000,
+      },
+    ];
+
+    expect(coalescePendingAudioChunks(queue, 25_000)).toBe(true);
+    expect(queue).toHaveLength(2);
+    expect(queue[0].channel).toBe('mic');
+    expect(Array.from(queue[0].micSamples)).toEqual([
+      expect.closeTo(0.1),
+      expect.closeTo(0.2),
+      expect.closeTo(0.5),
+      expect.closeTo(0.6),
+    ]);
+    expect(queue[0].startMs).toBe(1000);
+    expect(queue[0].endMs).toBe(8000);
+    expect(queue[1].channel).toBe('sys');
+    // No remaining mergeable pair
+    expect(coalescePendingAudioChunks(queue, 25_000)).toBe(false);
+  });
+
+  it('refines multi-segment window, blocks cross-speaker merge, preserves userEdited, and holds unfinished tail', () => {
+    const sid = 'sess-refine-1';
+    useAppStore.getState().upsertSession({
+      id: sid,
+      title: 'Refinement Test',
+      createdAt: Date.now(),
+      durationMs: 8000,
+      sourceLanguage: 'auto',
+      targetLanguage: 'en-US',
+      sampleRate: 16000,
+      channels: 2,
+      hasSystemAudio: true,
+      hasMicAudio: true,
+      speakerNames: { me: '我方 (麦克风)', remote: '对方 (系统音)' },
+      segments: [],
+    });
+
+    // Seed 5 segments: seg1 (userEdited), seg2+seg3 (remote fragments with fake period), seg4 (me), seg5 (me unfinished)
+    const segs = [
+      {
+        id: 'seg-1',
+        speakerId: 'me',
+        speakerLabel: '我方 (麦克风)',
+        speakerRole: 'me' as const,
+        startMs: 0,
+        endMs: 1000,
+        text: '我手动改过的句子',
+        userEdited: true,
+      },
+      {
+        id: 'seg-2',
+        speakerId: 'remote',
+        speakerLabel: '对方 (系统音)',
+        speakerRole: 'remote' as const,
+        startMs: 1200,
+        endMs: 3000,
+        text: '我们部署了第。',
+      },
+      {
+        id: 'seg-3',
+        speakerId: 'remote',
+        speakerLabel: '对方 (系统音)',
+        speakerRole: 'remote' as const,
+        startMs: 3100,
+        endMs: 4800,
+        text: '三方的沃服，编号二零二六杠幺四二七八。',
+      },
+      {
+        id: 'seg-4',
+        speakerId: 'me',
+        speakerLabel: '我方 (麦克风)',
+        speakerRole: 'me' as const,
+        startMs: 5000,
+        endMs: 6500,
+        text: '收到。',
+      },
+      {
+        id: 'seg-5',
+        speakerId: 'me',
+        speakerLabel: '我方 (麦克风)',
+        speakerRole: 'me' as const,
+        startMs: 6600,
+        endMs: 7800,
+        text: '然后我们呢就是希望',
+      },
+    ];
+    for (const s of segs) {
+      useAppStore.getState().appendSegment(sid, s);
+    }
+
+    // selectRefinementWindow stops at userEdited seg-1 and includes it as read-only context
+    const win = selectRefinementWindow(useAppStore.getState().sessions.find((s) => s.id === sid)!.segments);
+    expect(win.contextSegments.map((s) => s.id)).toEqual(['seg-1']);
+    expect(win.targetSegments.map((s) => s.id)).toEqual(['seg-2', 'seg-3', 'seg-4', 'seg-5']);
+
+    // Boundary-aware check: 4 segments ending mid-sentence (no punctuation, same speaker) waits unless timed out
+    expect(shouldTriggerRefinementNow(win.targetSegments, Date.now(), Date.now())).toBe(false);
+    expect(shouldTriggerRefinementNow(win.targetSegments, Date.now() - 17_000, Date.now())).toBe(true);
+
+    // Parser rejects cross-speaker merge
+    const crossRejected = parseRefinementResponse(
+      JSON.stringify({
+        items: [{ sourceIds: ['seg-3', 'seg-4'], text: 'BAD CROSS MERGE', pendingTail: false }],
+      }),
+      win.targetSegments,
+    );
+    expect(crossRejected).toHaveLength(0);
+
+    // Parser merges same-speaker fragments and preserves pendingTail only on final item
+    const parsed = parseRefinementResponse(
+      JSON.stringify({
+        items: [
+          {
+            sourceIds: ['seg-2', 'seg-3'],
+            text: '我们部署了第三方的 WAF，编号 2026-14278。',
+            translation: 'We deployed a third-party WAF, ID 2026-14278.',
+            pendingTail: false,
+          },
+          {
+            sourceIds: ['seg-5'],
+            text: '然后我们呢就是希望',
+            pendingTail: true,
+          },
+        ],
+      }),
+      win.targetSegments,
+    );
+
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0].sourceIds).toEqual(['seg-2', 'seg-3']);
+    expect(parsed[1].pendingTail).toBe(true);
+
+    // Apply refinement to store: seg-2+seg-3 merged & marked refined, seg-5 stays unrefined (pendingTail), seg-1 untouched
+    useAppStore.getState().applySegmentRefinement(
+      sid,
+      parsed.map((item) => ({
+        replaceIds: item.sourceIds,
+        text: item.text,
+        translation: item.translation,
+        markRefined: !item.pendingTail,
+      })),
+    );
+
+    const updated = useAppStore.getState().sessions.find((s) => s.id === sid)!.segments;
+    expect(updated.map((s) => s.id)).toEqual(['seg-1', 'seg-2', 'seg-4', 'seg-5']);
+    expect(updated[0].text).toBe('我手动改过的句子');
+    expect(updated[1].text).toBe('我们部署了第三方的 WAF，编号 2026-14278。');
+    expect(updated[1].translation).toBe('We deployed a third-party WAF, ID 2026-14278.');
+    expect(updated[1].endMs).toBe(4800);
+    expect(updated[1].refined).toBe(true);
+    expect(updated[3].refined).toBe(false);
   });
 });

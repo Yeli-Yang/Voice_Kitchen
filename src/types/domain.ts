@@ -189,6 +189,10 @@ export interface TranscriptSegment {
   language?: SupportedLanguageCode;
   provider?: string;
   pendingTranslation?: boolean;
+  /** 是否已由后台文字大模型完成多句语义精修（合句/纠错/校准译文） */
+  refined?: boolean;
+  /** 用户手动编辑过正文或译文，后台精修必须跳过以防覆盖 */
+  userEdited?: boolean;
 }
 
 export interface SummaryTemplate {
@@ -257,6 +261,8 @@ export interface SystemSettings {
   liveStreamingSttEnabled?: boolean;
   /** 是否自动过滤 STT 输出中的多语言语气词/填充词（默认开启） */
   filterFillerWords?: boolean;
+  /** 是否开启后台文字大模型实时精修（每 4–5 句异步合句、纠错并校准译文，默认开启） */
+  liveRefinementEnabled?: boolean;
   liveTranslateEnabled: boolean;
   sourceLanguage: SourceLanguageCode;
   targetLanguage: SupportedLanguageCode;

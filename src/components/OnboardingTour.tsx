@@ -90,7 +90,7 @@ export function OnboardingTour() {
         targetSelector: '[data-tour="studio-bottom-bar"]',
         navTab: 'studio',
         icon: Mic,
-        summary: '在「录音室」点击底部红色按钮即可开录，单次最长支持 2 小时并自动防丢失保存。',
+        summary: '在「录音室」点击底部红色按钮即可开录，无固定时长上限并自动防丢失保存。',
         bullets: [
           {
             label: '声道自由切换',

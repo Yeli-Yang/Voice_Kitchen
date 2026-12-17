@@ -40,7 +40,7 @@ const DEFAULT_MAX_UTTERANCE_MS = 12_000;
 const DEFAULT_INTERIM_INTERVAL_MS = 1100;
 const DEFAULT_MIN_INTERIM_SAMPLES = 14_400; // 900ms
 const DEFAULT_MIN_FINAL_SAMPLES = 6_400; // 400ms
-const MAX_PENDING_FINALS = 8;
+const MAX_PENDING_FINALS = 24;
 
 const WHISPER_NOISE_RE = /^(\[BLANK_AUDIO\]|\(blank audio\)|\[音乐\]|\[音楽\]|\(music\)|\[Music\]|\.{2,}|。+)$/i;
 

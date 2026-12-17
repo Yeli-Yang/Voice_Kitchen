@@ -556,7 +556,7 @@ export function SummaryView() {
                   title={
                     isBusyAny
                       ? '总结生成期间暂不可修改，待本次完成后可调整'
-                      : '将录音转码为自适应单声道 MP3 直传给支持音频多模态的 Model（最长支持 2 小时）'
+                      : '将录音转码为自适应单声道 MP3 直传给支持音频多模态的 Model（超长录音自动切回转写稿）'
                   }
                   className={`inline-flex items-center gap-2 text-xs select-none ${
                     isBusyAny ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'

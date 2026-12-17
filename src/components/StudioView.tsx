@@ -99,10 +99,10 @@ function StudioLiveMeter({ fallbackDurationMs }: { fallbackDurationMs: number })
         </div>
         <div className="vk-caption" style={{ color: 'var(--vk-text-tertiary)' }}>
           {recordingStatus === 'recording'
-            ? '录音中 · 上限 2 小时'
+            ? '录音中'
             : recordingStatus === 'paused'
-              ? '已暂停 · 上限 2 小时'
-              : '单次上限 2 小时'}
+              ? '已暂停'
+              : '准备就绪'}
         </div>
       </div>
     </div>
@@ -841,7 +841,11 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                           <Edit3 className="w-3 h-3 opacity-60" />
                         </button>
                       )}
-                      <span className="font-mono text-xs" style={{ color: 'var(--vk-text-tertiary)' }}>
+                      <span
+                        className="font-mono text-xs"
+                        style={{ color: 'var(--vk-text-tertiary)' }}
+                        title={seg.refined ? '已由 AI 语义精修合并纠错' : undefined}
+                      >
                         {formatTimestamp(seg.startMs)}
                       </span>
                     </div>

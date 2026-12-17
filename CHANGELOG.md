@@ -2,22 +2,24 @@
 
 所有正式版本的变更记录均按发布标签倒序维护于此，GitHub Releases 页面会自动同步对应版本的更新内容。
 
-## v1.4.9-beta.1 (2026-12-14 · 测试版)
+## v1.4.9 (2026-12-17)
 
-### 本版测试内容（Pre-release，不影响正式版用户自动更新）
-- **移除单次录音 2 小时硬上限，新增设备上限无损保护**：
-  - 取消桌面端与 Web 端 2 小时强制停录，录音满 2 小时仅弹出非阻塞提醒（提示留意磁盘剩余空间）；
-  - 桌面端按标准 32-bit RIFF WAV 数据区安全上限（3.95 GB，约 17.1 小时）与磁盘 I/O 状态实时防护，一旦触达磁盘满或格式上限立即原地回写 WAV 头部并触发 `vk-audio-fatal-pressure` 自动安全保存，避免损坏本次录音；WAV/MP3 导入同步放宽至 WAV 4GB 上限。
-- **修复系统关闭动画效果时进度圆环消失**：
-  - 移除「回到最新」倒计时圆环与「正在总结 / 转写 / 检测」旋转加载图标上的 `prefers-reduced-motion` 禁用规则（编辑字幕时暂停倒计时圆环保持不变；装饰性呼吸灯仍尊重系统设置）。
-- **修复 Brave Search 及代理环境下 HTTP 请求发送失败**：
-  - 桌面端 `reqwest` 启用 `system-proxy`、`http2`、`gzip/deflate/brotli` 与 `rustls-tls-native-roots` 系统根证书，补全默认 `User-Agent` 并展开底层错误链便于排查；
-  - 联网搜索 Fallback 链中检测失败节点显式展示「检测失败·运行时跳过」徽章，`setSearchFailoverChain` 同步更新 `settings.webSearch.mode`。
-- **温和优化 STT 切句完整度与 Qwen3-ASR 原生能力**：
+### 本版更新内容
+- **双阶段 AI 实时精修（STT 快轨 + 文字大模型滑动窗口精修）**：
+  - 保持现有 STT 1 秒级实时出字与同传级实时快译速度不变，后台每 4–5 句（或约 16 秒、暂停/停录时立即收尾）自动携带最近 5 句已精修上下文与术语词库，复用「实时翻译首选 Model」（未设置则用主用 Model，强制关闭思考模式）异步执行忠实校对：合并同说话人机械断句、去掉口吃重复、修正同音错词与口语数字编号，并在开启实时翻译时原地校准为自然意译；
+  - 支持语义句尾留白（未说完的尾部片段自动保留至下一批合并）、严格禁止跨说话人合并、自动锁定跳过用户手动编辑过的句子；在「设置 → 系统设置」提供「AI 实时精修（合句纠错）」开关（默认开启），界面保持零额外徽章，仅悬停已精修条目时间戳时提示。
+- **实时 STT 队列防丢句优化**：
+  - 待识别音频队列上限从 `12` 扩至 `48`（HTTP/云端并发从 `3` 升至 `4`，本地 Whisper 定稿队列从 `8` 升至 `24`）；积压超过 `16` 段时自动合并同音轨相邻切片（单段合并上限 25 秒），既避免出现「队列繁忙被跳过」丢句，又能把上游请求数减半加速消化。
+- **温和优化 VAD 切句完整度与 Qwen3-ASR 原生能力**：
   - 桌面端与 Web/重转端 VAD 静音切分由 `330ms` 调至 `510ms`、软切分由 `3.6s/120ms` 调至 `5.4s/210ms`、硬上限 `10.8s`；Qwen-ASR HTTP 流式滑窗静音切分调至 `600ms / 10.5s`；
-  - 为 `qwen3-asr` `/chat/completions` 补齐官方 `role: 'system'` 热词透传（兼容自建 vLLM `Qwen3-ASR-1.7B` 与百炼 DashScope），并在百炼与 Realtime WS 路径透传原生 `enable_itn: true`。
-- **发布流水线支持 Pre-release 测试通道**：
-  - `.github/workflows/release.yml` 自动识别带 `-beta` / `-rc` 后缀的 Tag 并标记为 GitHub Pre-release，确保正式版客户端 `/releases/latest` 不受测试版频繁打包打扰。
+  - 为 `qwen3-asr` `/chat/completions` 补齐官方 `role: 'system'` 术语热词透传（兼容自建 vLLM `Qwen3-ASR-1.7B` 与百炼 DashScope），并在百炼与 Realtime WS 路径透传原生 `enable_itn: true`。
+- **移除单次录音 2 小时硬上限，新增设备上限无损保护**：
+  - 取消桌面端与 Web 端 2 小时强制停录并清理界面残留的「上限 2 小时」文案，录音满 2 小时仅弹出非阻塞磁盘空间提醒；
+  - 桌面端按标准 32-bit RIFF WAV 数据区安全上限（3.95 GB，约 17.1 小时）与磁盘 I/O 状态实时防护，一旦触达磁盘满或格式上限立即原地回写 WAV 头部并触发 `vk-audio-fatal-pressure` 自动安全保存，避免损坏本次录音；WAV/MP3 导入同步放宽至 WAV 4GB 上限。
+- **修复进度圆环动画与 Brave Search / 代理网络问题**：
+  - 修复 Windows 关闭系统动画效果时「回到最新」倒计时圆环与「正在总结 / 转写 / 检测」旋转加载动画消失的问题（编辑字幕时暂停倒计时圆环保持不变）；
+  - 桌面端 `reqwest` 启用 `system-proxy`、`http2`、`gzip/deflate/brotli` 与 `rustls-tls-native-roots` 系统根证书，补全默认 `User-Agent` 并展开底层错误链；联网搜索 Fallback 链中检测失败节点显式展示「检测失败·运行时跳过」徽章，同步 `settings.webSearch.mode`；
+  - `.github/workflows/release.yml` 支持自动识别 `-beta` / `-rc` 后缀标签为 GitHub Pre-release，正式标签保持发布为 `Latest`。
 
 ## v1.4.8 (2026-12-14)
 

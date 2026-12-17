@@ -40,11 +40,11 @@
 
 ## 核心特性
 
-- **全链路 16kHz 双声道录音、录音中热切换与外部音频导入**：Windows 使用原生 WASAPI Loopback、macOS（14.2+）使用原生 Core Audio Process Tap，**双端均免虚拟声卡**无感同步采集「系统内录（对方）」与「麦克风（我方）」为 16kHz 双声道 WAV（兼容历史 48kHz 回放与重转），自动识别耳机/外放切换回声门限；支持**录音进行中实时切换「双轨 / 仅麦克风 / 仅系统音」**（关闭轨道即时释放系统设备与蓝牙 HFP，WAV 时间轴不断裂）；支持点击或拖拽导入本地 **`WAV / MP3`** 录音文件（最长 2 小时，自动识别独立双轨 WAV 或混为单声道避免重复转写，已配 STT 时导入后自动转写）。
-- **多语言 STT 语气词过滤与智能语种识别**：支持中 / 英 / 意 / 日 4 种语言与自动语种识别；内置多语言 STT 语气词过滤器（默认开启，可在左下角「设置」随时关闭），精准过滤中/英/日/意语及中英混说中的「嗯、额、um、えーと、ehm」等口头填充词而不误伤实词。
+- **全链路 16kHz 双声道录音、录音中热切换与外部音频导入**：Windows 使用原生 WASAPI Loopback、macOS（14.2+）使用原生 Core Audio Process Tap，**双端均免虚拟声卡**无感同步采集「系统内录（对方）」与「麦克风（我方）」为 16kHz 双声道 WAV（兼容历史 48kHz 回放与重转），自动识别耳机/外放切换回声门限；支持**录音进行中实时切换「双轨 / 仅麦克风 / 仅系统音」**（关闭轨道即时释放系统设备与蓝牙 HFP，WAV 时间轴不断裂）；支持点击或拖拽导入本地 **`WAV / MP3`** 录音文件（自动识别独立双轨 WAV 或混为单声道避免重复转写，已配 STT 时导入后自动转写）。
+- **多语言 STT 语气词过滤、AI 实时精修与智能语种识别**：支持中 / 英 / 意 / 日 4 种语言与自动语种识别；内置多语言 STT 语气词过滤器（默认开启，可在左下角「设置」随时关闭），精准过滤中/英/日/意语及中英混说中的「嗯、额、um、えーと、ehm」等口头填充词而不误伤实词；内置**双阶段 AI 实时精修**（默认开启），在保留 1 秒级实时字幕与同传快译的同时，后台每 4–5 句自动合并机械断句、结合上下文与术语词库修正同音错词与口语数字、原地校准译文，并严格锁定跳过用户手动编辑的句子。
 - **三子系统完全解耦与自动 Fallback**：录音、STT、Model 与联网搜索相互独立，零配置也能先录音，录后可随时「重新转写」或更换 Model 重新总结；`*FailoverChain` 作为唯一运行时数据源，验证通过的服务商按顺序加入 Fallback 链（`main` / `fallback：N`）。
 - **轻量主包 + 按需一键安装离线 Whisper & 多云端 STT**：桌面端主包轻量纯净，支持在「服务配置 → 语音转文字 → 本地 Whisper」一键下载引擎与模型实现离线流式字幕；同时支持 Azure 中国/全球（双轨真流式 + `PhraseListGrammar` 热词）、faster-whisper（HTTP Endpoint）、Groq、OpenAI、xAI Grok Voice、ElevenLabs、Mistral、DeepInfra、科大讯飞、豆包、腾讯云、Qwen-Audio、Qwen3-ASR、Wanwu-STT、本地命令行与多自定义端点。
-- **最长 2 小时流式 MP3 直传、单提示词模板与合规本地 MCP**：支持 OpenAI / Claude / Gemini / DeepSeek / 通义 Qwen-Omni / Groq / xAI Grok / Mistral / Wanwu / Ollama 本地及自定义 OpenAI/Claude 兼容端点；音频直传采用分块流式自适应单声道 MP3（峰值内存 `<25MB`），单次最长 2 小时录音无需分片即可直传多模态 Model；总结模板采用简洁的单提示词架构（底层自动隔离指令与数据，非中文总结自动本地化章节与引用标题）；内置「Model 原生联网」与博查 / Tavily / Brave / Querit / SearXNG 外置搜索 Fallback 链；提供本地 stdio MCP Server（8 项工具，兼容 Claude Code、Cursor、Codex CLI、Gemini CLI 等），不联网、不触碰 OAuth 或反代。
+- **自适应流式 MP3 直传、单提示词模板与合规本地 MCP**：支持 OpenAI / Claude / Gemini / DeepSeek / 通义 Qwen-Omni / Groq / xAI Grok / Mistral / Wanwu / Ollama 本地及自定义 OpenAI/Claude 兼容端点；音频直传采用分块流式自适应单声道 MP3（峰值内存 `<25MB`），常见长会议录音无需分片即可直传多模态 Model（超长录音自动切回转写稿总结）；总结模板采用简洁的单提示词架构（底层自动隔离指令与数据，非中文总结自动本地化章节与引用标题）；内置「Model 原生联网」与博查 / Tavily / Brave / Querit / SearXNG 外置搜索 Fallback 链；提供本地 stdio MCP Server（8 项工具，兼容 Claude Code、Cursor、Codex CLI、Gemini CLI 等），不联网、不触碰 OAuth 或反代。
 - **严格锁定导出格式与专属成品目录**：音频导出为 **WAV**；转写文本支持 **Markdown (.md)**；AI 总结支持导出 **PDF**；桌面端导出默认落入独立的 **`文档/VoiceKitchen Exports/`** 专属目录，卸载应用时 100% 保留。
 - **Apple 风格流体界面、安全静默更新与自动重启**：基于 Tauri v2 + React 19 + Tailwind CSS + Motion 构建，提供毛玻璃下拉菜单、临界阻尼弹簧开关、统一 `AppleConfirmDialog`、编辑字幕时自动暂停「回到最新」倒计时圆环、桌面上层悬浮字幕胶囊、开机自启、最小化到托盘、全局快捷键 `Ctrl/Cmd + Shift + R`、单文件结构化 `logfmt` 日志，以及带 `SHA256SUMS.txt` 强制校验、保留配置并安装完成后自动重启提示的应用内更新。
 
@@ -66,16 +66,16 @@
 
 ## 用 AI Agent 一键安装与部署
 
-将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.4.8/Install_for_Agent.md) 完成下载、校验与安装：
+将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.4.9/Install_for_Agent.md) 完成下载、校验与安装：
 
 - **本地安装**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.8/Install_for_Agent.md> ，帮我本地安装 Voice Kitchen 客户端。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.9/Install_for_Agent.md> ，帮我本地安装 Voice Kitchen 客户端。
 - **部署 Web 版到任意静态平台（Cloudflare / Vercel / Netlify 等）**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.8/Install_for_Agent.md> ，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.9/Install_for_Agent.md> ，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
 - **配置本地客户端、MCP & Skills**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.8/Install_for_Agent.md> ，安装本地 Voice Kitchen 客户端并配置本地 MCP 服务和配套 Skills。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.9/Install_for_Agent.md> ，安装本地 Voice Kitchen 客户端并配置本地 MCP 服务和配套 Skills。
 - **全套一键部署**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.8/Install_for_Agent.md> ，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.9/Install_for_Agent.md> ，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
 
 ---
 

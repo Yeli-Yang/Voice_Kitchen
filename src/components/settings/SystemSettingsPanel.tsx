@@ -156,6 +156,26 @@ export function SystemSettingsPanel() {
           />
         </div>
 
+        <div
+          onClick={() =>
+            updateSettings({ liveRefinementEnabled: !(settings.liveRefinementEnabled ?? true) })
+          }
+          className="flex items-center justify-between gap-3 p-3.5 rounded-xl border cursor-pointer select-none"
+          style={{ borderColor: 'var(--vk-border)' }}
+        >
+          <div>
+            <div className="font-semibold">AI 实时精修（合句纠错）</div>
+            <div style={{ color: 'var(--vk-text-secondary)' }}>
+              后台每 4–5 句自动合并机械断句、修正同音错词与数字，并校准实时译文（复用翻译首选 Model，手动改过的句子跳过）
+            </div>
+          </div>
+          <AppleSwitch
+            ariaLabel="AI 实时精修（合句纠错）"
+            checked={settings.liveRefinementEnabled ?? true}
+            onChange={(val) => updateSettings({ liveRefinementEnabled: val })}
+          />
+        </div>
+
         {!bridge.isDesktop && (
           <div
             onClick={() => updateSettings({ sessionOnlyKeys: !settings.sessionOnlyKeys })}

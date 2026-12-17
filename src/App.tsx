@@ -135,7 +135,7 @@ function DesktopOverlaySync() {
 }
 
 /**
- * 在非「录音室」页签下展示重要流水线错误/上限停录提醒，避免后台触发 2 小时上限停录时用户无感知。
+ * 在非「录音室」页签下展示重要流水线错误/设备上限停录提醒，避免后台触发保护性停录时用户无感知。
  */
 function NonStudioPipelineAlert() {
   const pipelineError = useRuntimeStore((s) => s.pipelineError);

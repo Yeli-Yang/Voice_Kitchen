@@ -207,7 +207,7 @@ function isRecordingSessionActive(
 
 const server = new McpServer({
   name: 'voice-kitchen-mcp',
-  version: '1.4.9-beta.1',
+  version: '1.4.9',
 });
 
 server.tool(

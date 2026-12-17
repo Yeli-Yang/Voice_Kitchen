@@ -175,6 +175,15 @@ interface AppState {
     clearTranslation?: boolean,
   ) => void;
   updateSegmentText: (sessionId: string, segmentId: string, text: string, translation?: string) => void;
+  applySegmentRefinement: (
+    sessionId: string,
+    operations: Array<{
+      replaceIds: string[];
+      text: string;
+      translation?: string;
+      markRefined: boolean;
+    }>,
+  ) => void;
   updateSegmentTranslation: (sessionId: string, segmentId: string, translation: string) => void;
   clearSegmentPendingTranslation: (sessionId: string, segmentId: string) => void;
   updateSessionSummary: (
@@ -479,6 +488,7 @@ export const useAppStore = create<AppState>()(
         liveSttEnabled: true,
         liveStreamingSttEnabled: true,
         filterFillerWords: true,
+        liveRefinementEnabled: true,
         liveTranslateEnabled: false,
         sourceLanguage: 'auto',
         targetLanguage: 'zh-CN',
@@ -682,6 +692,7 @@ export const useAppStore = create<AppState>()(
                       ? {
                           ...seg,
                           text,
+                          userEdited: true,
                           ...(translation !== undefined ? { translation } : {}),
                         }
                       : seg,
@@ -689,6 +700,58 @@ export const useAppStore = create<AppState>()(
                 }
               : s,
           ),
+        })),
+      applySegmentRefinement: (sessionId, operations) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) => {
+            if (s.id !== sessionId || operations.length === 0) return s;
+            let nextSegments = [...s.segments];
+            for (const op of operations) {
+              if (op.replaceIds.length === 0 || !op.text.trim()) continue;
+              const idSet = new Set(op.replaceIds);
+              const matchedIndices: number[] = [];
+              let hasUserEdited = false;
+              for (let i = 0; i < nextSegments.length; i++) {
+                if (idSet.has(nextSegments[i].id)) {
+                  if (nextSegments[i].userEdited) {
+                    hasUserEdited = true;
+                    break;
+                  }
+                  matchedIndices.push(i);
+                }
+              }
+              if (hasUserEdited || matchedIndices.length !== op.replaceIds.length) {
+                continue;
+              }
+              const firstIdx = matchedIndices[0];
+              const matched = matchedIndices.map((idx) => nextSegments[idx]);
+              const anchor = matched[0];
+              // 严禁跨说话人合并，若异常跨角色则跳过该条操作
+              if (
+                matched.some(
+                  (m) => m.speakerId !== anchor.speakerId || m.speakerRole !== anchor.speakerRole,
+                )
+              ) {
+                continue;
+              }
+              const maxEndMs = matched.reduce((acc, m) => Math.max(acc, m.endMs), anchor.endMs);
+              const mergedSeg: TranscriptSegment = {
+                ...anchor,
+                endMs: maxEndMs,
+                text: op.text.trim(),
+                ...(op.translation !== undefined
+                  ? { translation: op.translation.trim(), pendingTranslation: false }
+                  : {}),
+                refined: op.markRefined,
+              };
+              nextSegments = nextSegments.filter((seg, idx) => idx === firstIdx || !idSet.has(seg.id));
+              const insertPos = nextSegments.findIndex((seg) => seg.id === anchor.id);
+              if (insertPos !== -1) {
+                nextSegments[insertPos] = mergedSeg;
+              }
+            }
+            return { ...s, segments: nextSegments };
+          }),
         })),
       updateSegmentTranslation: (sessionId, segmentId, translation) =>
         set((state) => ({

@@ -23,6 +23,11 @@ import { getPlatformBridge } from './platform';
 import type { PlatformAudioChunkEvent } from './platform/platform-bridge';
 import { transcribeAudioChunk } from './stt';
 import { filterSttFillerWords } from './stt/filler-filter';
+import {
+  clearLiveRefinement,
+  flushLiveRefinement,
+  scheduleLiveRefinement,
+} from './recording/live-refiner';
 import { AzureDualStreamSession } from './stt/azure-stream';
 import {
   LocalWhisperStreamSession,
@@ -192,6 +197,7 @@ function commitFinalizedSttResult(params: {
         startMs: prevSeg.startMs,
       });
     }
+    scheduleLiveRefinement(params.sessionId, schedulePersistSession);
     return;
   }
 
@@ -219,11 +225,14 @@ function commitFinalizedSttResult(params: {
       startMs: seg.startMs,
     });
   }
+  scheduleLiveRefinement(params.sessionId, schedulePersistSession);
 }
 
 const chunkQueue: PlatformAudioChunkEvent[] = [];
 let activeSttWorkers = 0;
-const MAX_PENDING_CHUNKS = 12;
+const COALESCE_TRIGGER_CHUNKS = 16;
+const MAX_PENDING_CHUNKS = 48;
+const MAX_COALESCED_CHUNK_MS = 25_000;
 
 const translateQueue: TranslateJob[] = [];
 const translateCoalesceTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -251,7 +260,7 @@ function getSttConcurrency(): number {
   if (primaryBase === 'local-whisper' || primaryBase === 'local-command') {
     return 1;
   }
-  return 3;
+  return 4;
 }
 
 function notifyDrainIfIdle(): void {
@@ -386,8 +395,70 @@ async function persistSessionMetadata(sessionId: string): Promise<void> {
   }
 }
 
+function concatFloat32Pair(a: Float32Array, b: Float32Array): Float32Array {
+  if (a.length === 0) return b;
+  if (b.length === 0) return a;
+  const out = new Float32Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
+/**
+ * 队列积压时合并最早一对同会话、同音轨的连续切片，既不丢失任何语音，又能减少上游请求次数加速消化积压。
+ */
+export function coalescePendingAudioChunks(
+  queue: PlatformAudioChunkEvent[],
+  maxMergedDurationMs = MAX_COALESCED_CHUNK_MS,
+): boolean {
+  for (let i = 0; i < queue.length; i++) {
+    const first = queue[i];
+    for (let j = i + 1; j < queue.length; j++) {
+      const second = queue[j];
+      if (second.channel !== first.channel || second.sessionId !== first.sessionId) {
+        continue;
+      }
+      if (second.sampleRate !== first.sampleRate) {
+        break;
+      }
+      const maxSamples = Math.round((maxMergedDurationMs / 1000) * first.sampleRate);
+      const mergedMicLen = first.micSamples.length + second.micSamples.length;
+      const mergedSysLen = first.sysSamples.length + second.sysSamples.length;
+      const spanMs = Math.max(second.endMs, first.endMs) - first.startMs;
+      if (
+        spanMs <= maxMergedDurationMs &&
+        mergedMicLen <= maxSamples &&
+        mergedSysLen <= maxSamples
+      ) {
+        queue[i] = {
+          ...first,
+          micSamples: concatFloat32Pair(first.micSamples, second.micSamples),
+          sysSamples: concatFloat32Pair(first.sysSamples, second.sysSamples),
+          endMs: Math.max(first.endMs, second.endMs),
+        };
+        queue.splice(j, 1);
+        return true;
+      }
+      // 仅尝试与同音轨紧邻的下一段合并，避免跨段乱序
+      break;
+    }
+  }
+  return false;
+}
+
 function enqueueAudioChunk(chunk: PlatformAudioChunkEvent): void {
-  if (chunkQueue.length >= MAX_PENDING_CHUNKS) {
+  chunkQueue.push(chunk);
+
+  // 积压开始出现时优先合并同轨相邻切片（零丢句、减半请求数加速消化）
+  if (chunkQueue.length > COALESCE_TRIGGER_CHUNKS) {
+    coalescePendingAudioChunks(chunkQueue);
+  }
+  while (chunkQueue.length > MAX_PENDING_CHUNKS && coalescePendingAudioChunks(chunkQueue)) {
+    // 持续合并直到队列回落到安全水位或无可合并切片
+  }
+
+  // 仅当上游长期卡死、合并后仍超过内存安全上限时才作为最后兜底丢弃最旧切片
+  if (chunkQueue.length > MAX_PENDING_CHUNKS) {
     const dropped = chunkQueue.shift();
     if (dropped) {
       useAppStore.getState().appendSegment(dropped.sessionId, {
@@ -397,15 +468,14 @@ function enqueueAudioChunk(chunk: PlatformAudioChunkEvent): void {
         speakerRole: 'unknown',
         startMs: dropped.startMs,
         endMs: dropped.endMs,
-        text: '[此段语音因实时识别队列繁忙被跳过，录后可点击「重新转写」补全]',
+        text: '[此段语音因实时识别队列持续拥堵被跳过，录后可点击「重新转写」补全]',
         provider: 'queue-overflow',
       });
     }
     useRuntimeStore
       .getState()
-      .setPipelineStatus('STT 识别队列繁忙，已跳过最旧切片（录后可点击「重新转写」补全）');
+      .setPipelineStatus('STT 识别队列持续拥堵，已跳过最旧切片（录后可点击「重新转写」补全）');
   }
-  chunkQueue.push(chunk);
   pumpChunkWorkers();
 }
 
@@ -1101,6 +1171,10 @@ export async function pauseRecordingSession(): Promise<void> {
   runtime.clearAllInterimSegments();
   runtime.setPipelineStatus('录音已暂停，点击「继续录音」可无缝续录到同一文件');
   runtime.setRecordingStatus('paused');
+  const activeId = currentRecordingSessionId || runtime.recordingSessionId;
+  if (activeId) {
+    void flushLiveRefinement(activeId, schedulePersistSession).catch(() => {});
+  }
 }
 
 export async function resumeRecordingSession(): Promise<void> {
@@ -1279,6 +1353,8 @@ export async function stopRecordingSession(options?: {
     }
 
     if (targetSessionId) {
+      await flushLiveRefinement(targetSessionId, schedulePersistSession).catch(() => {});
+      clearLiveRefinement(targetSessionId);
       const latestSession = useAppStore.getState().sessions.find((s) => s.id === targetSessionId);
       if (latestSession) {
         const updated: RecordingSession = {
