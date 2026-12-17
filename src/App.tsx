@@ -22,6 +22,7 @@ import {
   startRecordingSession,
   stopRecordingSession,
 } from './services/recording-controller';
+import { triggerScreenCaptureAnalysis } from './services/screen-assistant';
 import { getCurrentAppVersion, runSharedUpdateCheck } from './services/updater';
 import { useAppStore, type ActiveNavTab } from './store/app-store';
 import { useRuntimeStore } from './store/runtime-store';
@@ -98,6 +99,8 @@ function DesktopOverlaySync() {
           pipelineError: rt.pipelineError,
           retranscribingSessionId: rt.retranscribingSessionId,
           importingAudio: rt.importingAudio,
+          screenAssistant: rt.screenAssistant,
+          screenToast: rt.screenToast,
           theme: resolveThemeName(app.settings.theme),
         }),
       );
@@ -298,6 +301,17 @@ export function App() {
           );
       });
     }
+    const captureShortcut = useAppStore.getState().settings.screenCaptureShortcut?.trim();
+    if (bridge.platformName === 'windows' && bridge.updateCaptureShortcut && captureShortcut) {
+      void bridge.updateCaptureShortcut(captureShortcut).catch((err) => {
+        useRuntimeStore
+          .getState()
+          .setPipelineStatus(
+            null,
+            `抓屏快捷键注册失败：${err instanceof Error ? err.message : String(err)}`,
+          );
+      });
+    }
     if (bridge.getLocalWhisperStatus) {
       void bridge
         .getLocalWhisperStatus()
@@ -405,6 +419,9 @@ export function App() {
           void stopRecordingSession().catch(() => {});
         }
       });
+      await register('vk-capture-screen-shortcut', () => {
+        void triggerScreenCaptureAnalysis();
+      });
       await register<string>('vk-audio-error', (ev) => {
         useRuntimeStore.getState().setPipelineStatus(null, ev.payload);
       });
@@ -441,6 +458,24 @@ export function App() {
           case 'toggle-translate':
             s.updateSettings({ liveTranslateEnabled: !s.settings.liveTranslateEnabled });
             break;
+          case 'capture-screen':
+            void triggerScreenCaptureAnalysis();
+            break;
+          case 'dismiss-assistant': {
+            useRuntimeStore.getState().dismissScreenAssistant();
+            const rt = useRuntimeStore.getState();
+            const shouldKeepOverlay = rt.recordingStatus !== 'idle' && s.settings.showFloatingPill;
+            void getPlatformBridge().setOverlayVisible(shouldKeepOverlay, false).catch(() => {});
+            break;
+          }
+          case 'toggle-assistant-collapse': {
+            useRuntimeStore.getState().toggleScreenAssistantCollapsed();
+            const collapsedNow = useRuntimeStore.getState().screenAssistant.collapsed;
+            void getPlatformBridge()
+              .setOverlayVisible(true, !collapsedNow, collapsedNow ? 132 : 430)
+              .catch(() => {});
+            break;
+          }
         }
       });
     });
@@ -679,10 +714,26 @@ export function App() {
 
           {/* 浏览器 Document Picture-in-Picture 真实 React 置顶窗 */}
           {pipContainer && createPortal(<FloatingPill isPipWindow defaultExpanded />, pipContainer)}
+
+          {/* Windows 抓屏实时分析非阻断轻提示 */}
+          <ScreenToastOverlay />
         </main>
       </div>
       <OnboardingTour />
     </MotionConfig>
+  );
+}
+
+function ScreenToastOverlay() {
+  const screenToast = useRuntimeStore((s) => s.screenToast);
+  if (!screenToast) return null;
+  return (
+    <div
+      className="fixed bottom-6 right-6 z-50 pointer-events-none px-3.5 py-2 rounded-xl text-xs font-medium shadow-lg border vk-glass-popover"
+      style={{ color: 'var(--vk-text-primary)', borderColor: 'var(--vk-indigo)' }}
+    >
+      {screenToast}
+    </div>
   );
 }
 

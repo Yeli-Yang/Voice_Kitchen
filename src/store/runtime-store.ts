@@ -15,6 +15,36 @@ export interface InterimSegment {
   updatedAt: number;
 }
 
+export interface ScreenAssistantState {
+  visible: boolean;
+  collapsed: boolean;
+  status: 'idle' | 'capturing' | 'analyzing' | 'done' | 'error';
+  keyframeId: string | null;
+  keyframeIndex: number;
+  sessionId: string | null;
+  timestampMs: number;
+  imagePreviewUrl: string | null;
+  transcriptSnippet: string;
+  analysisText: string;
+  caption: string;
+  error: string | null;
+}
+
+export const INITIAL_SCREEN_ASSISTANT_STATE: ScreenAssistantState = {
+  visible: false,
+  collapsed: false,
+  status: 'idle',
+  keyframeId: null,
+  keyframeIndex: 0,
+  sessionId: null,
+  timestampMs: 0,
+  imagePreviewUrl: null,
+  transcriptSnippet: '',
+  analysisText: '',
+  caption: '',
+  error: null,
+};
+
 interface RuntimeState {
   recordingStatus: RecordingStatus;
   setRecordingStatus: (status: RecordingStatus) => void;
@@ -61,6 +91,12 @@ interface RuntimeState {
     updateApplying?: boolean;
     updateProgress?: UpdateProgress | null;
   }) => void;
+  screenAssistant: ScreenAssistantState;
+  screenToast: string | null;
+  setScreenAssistant: (patch: Partial<ScreenAssistantState>) => void;
+  dismissScreenAssistant: () => void;
+  toggleScreenAssistantCollapsed: () => void;
+  setScreenToast: (message: string | null) => void;
   resetRuntime: () => void;
 }
 
@@ -135,6 +171,24 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
   updateApplying: false,
   updateProgress: null,
   setUpdateState: (patch) => set((state) => ({ ...state, ...patch })),
+  screenAssistant: { ...INITIAL_SCREEN_ASSISTANT_STATE },
+  screenToast: null,
+  setScreenAssistant: (patch) =>
+    set((state) => ({
+      screenAssistant: { ...state.screenAssistant, ...patch },
+    })),
+  dismissScreenAssistant: () =>
+    set({
+      screenAssistant: { ...INITIAL_SCREEN_ASSISTANT_STATE },
+    }),
+  toggleScreenAssistantCollapsed: () =>
+    set((state) => ({
+      screenAssistant: {
+        ...state.screenAssistant,
+        collapsed: !state.screenAssistant.collapsed,
+      },
+    })),
+  setScreenToast: (screenToast) => set({ screenToast }),
   resetRuntime: () =>
     set({
       recordingStatus: 'idle',

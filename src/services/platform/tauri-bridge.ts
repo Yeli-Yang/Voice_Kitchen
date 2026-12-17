@@ -7,6 +7,7 @@ import type { RecordingSession } from '../../types/domain';
 import { base64ToUint8Array, uint8ArrayToBase64 } from '../audio/wav-encoder';
 import { sanitizeFilename } from '../../utils/time';
 import type {
+  CapturedKeyframeResult,
   ImportedAudioFileResult,
   PlatformAudioChunkEvent,
   PlatformBridge,
@@ -315,8 +316,32 @@ export function createTauriBridge(): PlatformBridge {
       await invoke('update_global_shortcut', { shortcut });
     },
 
-    async setOverlayVisible(visible, expanded = false) {
-      await invoke('set_overlay_visible', { visible, expanded });
+    async updateCaptureShortcut(shortcut) {
+      await invoke('update_capture_shortcut', { shortcut });
+    },
+
+    async setOverlayVisible(visible, expanded = false, heightOverride) {
+      await invoke('set_overlay_visible', {
+        visible,
+        expanded,
+        heightOverride: heightOverride ?? null,
+      });
+    },
+
+    async captureScreenKeyframe(sessionId) {
+      return await invoke<CapturedKeyframeResult>('capture_screen_keyframe', { sessionId });
+    },
+
+    async readKeyframeBase64(imagePath) {
+      return await invoke<string>('read_keyframe_base64', { imagePath });
+    },
+
+    async deleteKeyframeFile(imagePath) {
+      await invoke('delete_keyframe_file', { imagePath });
+    },
+
+    getLocalAssetUrl(filePath) {
+      return convertFileSrc(filePath);
     },
 
     async runLocalStt(params) {

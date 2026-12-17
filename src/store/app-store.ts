@@ -8,6 +8,7 @@ import type {
   ExternalSearchProviderId,
   RecordingSession,
   SearchProviderConfig,
+  SessionKeyframe,
   SttProviderConfig,
   SttProviderId,
   SummaryTemplate,
@@ -186,6 +187,13 @@ interface AppState {
   ) => void;
   updateSegmentTranslation: (sessionId: string, segmentId: string, translation: string) => void;
   clearSegmentPendingTranslation: (sessionId: string, segmentId: string) => void;
+  addSessionKeyframe: (sessionId: string, keyframe: SessionKeyframe) => void;
+  updateSessionKeyframe: (
+    sessionId: string,
+    keyframeId: string,
+    patch: Partial<Pick<SessionKeyframe, 'aiAnalysis' | 'caption'>>,
+  ) => void;
+  deleteSessionKeyframe: (sessionId: string, keyframeId: string) => void;
   updateSessionSummary: (
     sessionId: string,
     summaryMarkdown: string,
@@ -343,8 +351,19 @@ export const useAppStore = create<AppState>()(
         set((state) => ({
           customAiProviders: state.customAiProviders.filter((item) => item.id !== id),
           aiFailoverChain: state.aiFailoverChain.filter((k) => k !== id),
-          ...(state.settings.translationAiProviderKey === id
-            ? { settings: { ...state.settings, translationAiProviderKey: '' } }
+          ...(state.settings.translationAiProviderKey === id ||
+          state.settings.visionAiProviderKey === id
+            ? {
+                settings: {
+                  ...state.settings,
+                  ...(state.settings.translationAiProviderKey === id
+                    ? { translationAiProviderKey: '' }
+                    : {}),
+                  ...(state.settings.visionAiProviderKey === id
+                    ? { visionAiProviderKey: '' }
+                    : {}),
+                },
+              }
             : {}),
         })),
       aiFailoverChain: [],
@@ -498,6 +517,8 @@ export const useAppStore = create<AppState>()(
         onboardingDismissed: false,
         updateCheckIntervalHours: 12,
         translationAiProviderKey: '',
+        screenCaptureShortcut: 'Alt+A',
+        visionAiProviderKey: '',
         summaryThinkingEnabled: false,
         glossaryGroups: [],
         enabledGlossaryPresets: [],
@@ -775,6 +796,41 @@ export const useAppStore = create<AppState>()(
                   segments: s.segments.map((seg) =>
                     seg.id === segmentId ? { ...seg, pendingTranslation: false } : seg,
                   ),
+                }
+              : s,
+          ),
+        })),
+      addSessionKeyframe: (sessionId, keyframe) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  keyframes: [...(s.keyframes ?? []), keyframe],
+                }
+              : s,
+          ),
+        })),
+      updateSessionKeyframe: (sessionId, keyframeId, patch) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  keyframes: (s.keyframes ?? []).map((kf) =>
+                    kf.id === keyframeId ? { ...kf, ...patch } : kf,
+                  ),
+                }
+              : s,
+          ),
+        })),
+      deleteSessionKeyframe: (sessionId, keyframeId) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  keyframes: (s.keyframes ?? []).filter((kf) => kf.id !== keyframeId),
                 }
               : s,
           ),

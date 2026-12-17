@@ -64,7 +64,7 @@ export function renderSafeMarkdown(markdown: string): string {
   }
   return purifier.sanitize(rawHtml, {
     USE_PROFILES: { html: true },
-    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|#)/i,
+    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|#|data:image\/(?:png|jpeg|jpg|webp);base64,)/i,
     FORBID_TAGS: [
       'script',
       'style',

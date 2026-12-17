@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowDown, Edit3, Mic, Search, Upload, X } from 'lucide-react';
+import { ArrowDown, Camera, Edit3, Mic, Search, Trash2, Upload, X } from 'lucide-react';
 import {
   resolvePrimaryAiDisplay,
   resolvePrimarySttDisplay,
@@ -27,6 +27,11 @@ import {
   importAudioFileAndTranscribe,
   isSupportedImportAudioFilename,
 } from '../services/recording/import-audio';
+import {
+  removeSessionKeyframe,
+  triggerScreenCaptureAnalysis,
+} from '../services/screen-assistant';
+import type { SessionKeyframe } from '../types/domain';
 import { WaveformVisualizer } from './WaveformVisualizer';
 import { APPLE_SPRING_CRISP, AppleConfirmDialog } from './SpringPrimitives';
 import { StudioTopBar } from './studio/StudioTopBar';
@@ -142,6 +147,8 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const [dragOverAudio, setDragOverAudio] = useState(false);
   const [segmentQuery, setSegmentQuery] = useState('');
   const [speakerFilter, setSpeakerFilter] = useState<'all' | 'me' | 'remote'>('all');
+  const [previewKeyframe, setPreviewKeyframe] = useState<SessionKeyframe | null>(null);
+  const isWindowsDesktop = bridge.isDesktop && bridge.platformName === 'windows';
 
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -1026,6 +1033,73 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         )}
       </div>
 
+      {/* 已标记关键帧列表（Windows 抓屏分析沉淀） */}
+      {activeSession && (activeSession.keyframes?.length ?? 0) > 0 && (
+        <div
+          className="vk-card px-3.5 py-2.5 flex items-center gap-2.5 overflow-x-auto shrink-0"
+          aria-label="已标记关键帧"
+        >
+          <div
+            className="inline-flex items-center gap-1.5 text-xs font-semibold shrink-0"
+            style={{ color: 'var(--vk-indigo)' }}
+          >
+            <Camera className="w-3.5 h-3.5" />
+            <span>已标记关键帧 ({activeSession.keyframes!.length})</span>
+          </div>
+          <div className="flex items-center gap-2 min-w-0">
+            {activeSession.keyframes!.map((kf, idx) => {
+              const thumbUrl = bridge.getLocalAssetUrl?.(kf.imagePath) || '';
+              return (
+                <div
+                  key={kf.id}
+                  className="group relative flex items-center gap-2 pl-1.5 pr-2 py-1 rounded-xl border shrink-0 max-w-[230px]"
+                  style={{
+                    borderColor: 'var(--vk-border)',
+                    background: 'var(--vk-surface-subtle)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setPreviewKeyframe(kf)}
+                    className="flex items-center gap-2 min-w-0 text-left"
+                    title={`${kf.caption}\n${kf.aiAnalysis}`}
+                  >
+                    {thumbUrl && (
+                      <img
+                        src={thumbUrl}
+                        alt={kf.caption}
+                        className="w-11 h-7 rounded-md object-cover border shrink-0"
+                        style={{ borderColor: 'var(--vk-border)' }}
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold truncate">
+                        #{idx + 1} {kf.caption}
+                      </div>
+                      <div
+                        className="text-[10px] font-mono"
+                        style={{ color: 'var(--vk-text-tertiary)' }}
+                      >
+                        {formatTimestamp(kf.timestamp)}
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void removeSessionKeyframe(activeSession.id, kf)}
+                    className="vk-pressable p-1 rounded-md opacity-55 hover:opacity-100 shrink-0"
+                    title="删除此关键帧"
+                    aria-label="删除关键帧"
+                  >
+                    <Trash2 className="w-3 h-3" style={{ color: 'var(--vk-red)' }} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* 底部悬浮控制岛 */}
       <StudioControlDock
         liveSttEnabled={settings.liveSttEnabled}
@@ -1041,6 +1115,8 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           updateSettings({ liveTranslateEnabled: !settings.liveTranslateEnabled })
         }
         onOpenPiP={() => void handleOpenPiP()}
+        onCaptureScreen={isWindowsDesktop ? () => void triggerScreenCaptureAnalysis() : undefined}
+        captureShortcutLabel={settings.screenCaptureShortcut || 'Alt+A'}
         onToggleRecord={() => void handleToggleRecord()}
         onImportAudio={handleImportAudioClick}
         onRetranscribe={handleRetranscribe}
@@ -1064,6 +1140,83 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         onConfirm={() => void runRetranscribeNow()}
         onCancel={() => setConfirmRetranscribe(false)}
       />
+
+      {/* 关键帧大图与 AI 分析预览弹窗 */}
+      {previewKeyframe && activeSession && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs"
+          onClick={() => setPreviewKeyframe(null)}
+        >
+          <div
+            className="vk-card max-w-2xl w-full max-h-[85vh] overflow-y-auto p-4 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold truncate">{previewKeyframe.caption}</div>
+                <div className="text-[11px] font-mono" style={{ color: 'var(--vk-text-tertiary)' }}>
+                  时间戳 {formatTimestamp(previewKeyframe.timestamp)}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = previewKeyframe;
+                    setPreviewKeyframe(null);
+                    void removeSessionKeyframe(activeSession.id, target);
+                  }}
+                  className="vk-pressable px-2.5 py-1 rounded-lg text-xs font-medium border inline-flex items-center gap-1"
+                  style={{ borderColor: 'var(--vk-red)', color: 'var(--vk-red)' }}
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> 删除
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewKeyframe(null)}
+                  className="vk-pressable p-1.5 rounded-lg border"
+                  style={{ borderColor: 'var(--vk-border)' }}
+                  aria-label="关闭预览"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            {bridge.getLocalAssetUrl?.(previewKeyframe.imagePath) && (
+              <img
+                src={bridge.getLocalAssetUrl(previewKeyframe.imagePath)}
+                alt={previewKeyframe.caption}
+                className="w-full rounded-xl border object-contain max-h-[46vh]"
+                style={{ borderColor: 'var(--vk-border)' }}
+              />
+            )}
+            {previewKeyframe.aiAnalysis && (
+              <div
+                className="p-3 rounded-xl text-xs leading-relaxed whitespace-pre-wrap"
+                style={{ background: 'var(--vk-surface-subtle)' }}
+              >
+                {previewKeyframe.aiAnalysis}
+              </div>
+            )}
+            {previewKeyframe.transcriptSnippet && (
+              <div className="space-y-1">
+                <div className="text-[11px] font-semibold" style={{ color: 'var(--vk-text-tertiary)' }}>
+                  捕获时的近 1 分钟对话上下文
+                </div>
+                <div
+                  className="p-2.5 rounded-xl text-[11px] leading-relaxed whitespace-pre-wrap max-h-28 overflow-y-auto"
+                  style={{
+                    background: 'var(--vk-surface-subtle)',
+                    color: 'var(--vk-text-secondary)',
+                  }}
+                >
+                  {previewKeyframe.transcriptSnippet}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -34,6 +34,14 @@ export interface PlatformLogEntry {
   data?: Record<string, unknown>;
 }
 
+export interface CapturedKeyframeResult {
+  imagePath: string;
+  base64DataUrl: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+}
+
 export interface ImportedAudioFileResult {
   wavPath?: string;
   wavSizeBytes: number;
@@ -92,7 +100,12 @@ export interface PlatformBridge {
   setAutoStart: (enabled: boolean) => Promise<void>;
   setMinimizeToTray: (enabled: boolean) => Promise<void>;
   updateGlobalShortcut: (shortcut: string) => Promise<void>;
-  setOverlayVisible: (visible: boolean, expanded?: boolean) => Promise<void>;
+  updateCaptureShortcut?: (shortcut: string) => Promise<void>;
+  setOverlayVisible: (visible: boolean, expanded?: boolean, heightOverride?: number) => Promise<void>;
+  captureScreenKeyframe?: (sessionId: string) => Promise<CapturedKeyframeResult>;
+  readKeyframeBase64?: (imagePath: string) => Promise<string>;
+  deleteKeyframeFile?: (imagePath: string) => Promise<void>;
+  getLocalAssetUrl?: (filePath: string) => string;
   prewarmAudioPermission?: () => Promise<'granted' | 'denied' | 'unsupported'>;
   openExternalUrl: (url: string) => Promise<void>;
   getMcpInstallPaths: () => Promise<{ dataDir: string; defaultMcpEntry: string }>;

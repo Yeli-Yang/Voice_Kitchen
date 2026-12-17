@@ -305,6 +305,15 @@ button:focus-visible {
   color: var(--vk-accent);
   text-decoration: underline;
 }
+.vk-prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 12px;
+  border: 1px solid var(--vk-border);
+  margin: 0.85rem 0 0.35rem;
+  box-shadow: var(--vk-shadow-sm);
+}
 
 .vk-card {
   background: var(--vk-surface-solid);

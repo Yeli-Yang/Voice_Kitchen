@@ -1,4 +1,5 @@
 import {
+  Camera,
   Captions,
   FileAudio,
   FileText,
@@ -31,6 +32,8 @@ interface StudioControlDockProps {
   onToggleLiveStt: () => void;
   onToggleLiveTranslate: () => void;
   onOpenPiP: () => void;
+  onCaptureScreen?: () => void;
+  captureShortcutLabel?: string;
   onToggleRecord: () => void;
   onImportAudio: () => void;
   onRetranscribe: () => void;
@@ -52,6 +55,8 @@ export function StudioControlDock({
   onToggleLiveStt,
   onToggleLiveTranslate,
   onOpenPiP,
+  onCaptureScreen,
+  captureShortcutLabel,
   onToggleRecord,
   onImportAudio,
   onRetranscribe,
@@ -147,6 +152,18 @@ export function StudioControlDock({
           <PictureInPicture2 className="w-4 h-4" />
           悬浮窗
         </button>
+        {onCaptureScreen && (
+          <button
+            type="button"
+            onClick={onCaptureScreen}
+            className="vk-pressable inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-white shadow-sm"
+            style={{ background: 'var(--vk-indigo)' }}
+            title={`Windows Beta：一键抓屏实时分析（快捷键 ${captureShortcutLabel || 'Alt+A'}）`}
+          >
+            <Camera className="w-4 h-4" />
+            抓屏分析
+          </button>
+        )}
       </div>
 
       {/* 主录音物理按压按钮 */}

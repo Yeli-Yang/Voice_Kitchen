@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   ArrowDown,
+  Camera,
   ChevronDown,
   ChevronUp,
   Languages,
@@ -13,7 +14,12 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../store/app-store';
-import { useRuntimeStore, type InterimSegment } from '../store/runtime-store';
+import {
+  INITIAL_SCREEN_ASSISTANT_STATE,
+  useRuntimeStore,
+  type InterimSegment,
+  type ScreenAssistantState,
+} from '../store/runtime-store';
 import { formatTimestamp } from '../utils/time';
 import {
   RECORDING_LIMIT_WARNING_MS,
@@ -22,9 +28,11 @@ import {
   startRecordingSession,
   stopRecordingSession,
 } from '../services/recording-controller';
+import { triggerScreenCaptureAnalysis } from '../services/screen-assistant';
 import { getPlatformBridge } from '../services/platform';
 import { isTauriEnvironment } from '../services/platform/platform-bridge';
 import type { TranscriptSegment } from '../types/domain';
+import { ScreenAssistantCard } from './ScreenAssistantCard';
 import { APPLE_SPRING_CRISP } from './SpringPrimitives';
 import { WaveformVisualizer } from './WaveformVisualizer';
 
@@ -48,6 +56,8 @@ interface OverlaySyncedState {
   pipelineError?: string | null;
   retranscribingSessionId?: string | null;
   importingAudio?: boolean;
+  screenAssistant?: ScreenAssistantState;
+  screenToast?: string | null;
   theme?: 'light' | 'dark';
 }
 
@@ -107,7 +117,17 @@ export function FloatingPill({
   const localImportingAudio = useRuntimeStore((s) =>
     isRemoteOverlay ? false : s.importingAudio,
   );
+  const localScreenAssistant = useRuntimeStore((s) =>
+    isRemoteOverlay ? INITIAL_SCREEN_ASSISTANT_STATE : s.screenAssistant,
+  );
+  const localScreenToast = useRuntimeStore((s) => (isRemoteOverlay ? null : s.screenToast));
   const localInterimsMap = useRuntimeStore((s) => (isRemoteOverlay ? EMPTY_INTERIMS : s.interimSegments));
+  const bridge = getPlatformBridge();
+  const isWindowsDesktop = bridge.isDesktop && bridge.platformName === 'windows';
+  const screenAssistant = isRemoteOverlay
+    ? (syncedState?.screenAssistant ?? INITIAL_SCREEN_ASSISTANT_STATE)
+    : localScreenAssistant;
+  const screenToast = isRemoteOverlay ? (syncedState?.screenToast ?? null) : localScreenToast;
 
   useEffect(() => {
     if (!isRemoteOverlay) return;
@@ -220,7 +240,16 @@ export function FloatingPill({
   }, []);
 
   const dispatchAction = async (
-    action: 'start' | 'pause' | 'resume' | 'stop' | 'toggle-stt' | 'toggle-translate',
+    action:
+      | 'start'
+      | 'pause'
+      | 'resume'
+      | 'stop'
+      | 'toggle-stt'
+      | 'toggle-translate'
+      | 'capture-screen'
+      | 'dismiss-assistant'
+      | 'toggle-assistant-collapse',
   ) => {
     if (isRemoteOverlay) {
       const { emit } = await import('@tauri-apps/api/event');
@@ -249,6 +278,15 @@ export function FloatingPill({
         break;
       case 'toggle-translate':
         updateSettings({ liveTranslateEnabled: !liveTranslateEnabledSetting });
+        break;
+      case 'capture-screen':
+        void triggerScreenCaptureAnalysis();
+        break;
+      case 'dismiss-assistant':
+        useRuntimeStore.getState().dismissScreenAssistant();
+        break;
+      case 'toggle-assistant-collapse':
+        useRuntimeStore.getState().toggleScreenAssistantCollapsed();
         break;
     }
   };
@@ -421,6 +459,18 @@ export function FloatingPill({
         </div>
 
         <div className="flex items-center gap-1 shrink-0" data-no-drag="true">
+          {isWindowsDesktop && (
+            <button
+              type="button"
+              onClick={() => void dispatchAction('capture-screen')}
+              className="vk-pressable p-1.5 rounded-full text-white"
+              style={{ background: 'var(--vk-indigo)' }}
+              title="一键抓屏实时分析（快捷键 Alt+A）"
+              aria-label="抓屏实时分析"
+            >
+              <Camera className="w-3.5 h-3.5" />
+            </button>
+          )}
           {recordingStatus === 'idle' ? (
             <button
               type="button"
@@ -504,6 +554,31 @@ export function FloatingPill({
           )}
         </div>
       </div>
+
+      {/* Windows 专版 Beta：悬浮窗实时视觉分析卡片与轻提示 */}
+      {(screenToast || screenAssistant.visible) && (
+        <div className="px-3 pb-2.5" data-no-drag="true">
+          {screenToast && !screenAssistant.visible && (
+            <div
+              className="px-2.5 py-1.5 rounded-xl text-[11px] font-medium border"
+              style={{
+                background: 'var(--vk-indigo-soft)',
+                color: 'var(--vk-indigo)',
+                borderColor: 'var(--vk-indigo)',
+              }}
+            >
+              {screenToast}
+            </div>
+          )}
+          <ScreenAssistantCard
+            state={screenAssistant}
+            compact
+            onCaptureAgain={isWindowsDesktop ? () => void dispatchAction('capture-screen') : undefined}
+            onToggleCollapse={() => void dispatchAction('toggle-assistant-collapse')}
+            onDismiss={() => void dispatchAction('dismiss-assistant')}
+          />
+        </div>
+      )}
 
       {/* 展开区：实时 STT 字幕 & 实时翻译开关 + 双语滚动字幕 */}
       <AnimatePresence initial={false}>

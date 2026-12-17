@@ -1,7 +1,12 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
 import { getPlatformBridge } from '../../services/platform';
+import {
+  isAiEntryFailoverEligible,
+  listAllAiProviders,
+} from '../../services/provider-registry';
 import { useAppStore } from '../../store/app-store';
+import { useProviderSlice } from '../../store/useProviderSlice';
 import {
   clearPersistedAppCache,
   createInitialAiConfigs,
@@ -28,6 +33,14 @@ export function SystemSettingsPanel() {
   const importingAudio = useRuntimeStore((s) => s.importingAudio);
   const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
   const [shortcutInput, setShortcutInput] = useState(settings.globalShortcut);
+  const [captureShortcutInput, setCaptureShortcutInput] = useState(
+    settings.screenCaptureShortcut || 'Alt+A',
+  );
+  const providerSlice = useProviderSlice();
+  const isWindowsDesktop = bridge.isDesktop && bridge.platformName === 'windows';
+  const eligibleVisionModels = listAllAiProviders(providerSlice, bridge.isDesktop).filter(
+    (entry) => entry.baseId !== 'claude-code-mcp' && isAiEntryFailoverEligible(entry, bridge.isDesktop),
+  );
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [purging, setPurging] = useState(false);
@@ -275,6 +288,69 @@ export function SystemSettingsPanel() {
                 className="vk-input w-full px-2.5 py-1.5 rounded-lg font-mono"
               />
             </label>
+
+            {isWindowsDesktop && (
+              <>
+                <label
+                  className="block p-3.5 rounded-xl border space-y-1.5"
+                  style={{ borderColor: 'var(--vk-border)' }}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">一键抓屏分析快捷键（Beta）</span>
+                    {captureShortcutInput.trim() !== (settings.screenCaptureShortcut || 'Alt+A') && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={async () => {
+                          const next = captureShortcutInput.trim();
+                          setErrMsg(null);
+                          try {
+                            await bridge.updateCaptureShortcut?.(next);
+                            updateSettings({ screenCaptureShortcut: next });
+                            setStatusMsg(next ? `抓屏快捷键已更新为 ${next}` : '已关闭抓屏全局快捷键');
+                          } catch (err) {
+                            setErrMsg(err instanceof Error ? err.message : '抓屏快捷键注册失败');
+                            setCaptureShortcutInput(settings.screenCaptureShortcut || 'Alt+A');
+                          }
+                        }}
+                        className="text-[11px] font-semibold"
+                        style={{ color: 'var(--vk-accent)' }}
+                      >
+                        应用
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={captureShortcutInput}
+                    onChange={(e) => setCaptureShortcutInput(e.target.value)}
+                    placeholder="默认 Alt+A（留空关闭）"
+                    className="vk-input w-full px-2.5 py-1.5 rounded-lg font-mono"
+                  />
+                </label>
+
+                <div
+                  className="p-3.5 rounded-xl border space-y-1.5"
+                  style={{ borderColor: 'var(--vk-border)' }}
+                >
+                  <span className="font-semibold block">视觉分析 Model（抓屏专用）</span>
+                  <AppleSelect
+                    ariaLabel="视觉分析 Model"
+                    size="sm"
+                    className="w-full"
+                    value={settings.visionAiProviderKey || ''}
+                    options={[
+                      { value: '', label: '沿用主用 Model（默认）' },
+                      ...eligibleVisionModels.map((m) => ({
+                        value: m.key,
+                        label: `${m.name}${m.config.model ? ` · ${m.config.model}` : ''}`,
+                      })),
+                    ]}
+                    onChange={(val) => updateSettings({ visionAiProviderKey: val })}
+                  />
+                </div>
+              </>
+            )}
 
             <div
               className="md:col-span-2 p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3"

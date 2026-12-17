@@ -27,6 +27,12 @@ import {
   exportSessionSummaryPdf,
   persistSessionById,
 } from '../services/export/session-export';
+import {
+  ensureKeyframesReferencedInMarkdown,
+  exportSessionSummaryHtml,
+  loadKeyframeDataUrls,
+  resolveKeyframePlaceholdersInMarkdown,
+} from '../services/export/keyframe-report';
 import { formatTimestamp } from '../utils/time';
 import { getPlatformBridge } from '../services/platform';
 import { renderSafeMarkdown } from '../services/security/sanitize';
@@ -77,6 +83,7 @@ export function SummaryView() {
   );
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [keyframeDataUrls, setKeyframeDataUrls] = useState<Record<string, string>>({});
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
@@ -215,10 +222,36 @@ export function SummaryView() {
         activeSession.summaryTemplateId
       : null);
   const displayError = localError || summarizingError;
-  const renderedSummaryHtml = useMemo(
-    () => (activeSession?.summaryMarkdown ? renderSafeMarkdown(activeSession.summaryMarkdown) : ''),
-    [activeSession?.summaryMarkdown],
-  );
+  const activeKeyframesKey = (activeSession?.keyframes ?? [])
+    .map((k) => `${k.id}:${k.imagePath}`)
+    .join('|');
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeSession?.keyframes?.length) {
+      setKeyframeDataUrls({});
+      return;
+    }
+    void loadKeyframeDataUrls(activeSession.keyframes, bridge).then((urls) => {
+      if (!cancelled) setKeyframeDataUrls(urls);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSession?.id, activeKeyframesKey, bridge]);
+
+  const renderedSummaryHtml = useMemo(() => {
+    if (!activeSession?.summaryMarkdown) return '';
+    const withAll = ensureKeyframesReferencedInMarkdown(
+      activeSession.summaryMarkdown,
+      activeSession.keyframes,
+    );
+    const resolved = resolveKeyframePlaceholdersInMarkdown(
+      withAll,
+      activeSession.keyframes,
+      keyframeDataUrls,
+    );
+    return renderSafeMarkdown(resolved);
+  }, [activeSession?.summaryMarkdown, activeSession?.keyframes, keyframeDataUrls]);
 
   const generateDisabledReason = !activeSession
     ? '请先选择一条录音会话'
@@ -506,6 +539,23 @@ export function SummaryView() {
                   <Copy className="w-3.5 h-3.5" />
                 )}
                 {copiedSummary ? '已复制' : '复制'}
+              </button>
+
+              <button
+                type="button"
+                disabled={!activeSession?.summaryMarkdown}
+                onClick={() => {
+                  if (!activeSession?.summaryMarkdown) return;
+                  void exportSessionSummaryHtml(activeSession, bridge).catch((err) => {
+                    setLocalError(err instanceof Error ? err.message : '导出图文 HTML 失败');
+                  });
+                }}
+                className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 disabled:opacity-40"
+                style={{ borderColor: 'var(--vk-indigo)', color: 'var(--vk-indigo)' }}
+                title="导出内嵌 Base64 关键帧截图的独立 HTML 报告（可直接浏览器演示或粘贴至 Outlook）"
+              >
+                <FileDown className="w-4 h-4" />
+                导出图文 HTML
               </button>
 
               <button

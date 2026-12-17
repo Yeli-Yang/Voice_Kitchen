@@ -7,6 +7,7 @@ import {
 import { DEFAULT_TEMPLATE_PROMPT, normalizeSummaryTemplate } from '../../config/templates';
 import { getLanguageOption, getSourceLanguageLabel } from '../../config/languages';
 import type {
+  SessionKeyframe,
   SourceLanguageCode,
   SummaryTemplate,
   SupportedLanguageCode,
@@ -14,6 +15,10 @@ import type {
   WebSearchCitation,
   WebSearchSettings,
 } from '../../types/domain';
+import {
+  ensureKeyframesReferencedInMarkdown,
+  formatKeyframesForSummaryPrompt,
+} from '../export/keyframe-report';
 import { formatTimestamp } from '../../utils/time';
 import {
   runAiAudioCompletion,
@@ -103,6 +108,7 @@ export async function summarizeSessionWithAi(params: {
   sourceLang: SourceLanguageCode;
   targetLang: SupportedLanguageCode;
   segments: TranscriptSegment[];
+  keyframes?: SessionKeyframe[];
   wavBytes?: Uint8Array;
   audioFormat?: 'wav' | 'mp3';
   preferMultimodalAudio: boolean;
@@ -149,8 +155,11 @@ export async function summarizeSessionWithAi(params: {
     );
   }
 
-  if (!canUseInlineAudio && !transcriptText.trim()) {
-    throw new Error('没有可用的转写稿，且当前 Model 未启用音频直传。');
+  const keyframesBlock = formatKeyframesForSummaryPrompt(params.keyframes);
+  const hasKeyframes = Boolean(params.keyframes && params.keyframes.length > 0);
+
+  if (!canUseInlineAudio && !transcriptText.trim() && !hasKeyframes) {
+    throw new Error('没有可用的转写稿或关键帧截图，且当前 Model 未启用音频直传。');
   }
 
   const webSearchEnabled = Boolean(params.webSearch?.enabled);
@@ -211,8 +220,11 @@ export async function summarizeSessionWithAi(params: {
           ? `【录音材料（含原始双轨录音音频与辅助转写稿）】\n${transcriptText}`
           : '【录音材料】\n（请直接根据随附原始录音音频生成完整总结，并尽可能区分说话人）',
       );
-    } else {
+    } else if (transcriptText.trim()) {
       userSections.push(`【录音转写内容】\n${transcriptText}`);
+    }
+    if (keyframesBlock) {
+      userSections.push(keyframesBlock);
     }
     userSections.push(
       isNonChineseTarget
@@ -260,7 +272,10 @@ export async function summarizeSessionWithAi(params: {
       enableNativeWebSearch: false,
     });
     return {
-      markdown: appendTruncationNoticeIfNeeded(result.text, result.truncated),
+      markdown: ensureKeyframesReferencedInMarkdown(
+        appendTruncationNoticeIfNeeded(result.text, result.truncated),
+        params.keyframes,
+      ),
       title,
       mode,
     };
@@ -340,9 +355,12 @@ export async function summarizeSessionWithAi(params: {
       enableNativeWebSearch: false,
       externalContextBlock: contextBlock,
     });
-    const finalMd = appendTruncationNoticeIfNeeded(
-      appendCitationsSectionIfMissing(result.text, citations, tgtOption.code),
-      result.truncated,
+    const finalMd = ensureKeyframesReferencedInMarkdown(
+      appendTruncationNoticeIfNeeded(
+        appendCitationsSectionIfMissing(result.text, citations, tgtOption.code),
+        result.truncated,
+      ),
+      params.keyframes,
     );
     return {
       markdown: finalMd,
@@ -392,9 +410,12 @@ export async function summarizeSessionWithAi(params: {
       useAudio: canUseInlineAudio && !isOpenAiAudioConflict,
       enableNativeWebSearch: true,
     });
-    const finalMd = appendTruncationNoticeIfNeeded(
-      appendCitationsSectionIfMissing(result.text, result.citations, tgtOption.code),
-      result.truncated,
+    const finalMd = ensureKeyframesReferencedInMarkdown(
+      appendTruncationNoticeIfNeeded(
+        appendCitationsSectionIfMissing(result.text, result.citations, tgtOption.code),
+        result.truncated,
+      ),
+      params.keyframes,
     );
     return {
       markdown: finalMd,

@@ -658,4 +658,243 @@ export async function translateAudioDirectWithAi(
   }
 }
 
+function parseDataUrlParts(dataUrl: string): { mimeType: string; base64: string } {
+  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/i);
+  if (match) {
+    return { mimeType: match[1], base64: match[2] };
+  }
+  return { mimeType: 'image/jpeg', base64: dataUrl };
+}
+
+/**
+ * 视觉多模态流式分析（兼容 OpenAI Vision image_url / Gemini inline_data / Claude image base64）：
+ * 优先直连 SSE 逐字回传 onPartial；若遇 CORS 或流异常，自动静默回落至 Rust proxyHttp 非流式请求。
+ */
+export async function runAiVisionCompletionStream(
+  opts: AiRunOptions,
+  systemPrompt: string,
+  userText: string,
+  imageDataUrl: string,
+  onPartial?: (accumulatedText: string) => void,
+): Promise<string> {
+  const meta = getAiProviderMeta(opts.providerId);
+  const format =
+    opts.providerId === 'custom-openai' || opts.providerId === 'custom-claude'
+      ? opts.config.customFormat
+      : meta.format;
+  const model = opts.config.model.trim();
+  if (!model || format === 'mcp') {
+    throw new Error('请先配置支持视觉分析的 Model（不可为纯 MCP 模式）');
+  }
+
+  const { mimeType, base64 } = parseDataUrlParts(imageDataUrl);
+  const fullDataUrl = `data:${mimeType};base64,${base64}`;
+
+  const buildRequestPayload = (stream: boolean): {
+    url: string;
+    headers: Record<string, string>;
+    bodyObj: Record<string, unknown>;
+  } => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (format === 'gemini') {
+      const base = (opts.config.endpoint.trim() || meta.defaultEndpoint!).replace(/\/+$/, '');
+      const action = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
+      const url = `${base}/models/${encodeURIComponent(model)}:${action}`;
+      headers['x-goog-api-key'] = opts.config.apiKey.trim();
+      const bodyObj: Record<string, unknown> = {
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: userText },
+              { inline_data: { mime_type: mimeType, data: base64 } },
+            ],
+          },
+        ],
+      };
+      const genCfg = opts.allowThinking ? undefined : buildGeminiGenerationConfig(model);
+      if (genCfg) bodyObj.generationConfig = genCfg;
+      return { url, headers, bodyObj };
+    }
+    if (format === 'claude') {
+      const url = opts.config.endpoint.trim() || meta.defaultEndpoint!;
+      headers['x-api-key'] = opts.config.apiKey.trim();
+      headers['anthropic-version'] = '2023-06-01';
+      return {
+        url,
+        headers,
+        bodyObj: {
+          model,
+          max_tokens: 1024,
+          ...(stream ? { stream: true } : {}),
+          system: systemPrompt,
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'image', source: { type: 'base64', media_type: mimeType, data: base64 } },
+                { type: 'text', text: userText },
+              ],
+            },
+          ],
+        },
+      };
+    }
+    const url = opts.config.endpoint.trim() || meta.defaultEndpoint!;
+    if (opts.config.apiKey.trim()) {
+      headers.Authorization = `Bearer ${opts.config.apiKey.trim()}`;
+    }
+    const bodyObj: Record<string, unknown> = {
+      model,
+      ...(stream ? { stream: true } : {}),
+      temperature: 0.25,
+      max_tokens: 900,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: userText },
+            { type: 'image_url', image_url: { url: fullDataUrl, detail: 'high' } },
+          ],
+        },
+      ],
+    };
+    if (!opts.allowThinking) {
+      applyDisableThinkingToOpenAiBody(opts.providerId, model, bodyObj);
+    }
+    return { url, headers, bodyObj };
+  };
+
+  const runProxyFallback = async (): Promise<string> => {
+    const { url, headers, bodyObj } = buildRequestPayload(false);
+    const resp = await opts.bridge.proxyHttp({
+      url,
+      method: 'POST',
+      headers,
+      bodyText: JSON.stringify(bodyObj),
+    });
+    if (!resp.ok) {
+      throw new Error(formatHttpProviderError(meta.name, resp.status, resp.bodyText));
+    }
+    const parsed = JSON.parse(resp.bodyText) as Record<string, unknown>;
+    let text = '';
+    if (format === 'gemini') {
+      const cands = parsed.candidates as
+        | Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
+        | undefined;
+      text =
+        cands?.[0]?.content?.parts
+          ?.filter((p) => !p.thought)
+          .map((p) => p.text ?? '')
+          .join('') ?? '';
+    } else if (format === 'claude') {
+      const blocks = parsed.content as Array<{ type?: string; text?: string }> | undefined;
+      text = blocks?.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('') ?? '';
+    } else {
+      const choices = parsed.choices as Array<{ message?: { content?: string } }> | undefined;
+      text = choices?.[0]?.message?.content ?? '';
+    }
+    const clean = stripThinkingTags(text).trim();
+    if (clean && onPartial) onPartial(clean);
+    return clean;
+  };
+
+  if (typeof fetch !== 'function') {
+    return await runProxyFallback();
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 35_000);
+  try {
+    const { url, headers, bodyObj } = buildRequestPayload(true);
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(bodyObj),
+      signal: controller.signal,
+    });
+    if (!resp.ok || !resp.body) {
+      const errText = await resp.text().catch(() => '');
+      const httpErr = new Error(formatHttpProviderError(meta.name, resp.status, errText));
+      (httpErr as Error & { status?: number }).status = resp.status;
+      throw httpErr;
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let accumulated = '';
+    let lastEmitAt = 0;
+
+    const processLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) return;
+      const payload = trimmed.slice(5).trim();
+      if (!payload || payload === '[DONE]') return;
+      try {
+        const parsed = JSON.parse(payload) as Record<string, unknown>;
+        let delta = '';
+        if (format === 'gemini') {
+          const cands = parsed.candidates as
+            | Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
+            | undefined;
+          delta =
+            cands?.[0]?.content?.parts
+              ?.filter((p) => !p.thought)
+              .map((p) => p.text ?? '')
+              .join('') ?? '';
+        } else if (format === 'claude') {
+          const d = parsed.delta as { type?: string; text?: string } | undefined;
+          if (d?.type === 'text_delta' && d.text) delta = d.text;
+        } else {
+          const choices = parsed.choices as Array<{ delta?: { content?: string } }> | undefined;
+          delta = choices?.[0]?.delta?.content ?? '';
+        }
+        if (delta) {
+          accumulated += delta;
+          const now = Date.now();
+          if (onPartial && now - lastEmitAt >= 55) {
+            lastEmitAt = now;
+            const clean = stripThinkingTags(accumulated);
+            if (clean) onPartial(clean);
+          }
+        }
+      } catch {
+        // 忽略非 JSON SSE 心跳行
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl = buffer.indexOf('\n');
+      while (nl !== -1) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        processLine(line);
+        nl = buffer.indexOf('\n');
+      }
+    }
+    if (buffer.trim()) processLine(buffer);
+
+    const finalText = stripThinkingTags(accumulated).trim();
+    if (finalText) {
+      if (onPartial) onPartial(finalText);
+      return finalText;
+    }
+    return await runProxyFallback();
+  } catch (err) {
+    const status = (err as Error & { status?: number })?.status;
+    if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+      throw err;
+    }
+    return await runProxyFallback();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 
