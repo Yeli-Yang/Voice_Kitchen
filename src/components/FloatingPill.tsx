@@ -77,7 +77,9 @@ export function FloatingPill({
   isPipWindow = false,
   defaultExpanded = false,
 }: FloatingPillProps) {
-  const [expanded, setExpanded] = useState(defaultExpanded || isPipWindow);
+  const [expanded, setExpanded] = useState(
+    () => defaultExpanded || isPipWindow || (isStandaloneWindow && typeof window !== 'undefined' && window.innerHeight >= 180),
+  );
   const [syncedState, setSyncedState] = useState<OverlaySyncedState | null>(null);
   const liveSttEnabledSetting = useAppStore((s) => s.settings.liveSttEnabled);
   const liveTranslateEnabledSetting = useAppStore((s) => s.settings.liveTranslateEnabled);
@@ -101,6 +103,8 @@ export function FloatingPill({
   void localRecentKey;
 
   const pillListRef = useRef<HTMLDivElement | null>(null);
+  const compactSubtitleRef = useRef<HTMLDivElement | null>(null);
+  const compactStickBottomRef = useRef(true);
   const pillStickBottomRef = useRef(true);
   const pillProgrammaticScrollUntilRef = useRef(0);
   const pillAutoReturnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -132,23 +136,30 @@ export function FloatingPill({
   useEffect(() => {
     if (!isRemoteOverlay) return;
     let cancelled = false;
-    let unlisten: (() => void) | undefined;
+    let unlistenState: (() => void) | undefined;
+    let unlistenExpanded: (() => void) | undefined;
     void import('@tauri-apps/api/event').then(async ({ listen }) => {
-      const fn = await listen<OverlaySyncedState>('vk-overlay-state', (ev) => {
+      const fnState = await listen<OverlaySyncedState>('vk-overlay-state', (ev) => {
         setSyncedState(ev.payload);
         if (ev.payload.theme) {
           document.documentElement.setAttribute('data-theme', ev.payload.theme);
         }
       });
+      const fnExpanded = await listen<boolean>('vk-overlay-expanded', (ev) => {
+        setExpanded(Boolean(ev.payload));
+      });
       if (cancelled) {
-        fn();
+        fnState();
+        fnExpanded();
       } else {
-        unlisten = fn;
+        unlistenState = fnState;
+        unlistenExpanded = fnExpanded;
       }
     });
     return () => {
       cancelled = true;
-      unlisten?.();
+      unlistenState?.();
+      unlistenExpanded?.();
     };
   }, [isRemoteOverlay]);
 
@@ -233,6 +244,14 @@ export function FloatingPill({
     const el = pillListRef.current;
     if (!expanded || !el || !pillStickBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
+  }, [expanded, recentSegmentsScrollKey]);
+
+  useEffect(() => {
+    const el = compactSubtitleRef.current;
+    if (expanded || !el) return;
+    if (compactStickBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [expanded, recentSegmentsScrollKey]);
 
   useEffect(() => {
@@ -339,16 +358,22 @@ export function FloatingPill({
     ? { borderRadius: 20 }
     : {
         borderRadius: expanded ? 22 : 24,
-        width: fullWidth ? '100%' : 'min(28.5rem, 92vw)',
+        width: fullWidth ? '100%' : 'min(32.5rem, 92vw)',
       };
+
+  const handleCompactSubtitleScroll = () => {
+    const el = compactSubtitleRef.current;
+    if (!el) return;
+    compactStickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 16;
+  };
 
   const innerContent = (
     <>
-      {/* 顶部栏：放大态显示波形与控制，缩小态呈现 2 行动态双语/原文字幕条 */}
+      {/* 顶部栏：放大态显示波形与控制，缩小态呈现多行可滚动动态双语/原文字幕条 */}
       <div
         onPointerDown={handleDragPointerDown}
         className={`flex items-center justify-between gap-2.5 px-3.5 ${
-          expanded ? 'py-2.5' : 'py-2 min-h-[72px]'
+          expanded ? 'py-2.5' : 'py-2 min-h-[88px]'
         } ${isStandaloneWindow ? 'cursor-grab active:cursor-grabbing' : ''}`}
       >
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -367,13 +392,9 @@ export function FloatingPill({
               }}
             />
             <span
-              className="font-mono text-xs font-semibold tabular-nums shrink-0"
+              className="font-mono text-[13px] font-semibold tabular-nums shrink-0"
               style={nearLimit ? { color: 'var(--vk-orange)' } : undefined}
-              title={
-                nearLimit
-                  ? '已连续录音超过 2 小时，请留意磁盘剩余空间（触及设备上限将自动安全保存）'
-                  : '无固定时长上限，超 2 小时将提醒留意磁盘空间'
-              }
+              title={nearLimit ? '已连续录音超 2 小时，请留意磁盘剩余空间' : undefined}
             >
               {formatTimestamp(recordingDurationMs)}
             </span>
@@ -388,57 +409,57 @@ export function FloatingPill({
               compact
             />
           ) : compactSubtitle ? (
-            compactSubtitle.translation ? (
-              <div
-                className="min-w-0 flex-1 flex flex-col justify-center gap-0.5"
-                title={`${compactSubtitle.speakerLabel}：${compactSubtitle.text}\n${compactSubtitle.translation}`}
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
+            <div
+              ref={compactSubtitleRef}
+              onScroll={handleCompactSubtitleScroll}
+              className="min-w-0 flex-1 max-h-[76px] overflow-y-auto overscroll-contain pr-1"
+            >
+              {compactSubtitle.translation ? (
+                <div className="flex flex-col justify-center gap-0.5">
+                  <div className="flex items-start gap-1.5 min-w-0">
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0 mt-[7px]"
+                      style={{
+                        background: getSpeakerDotColor(compactSubtitle.speakerRole),
+                      }}
+                    />
+                    <span
+                      className={`text-[13.5px] font-medium leading-[1.42] break-words ${
+                        compactSubtitle.isLive ? 'opacity-80' : ''
+                      }`}
+                      style={{ color: 'var(--vk-text-primary)' }}
+                    >
+                      {compactSubtitle.text}
+                    </span>
+                  </div>
+                  <div
+                    className={`text-[13px] font-semibold leading-[1.42] pl-3 break-words ${
+                      compactSubtitle.isLive ? 'opacity-85' : ''
+                    }`}
+                    style={{ color: 'var(--vk-indigo)' }}
+                  >
+                    {compactSubtitle.translation}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-start gap-1.5 min-w-0">
                   <span
-                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    className="w-1.5 h-1.5 rounded-full shrink-0 mt-[7px]"
                     style={{
                       background: getSpeakerDotColor(compactSubtitle.speakerRole),
                     }}
                   />
                   <span
-                    className={`truncate text-[12px] font-medium leading-[1.35] ${
-                      compactSubtitle.isLive ? 'opacity-80' : ''
+                    className={`text-[13.5px] font-medium leading-[1.45] break-words ${
+                      compactSubtitle.isLive ? 'opacity-85' : ''
                     }`}
                     style={{ color: 'var(--vk-text-primary)' }}
                   >
                     {compactSubtitle.text}
                   </span>
                 </div>
-                <div
-                  className={`truncate text-[12px] font-semibold leading-[1.35] pl-3 ${
-                    compactSubtitle.isLive ? 'opacity-85' : ''
-                  }`}
-                  style={{ color: 'var(--vk-indigo)' }}
-                >
-                  {compactSubtitle.translation}
-                </div>
-              </div>
-            ) : (
-              <div
-                className="min-w-0 flex-1 flex items-start gap-1.5"
-                title={`${compactSubtitle.speakerLabel}：${compactSubtitle.text}`}
-              >
-                <span
-                  className="w-1.5 h-1.5 rounded-full shrink-0 mt-[6px]"
-                  style={{
-                    background: getSpeakerDotColor(compactSubtitle.speakerRole),
-                  }}
-                />
-                <span
-                  className={`line-clamp-2 text-[12px] font-medium leading-[1.38] ${
-                    compactSubtitle.isLive ? 'opacity-85' : ''
-                  }`}
-                  style={{ color: 'var(--vk-text-primary)' }}
-                >
-                  {compactSubtitle.text}
-                </span>
-              </div>
-            )
+              )}
+            </div>
           ) : (
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <WaveformVisualizer
@@ -449,7 +470,7 @@ export function FloatingPill({
                 compact
               />
               <span
-                className="text-[11px] truncate"
+                className="text-xs truncate"
                 style={{ color: 'var(--vk-text-tertiary)' }}
               >
                 {liveTranslateEnabled ? '等待双语实时字幕…' : '等待实时字幕…'}
@@ -480,9 +501,9 @@ export function FloatingPill({
               style={{ background: 'var(--vk-red)' }}
               title={
                 isImportingAudio
-                  ? '正在导入音频文件，完成后可开始录音'
+                  ? '正在导入音频，请稍候'
                   : isRetranscribing
-                    ? '正在重新转写，完成后可开始录音'
+                    ? '正在重新转写，请稍候'
                     : '开始录音'
               }
               aria-label={
@@ -536,7 +557,7 @@ export function FloatingPill({
             aria-label={expanded ? '收起悬浮窗' : '展开字幕与翻译开关'}
             onClick={() => void handleToggleExpand()}
             className="vk-pressable p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10"
-            title={expanded ? '收起悬浮窗' : '展开字幕与翻译开关'}
+            title={expanded ? '收起' : '展开字幕'}
           >
             {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </button>
@@ -597,7 +618,7 @@ export function FloatingPill({
                 type="button"
                 aria-pressed={liveSttEnabled}
                 onClick={() => void dispatchAction('toggle-stt')}
-                className="vk-pressable flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border"
+                className="vk-pressable flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[13px] font-medium border"
                 style={{
                   background: liveSttEnabled ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
                   color: liveSttEnabled ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
@@ -611,7 +632,7 @@ export function FloatingPill({
                 type="button"
                 aria-pressed={liveTranslateEnabled}
                 onClick={() => void dispatchAction('toggle-translate')}
-                className="vk-pressable flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border"
+                className="vk-pressable flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[13px] font-medium border"
                 style={{
                   background: liveTranslateEnabled ? 'var(--vk-indigo-soft)' : 'var(--vk-surface-subtle)',
                   color: liveTranslateEnabled ? 'var(--vk-indigo)' : 'var(--vk-text-secondary)',
@@ -628,7 +649,7 @@ export function FloatingPill({
                 className="mb-2 px-2.5 py-1.5 rounded-lg text-[11px]"
                 style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
               >
-                已连续录音超过 2 小时（约 230 MB/小时），请留意磁盘剩余空间；触及设备上限时将自动安全保存
+                已连续录音超 2 小时，请留意磁盘剩余空间
               </div>
             )}
 
@@ -651,12 +672,12 @@ export function FloatingPill({
                 onTouchMove={() => {
                   if (!pillStickBottomRef.current) schedulePillAutoReturn();
                 }}
-                className={`${isPipWindow ? 'max-h-48' : 'max-h-36'} overflow-y-auto space-y-1.5 pr-1 text-xs`}
+                className={`${isPipWindow ? 'max-h-56' : 'max-h-52'} overflow-y-auto space-y-2 pr-1 text-[13.5px] leading-[1.48]`}
               >
                 {recentSegments.length === 0 && interimSegments.length === 0 ? (
                   <div className="py-4 text-center" style={{ color: 'var(--vk-text-tertiary)' }}>
                     {liveSttEnabled || liveTranslateEnabled
-                      ? '等待语音输入，实时字幕将自动浮现…'
+                      ? '等待说话，字幕将自动出现…'
                       : '仅录音中（未开启实时字幕）'}
                   </div>
                 ) : (
@@ -677,7 +698,7 @@ export function FloatingPill({
                         </span>
                         <span>{seg.text}</span>
                         {liveTranslateEnabled && seg.translation && (
-                          <div className="mt-0.5 text-[11px]" style={{ color: 'var(--vk-text-secondary)' }}>
+                          <div className="mt-1 text-[13px] leading-[1.45]" style={{ color: 'var(--vk-text-secondary)' }}>
                             → {seg.translation}
                           </div>
                         )}
@@ -702,7 +723,7 @@ export function FloatingPill({
                         </span>
                         <span className="opacity-85">{interim.text}</span>
                         {liveTranslateEnabled && interim.translation && (
-                          <div className="mt-0.5 text-[11px] opacity-85" style={{ color: 'var(--vk-text-secondary)' }}>
+                          <div className="mt-1 text-[13px] leading-[1.45] opacity-85" style={{ color: 'var(--vk-text-secondary)' }}>
                             → {interim.translation}
                           </div>
                         )}

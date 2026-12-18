@@ -270,7 +270,9 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(support.prompt).toContain('===========');
     expect(support.prompt).toContain('由我方提出的排查/讨论过程');
     expect(support.prompt).toContain('避免使用“确认/确定”');
-    expect(support.prompt).toContain('对对方的称号为您、您们');
+    expect(support.prompt).toContain('对对方统一称呼为您、您们');
+    expect(support.prompt).toContain('docs.azure.cn');
+    expect(support.prompt).toContain('[[KEYFRAME:#1]]');
     expect(support.prompt).toContain('官方文档');
     expect(support.prompt).toContain('提醒删除或提醒收费');
 

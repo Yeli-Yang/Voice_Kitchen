@@ -199,7 +199,6 @@ export function TemplatesView() {
               onClick={handleResetBuiltin}
               className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border"
               style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
-              title="恢复默认内置模板"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               恢复默认

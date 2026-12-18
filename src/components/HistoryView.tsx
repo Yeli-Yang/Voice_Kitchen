@@ -332,7 +332,7 @@ export function HistoryView() {
               color: 'var(--vk-red)',
               background: 'var(--vk-surface-solid)',
             }}
-            title={clearableSessions.length === 0 ? '暂无可清空的历史录音' : '清空全部可删除的历史录音'}
+            title={clearableSessions.length === 0 ? '暂无可清空的记录' : undefined}
           >
             <Trash2 className="w-3.5 h-3.5" />
             清空历史
@@ -422,7 +422,10 @@ export function HistoryView() {
 
       {audioUrl && (
         <div className="vk-glass-chrome rounded-2xl px-4 py-2.5 flex items-center gap-3">
-          <span className="text-xs font-medium shrink-0 max-w-[180px] truncate">
+          <span
+            className="text-xs font-medium shrink-0 max-w-[180px] truncate"
+            title={sessions.find((s) => s.id === playingId)?.title}
+          >
             正在回放：{sessions.find((s) => s.id === playingId)?.title}
           </span>
           <audio controls autoPlay src={audioUrl} className="w-full h-8" />
@@ -510,6 +513,7 @@ export function HistoryView() {
                             setActiveSessionId(session.id);
                             setActiveTab('studio');
                           }}
+                          title={session.title}
                           className="text-sm font-semibold hover:underline truncate"
                         >
                           {session.title}
@@ -522,7 +526,7 @@ export function HistoryView() {
                           }}
                           className="vk-pressable p-1 rounded-lg opacity-60 hover:opacity-100"
                           aria-label="重命名会话"
-                          title="重命名会话"
+                          title="重命名"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
@@ -585,16 +589,16 @@ export function HistoryView() {
                     style={{ borderColor: 'var(--vk-border)' }}
                     title={
                       recordingStatus !== 'idle'
-                        ? '请先停止录音后再重新转写'
+                        ? '停止录音后可重新转写'
                         : importingAudio
-                          ? '正在导入音频文件，完成后可重新转写'
+                          ? '导入完成后可重新转写'
                           : !caps.sttReady
-                            ? '请先启用并配置 STT 服务'
+                            ? '请先配置语音识别服务'
                             : retranscribingSessionId
                               ? '正在重新转写，请稍候'
                               : summarizingSessionId === session.id
-                                ? '正在生成总结，完成后可重新转写'
-                                : '使用当前 STT 按双声道重新转写'
+                                ? '总结完成后可重新转写'
+                                : undefined
                     }
                   >
                     <RefreshCw
@@ -641,7 +645,7 @@ export function HistoryView() {
                         setActiveSessionId(session.id);
                         setActiveTab('summary');
                       }}
-                      title={recordingStatus !== 'idle' ? '停止录音后可生成总结' : '前往总结工坊'}
+                      title={recordingStatus !== 'idle' ? '停止录音后可总结' : undefined}
                       className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1 disabled:opacity-40"
                       style={{ borderColor: 'var(--vk-accent)', color: 'var(--vk-accent)' }}
                     >
@@ -657,8 +661,8 @@ export function HistoryView() {
                     aria-label={`删除 ${session.title}`}
                     title={
                       protectedIds.has(session.id)
-                        ? '录制/转写/总结进行中禁止删除'
-                        : '删除记录（5 秒内可撤销）'
+                        ? '进行中暂不可删除'
+                        : '删除（5 秒内可撤销）'
                     }
                   >
                     <Trash2 className="w-4 h-4" />

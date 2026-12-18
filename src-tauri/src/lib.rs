@@ -57,11 +57,13 @@ fn set_overlay_visible(
 ) -> Result<(), String> {
     if let Some(overlay) = app.get_webview_window("overlay") {
         if visible {
-            let default_h = if expanded { 320.0 } else { 76.0 };
-            let h = height_override.unwrap_or(default_h).clamp(76.0, 620.0);
-            let _ = overlay.set_size(Size::Logical(LogicalSize { width: 460.0, height: h }));
+            let default_h = if expanded { 360.0 } else { 96.0 };
+            let h = height_override.unwrap_or(default_h).clamp(96.0, 640.0);
+            let _ = overlay.set_size(Size::Logical(LogicalSize { width: 520.0, height: h }));
+            let _ = overlay.emit("vk-overlay-expanded", expanded);
             let _ = overlay.show();
         } else {
+            let _ = overlay.emit("vk-overlay-expanded", false);
             let _ = overlay.hide();
         }
     }

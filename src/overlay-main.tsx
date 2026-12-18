@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { MotionConfig } from 'motion/react';
 import './styles/apple-tokens.css';
 import { FloatingPill } from './components/FloatingPill';
+import { AppleTooltipHost } from './components/AppleTooltipHost';
 import { installGlobalErrorLogging } from './services/logger';
 
 installGlobalErrorLogging('overlay');
@@ -41,6 +42,7 @@ function OverlayRoot() {
   return (
     <div className="h-full w-full">
       <FloatingPill isStandaloneWindow />
+      <AppleTooltipHost />
     </div>
   );
 }

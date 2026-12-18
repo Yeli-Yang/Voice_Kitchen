@@ -84,10 +84,10 @@ export function StudioTopBar({
             onClick={() => onOpenSettings('stt')}
             title={
               sttDisplay.status === 'disabled'
-                ? 'STT 总开关已停用，点击前往开启'
+                ? '语音识别已停用，点击前往开启'
                 : sttDisplay.status === 'unconfigured'
-                  ? '尚未配置 STT 服务，点击前往配置'
-                  : '管理 STT 服务商'
+                  ? '尚未配置语音识别，点击前往设置'
+                  : undefined
             }
             className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap max-w-[270px]"
             style={{
@@ -121,10 +121,10 @@ export function StudioTopBar({
             onClick={() => onOpenSettings('ai')}
             title={
               aiDisplay.status === 'disabled'
-                ? 'Model 总开关已停用，点击前往开启'
+                ? '大模型已停用，点击前往开启'
                 : aiDisplay.status === 'unconfigured'
-                  ? '尚未配置 Model，点击前往配置'
-                  : '管理 Model 服务商'
+                  ? '尚未配置大模型，点击前往设置'
+                  : undefined
             }
             className="vk-pressable inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap max-w-[270px]"
             style={{
@@ -161,8 +161,8 @@ export function StudioTopBar({
             className="inline-flex items-center gap-1.5 text-xs"
             title={
               recordingStatus !== 'idle'
-                ? '录音中切换源语言仅对后续切片生效；流式 STT 需重新开始录音生效'
-                : '默认自动识别中/英/意/日及多语混说；与目标语言一致的句子会自动跳过翻译'
+                ? '录音中切换仅对后续语音生效'
+                : '默认自动识别多语混说；与目标语言相同时自动跳过翻译'
             }
           >
             <span className="vk-text-secondary font-medium shrink-0">源：</span>
