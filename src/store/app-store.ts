@@ -508,6 +508,7 @@ export const useAppStore = create<AppState>()(
         liveStreamingSttEnabled: true,
         filterFillerWords: true,
         liveRefinementEnabled: true,
+        liveRefinementAudioEnabled: true,
         liveTranslateEnabled: false,
         sourceLanguage: 'auto',
         targetLanguage: 'zh-CN',
@@ -742,6 +743,13 @@ export const useAppStore = create<AppState>()(
                 }
               }
               if (hasUserEdited || matchedIndices.length !== op.replaceIds.length) {
+                continue;
+              }
+              // 仅允许物理相邻切片合并，杜绝跨过中间插话导致说话顺序错乱
+              const isContiguous = matchedIndices.every(
+                (idx, pos) => pos === 0 || idx === matchedIndices[pos - 1] + 1,
+              );
+              if (!isContiguous) {
                 continue;
               }
               const firstIdx = matchedIndices[0];

@@ -26,8 +26,10 @@ import { filterSttFillerWords } from './stt/filler-filter';
 import {
   clearLiveRefinement,
   flushLiveRefinement,
+  hasAudioMultimodalRefiner,
   scheduleLiveRefinement,
 } from './recording/live-refiner';
+import { pushRefinementPcmFrame } from './recording/pcm-ring-buffer';
 import { AzureDualStreamSession } from './stt/azure-stream';
 import {
   LocalWhisperStreamSession,
@@ -867,6 +869,7 @@ export async function startRecordingSession(): Promise<void> {
       caps.sttReady &&
       (isAzurePrimary || isLocalWhisperPrimary || isQwenAsrPrimary) &&
       (store.settings.liveStreamingSttEnabled ?? true);
+    const shouldEnableAudioRefinementPcm = hasAudioMultimodalRefiner(store, bridge.isDesktop);
 
     const initialEchoGateEnabled =
       bridge.isDesktop && store.settings.captureMicAudio && store.settings.captureSystemAudio;
@@ -878,7 +881,7 @@ export async function startRecordingSession(): Promise<void> {
       captureMic: store.settings.captureMicAudio,
       captureSystem: store.settings.captureSystemAudio,
       echoGateEnabled: initialEchoGateEnabled,
-      streamPcmEnabled: shouldUseStreamingStt,
+      streamPcmEnabled: shouldUseStreamingStt || shouldEnableAudioRefinementPcm,
       onEchoGateChange: (enabled) => {
         latestEchoGateEnabled = enabled;
         activeSttStream?.setEchoGateEnabled(enabled);
@@ -898,6 +901,9 @@ export async function startRecordingSession(): Promise<void> {
       },
       onPcmFrame: (frame) => {
         activeSttStream?.pushPcm(frame.micSamples, frame.sysSamples, frame.timestampMs);
+        if (shouldEnableAudioRefinementPcm) {
+          pushRefinementPcmFrame(sessionId, frame.micSamples, frame.sysSamples, frame.timestampMs);
+        }
       },
       onChunk: (chunk) => {
         const ch = chunk.channel === 'sys' ? 'sys' : chunk.channel === 'mic' ? 'mic' : null;

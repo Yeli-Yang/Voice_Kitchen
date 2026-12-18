@@ -27,7 +27,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultModel: 'gpt-4o-mini',
     requiresKey: true,
     docsUrl: 'https://platform.openai.com/api-keys',
-    multimodalModelHint: '仅 audio 系列模型（如 gpt-4o-audio-preview / gpt-4o-mini-audio-preview）支持直传 MP3 / WAV 音频；gpt-4o / gpt-4.1 为纯文本。',
+    multimodalModelHint: '仅 audio 系列模型（如 gpt-4o-audio-preview / gpt-4o-mini-audio-preview）支持音频多模态（慢轨原声校准）；gpt-4o / gpt-4.1 为纯文本。',
   },
   {
     id: 'gemini',
@@ -39,7 +39,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultModel: 'gemini-2.5-flash',
     requiresKey: true,
     docsUrl: 'https://aistudio.google.com/apikey',
-    multimodalModelHint: 'Gemini 2.5 / 2.0 系列原生支持音频多模态直传（MP3 / WAV）。',
+    multimodalModelHint: 'Gemini 2.5 / 2.0 系列原生支持音频多模态（可用于慢轨原声校准与实时音频翻译）。',
   },
   {
     id: 'claude',
@@ -111,7 +111,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultModel: 'voxtral-small-latest',
     requiresKey: true,
     docsUrl: 'https://console.mistral.ai/api-keys',
-    multimodalModelHint: '仅 voxtral-small-latest / voxtral-mini-latest 支持音频直传；mistral-large 等为纯文本。',
+    multimodalModelHint: '仅 voxtral-small-latest / voxtral-mini-latest 支持音频多模态；mistral-large 等为纯文本。',
   },
   {
     id: 'wanwu',
@@ -123,7 +123,7 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     defaultModel: 'gpt-4o',
     requiresKey: true,
     allowMultimodalToggle: true,
-    multimodalModelHint: '按实际所选模型决定是否支持音频直传；如模型支持，可开启下方「支持音频多模态」开关。',
+    multimodalModelHint: '按实际所选模型决定是否支持音频多模态（慢轨原声校准）；如模型支持，可开启下方「支持音频多模态」开关。',
   },
   {
     id: 'ollama',
