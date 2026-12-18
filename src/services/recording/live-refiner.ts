@@ -19,22 +19,50 @@ import {
 
 const TERMINAL_PUNCTUATION_RE = /[。！？.!?…]+["'”’）)]*\s*$/;
 
-const MIN_BATCH_SEGMENTS = 6;
-const MAX_BATCH_SEGMENTS = 10;
-const BOUNDARY_WAIT_MS = 4_500;
-const SLOW_SPEAKER_MAX_WAIT_MS = 22_000;
+const MIN_BATCH_SEGMENTS = 4;
+const MAX_BATCH_SEGMENTS = 6;
+const MAX_BACKLOG_SEGMENTS = MAX_BATCH_SEGMENTS * 3;
+const MAX_SEGMENT_ATTEMPTS = 2;
+const REFINE_REQUEST_TIMEOUT_MS = 25_000;
+const BOUNDARY_WAIT_MS = 3_500;
+const SLOW_SPEAKER_MAX_WAIT_MS = 15_000;
 const CONTEXT_WINDOW_LIMIT = 3;
 /** 整批待精修有效字数不足此阈值（如“好的”“收到”）时跳过原声 MP3 编码与上传，直接纯文本精修省 Token */
 const MIN_AUDIO_REFINE_CHARS = 12;
+
+export interface RefinedRetranslateItem {
+  segmentId: string;
+  text: string;
+  startMs: number;
+}
+
+export type OnRefinedRetranslate = (
+  sessionId: string,
+  items: RefinedRetranslateItem[],
+) => void;
 
 interface SessionRefineState {
   timer: ReturnType<typeof setTimeout> | null;
   inFlight: boolean;
   oldestUnrefinedAt: number;
   rerunRequested: boolean;
+  /** 本次会话中已多次失败或被模型漏掉/校验拒掉的切片 ID，跳过以避免队头死锁卡死后续整场精修 */
+  skippedIds: Set<string>;
+  /** 记录每条切片参与精修的尝试次数 */
+  attemptsById: Map<string, number>;
 }
 
 const sessionStates = new Map<string, SessionRefineState>();
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
 
 function getOrCreateState(sessionId: string): SessionRefineState {
   let st = sessionStates.get(sessionId);
@@ -44,6 +72,8 @@ function getOrCreateState(sessionId: string): SessionRefineState {
       inFlight: false,
       oldestUnrefinedAt: 0,
       rerunRequested: false,
+      skippedIds: new Set<string>(),
+      attemptsById: new Map<string, number>(),
     };
     sessionStates.set(sessionId, st);
   }
@@ -117,19 +147,32 @@ export function selectRefinementAudioTrack(
 
 /**
  * 提取会话末尾连续待精修切片及其紧邻的已精修上文。
- * 若中间夹杂用户手动编辑过的切片，仅从其后开始精修，绝不跨越修改用户内容。
+ * - 若中间夹杂用户手动编辑过的切片或已跳过切片，仅从其后开始精修，绝不跨越修改用户内容或死磕毒切片；
+ * - 若因网络断连积压超过 20 句，自动快进至最新 20 句，确保慢轨始终紧跟实时语音与 75 秒原声窗。
  */
-export function selectRefinementWindow(segments: TranscriptSegment[]): {
+export function selectRefinementWindow(
+  segments: TranscriptSegment[],
+  skippedIds?: ReadonlySet<string>,
+): {
   contextSegments: TranscriptSegment[];
   targetSegments: TranscriptSegment[];
 } {
   let startIdx = segments.length;
   for (let i = segments.length - 1; i >= 0; i--) {
     const seg = segments[i];
-    if (seg.speakerId === 'system' || seg.refined || seg.userEdited) {
+    if (
+      seg.speakerId === 'system' ||
+      seg.refined ||
+      seg.userEdited ||
+      skippedIds?.has(seg.id)
+    ) {
       break;
     }
     startIdx = i;
+  }
+
+  if (segments.length - startIdx > MAX_BACKLOG_SEGMENTS) {
+    startIdx = segments.length - MAX_BACKLOG_SEGMENTS;
   }
 
   const targetSegments = segments.slice(startIdx).slice(0, MAX_BATCH_SEGMENTS);
@@ -175,6 +218,7 @@ async function runRefinementPass(
   sessionId: string,
   flushAll: boolean,
   onPersist?: (sessionId: string) => void,
+  onRetranslate?: OnRefinedRetranslate,
 ): Promise<void> {
   const st = getOrCreateState(sessionId);
   if (st.inFlight) {
@@ -196,7 +240,10 @@ async function runRefinementPass(
   const session = state.sessions.find((s) => s.id === sessionId);
   if (!session) return;
 
-  const { contextSegments, targetSegments } = selectRefinementWindow(session.segments);
+  const { contextSegments, targetSegments } = selectRefinementWindow(
+    session.segments,
+    st.skippedIds,
+  );
   if (targetSegments.length === 0) {
     st.oldestUnrefinedAt = 0;
     return;
@@ -208,13 +255,15 @@ async function runRefinementPass(
   st.inFlight = true;
   st.rerunRequested = false;
 
+  for (const seg of targetSegments) {
+    st.attemptsById.set(seg.id, (st.attemptsById.get(seg.id) ?? 0) + 1);
+  }
+
   try {
     const glossaryEntries = resolveActiveGlossaryEntries({
       glossaryGroups: state.settings.glossaryGroups,
     });
-    const translateTo = state.settings.liveTranslateEnabled
-      ? state.settings.targetLanguage
-      : undefined;
+    const liveTranslateEnabled = state.settings.liveTranslateEnabled;
 
     const audioEnabled = state.settings.liveRefinementAudioEnabled ?? true;
     const totalTargetChars = targetSegments.reduce(
@@ -248,45 +297,109 @@ async function runRefinementPass(
       }
     }
 
-    const { result: items } = await executeFailoverChain({
-      items: aiChain,
-      getLabel: (item) => item.name,
-      run: (item) =>
-        refineTranscriptWindow(
-          {
-            providerId: item.baseId,
-            config: item.config,
-            bridge,
-            allowThinking: false,
-          },
-          {
-            contextSegments,
-            targetSegments,
-            targetLanguage: translateTo,
-            glossaryEntries,
-            flushAll,
-            audio: audioEnabled && item.aiMultimodal ? encodedAudio : undefined,
-          },
-        ),
-    });
+    const { result: items } = await withTimeout(
+      executeFailoverChain({
+        items: aiChain,
+        getLabel: (item) => item.name,
+        run: (item) =>
+          refineTranscriptWindow(
+            {
+              providerId: item.baseId,
+              config: item.config,
+              bridge,
+              allowThinking: false,
+            },
+            {
+              contextSegments,
+              targetSegments,
+              // 慢轨专注原声合句纠错，不输出 translation（输出 Token 减半、速度翻倍）；仅改动/合句条目异步交给快译队列重翻
+              targetLanguage: undefined,
+              glossaryEntries,
+              flushAll,
+              audio: audioEnabled && item.aiMultimodal ? encodedAudio : undefined,
+            },
+          ),
+      }),
+      REFINE_REQUEST_TIMEOUT_MS,
+      '慢轨精修请求超时',
+    );
 
+    const prevById = new Map(targetSegments.map((s) => [s.id, s]));
     const operations = items.map((item) => ({
       replaceIds: item.sourceIds,
       text: item.text,
-      translation: translateTo ? item.translation : undefined,
       markRefined: flushAll ? true : !item.pendingTail,
     }));
 
     if (operations.length > 0) {
       useAppStore.getState().applySegmentRefinement(sessionId, operations);
       onPersist?.(sessionId);
+
+      if (liveTranslateEnabled && onRetranslate) {
+        const changedForRetranslate: RefinedRetranslateItem[] = [];
+        for (const op of operations) {
+          const anchor = prevById.get(op.replaceIds[0]);
+          if (!anchor) continue;
+          const merged = op.replaceIds.length > 1;
+          const textChanged = op.text.trim() !== anchor.text.trim();
+          if (merged || textChanged) {
+            changedForRetranslate.push({
+              segmentId: anchor.id,
+              text: op.text.trim(),
+              startMs: anchor.startMs,
+            });
+          }
+        }
+        if (changedForRetranslate.length > 0) {
+          onRetranslate(sessionId, changedForRetranslate);
+        }
+      }
     }
 
-    // 重置未精修计时起点
+    // 防队头死锁：被模型漏掉、被防跨人/防乱序拦截、或多次仍未定稿的切片超过重试上限后自动跳过，确保后续字幕持续精修
+    const pendingTailIds = new Set<string>(
+      !flushAll
+        ? items.filter((item) => item.pendingTail).flatMap((item) => item.sourceIds)
+        : [],
+    );
     const afterSession = useAppStore.getState().sessions.find((s) => s.id === sessionId);
-    const remaining = afterSession ? selectRefinementWindow(afterSession.segments).targetSegments : [];
+    const afterById = new Map((afterSession?.segments ?? []).map((s) => [s.id, s]));
+    for (const seg of targetSegments) {
+      const updated = afterById.get(seg.id);
+      if (!updated || updated.refined) {
+        st.attemptsById.delete(seg.id);
+        continue;
+      }
+      if (pendingTailIds.has(seg.id)) {
+        // 合法的未说完句尾留到下一批合并，但仍受最大尝试次数兜底防永久滞留
+        if ((st.attemptsById.get(seg.id) ?? 0) >= MAX_SEGMENT_ATTEMPTS + 1) {
+          st.skippedIds.add(seg.id);
+          st.attemptsById.delete(seg.id);
+        }
+        continue;
+      }
+      if ((st.attemptsById.get(seg.id) ?? 0) >= MAX_SEGMENT_ATTEMPTS) {
+        st.skippedIds.add(seg.id);
+        st.attemptsById.delete(seg.id);
+      }
+    }
+
+    // 重置未精修计时起点；若后方仍有完整批次积压则立刻继续推进
+    const remaining = afterSession
+      ? selectRefinementWindow(afterSession.segments, st.skippedIds).targetSegments
+      : [];
     st.oldestUnrefinedAt = remaining.length > 0 ? Date.now() : 0;
+    if (!flushAll && remaining.length >= MAX_BATCH_SEGMENTS) {
+      st.rerunRequested = true;
+    }
   } catch (err) {
+    // 单批连续失败达上限后跳过该批队头，绝不因单点失败锁死后续整场精修
+    for (const seg of targetSegments) {
+      if ((st.attemptsById.get(seg.id) ?? 0) >= MAX_SEGMENT_ATTEMPTS) {
+        st.skippedIds.add(seg.id);
+        st.attemptsById.delete(seg.id);
+      }
+    }
     // 精修失败绝不影响原始 STT 草稿与快译
     logWarn('summary', `Live transcript refinement skipped: ${err instanceof Error ? err.message : String(err)}`, {
       event: 'stt.refine_skipped',
@@ -296,7 +409,7 @@ async function runRefinementPass(
     st.inFlight = false;
     if (st.rerunRequested) {
       st.rerunRequested = false;
-      scheduleLiveRefinement(sessionId, onPersist);
+      scheduleLiveRefinement(sessionId, onPersist, onRetranslate);
     }
   }
 }
@@ -304,6 +417,7 @@ async function runRefinementPass(
 export function scheduleLiveRefinement(
   sessionId: string,
   onPersist?: (sessionId: string) => void,
+  onRetranslate?: OnRefinedRetranslate,
 ): void {
   const state = useAppStore.getState();
   if (!(state.settings.liveRefinementEnabled ?? true)) return;
@@ -314,7 +428,7 @@ export function scheduleLiveRefinement(
   if (!session) return;
 
   const st = getOrCreateState(sessionId);
-  const { targetSegments } = selectRefinementWindow(session.segments);
+  const { targetSegments } = selectRefinementWindow(session.segments, st.skippedIds);
   if (targetSegments.length === 0) {
     clearTimer(st);
     st.oldestUnrefinedAt = 0;
@@ -326,7 +440,7 @@ export function scheduleLiveRefinement(
 
   if (shouldTriggerRefinementNow(targetSegments, st.oldestUnrefinedAt)) {
     clearTimer(st);
-    void runRefinementPass(sessionId, false, onPersist);
+    void runRefinementPass(sessionId, false, onPersist, onRetranslate);
     return;
   }
 
@@ -338,19 +452,20 @@ export function scheduleLiveRefinement(
   clearTimer(st);
   st.timer = setTimeout(() => {
     st.timer = null;
-    void runRefinementPass(sessionId, false, onPersist);
+    void runRefinementPass(sessionId, false, onPersist, onRetranslate);
   }, delayMs);
 }
 
 export async function flushLiveRefinement(
   sessionId: string,
   onPersist?: (sessionId: string) => void,
+  onRetranslate?: OnRefinedRetranslate,
 ): Promise<void> {
   const st = sessionStates.get(sessionId);
   if (st) {
     clearTimer(st);
   }
-  await runRefinementPass(sessionId, true, onPersist);
+  await runRefinementPass(sessionId, true, onPersist, onRetranslate);
   sessionStates.delete(sessionId);
   clearRefinementPcmBuffer(sessionId);
 }

@@ -132,7 +132,7 @@ export function sliceRefinementMonoPcm(
 }
 
 /**
- * 将指定时间窗的原始语音直接切片并压码为 32kbps 单声道 MP3（15 秒仅 ~60KB，耗时 <50ms）。
+ * 将指定时间窗的原始语音直接切片并压码为 16kbps 单声道 MP3（15 秒仅 ~30KB，耗时 <30ms，保留清晰语音与左右独立声道）。
  */
 export async function sliceRefinementMp3(
   sessionId: string,
@@ -142,7 +142,7 @@ export async function sliceRefinementMp3(
 ): Promise<{ bytes: Uint8Array; durationMs: number; track: RefinementAudioTrack } | null> {
   const pcm = sliceRefinementMonoPcm(sessionId, startMs, endMs, track);
   if (!pcm) return null;
-  const bytes = await encodeMono16kPcmToMp3(pcm, 32);
+  const bytes = await encodeMono16kPcmToMp3(pcm, 16);
   return {
     bytes,
     durationMs: Math.round((pcm.length / SAMPLE_RATE) * 1000),

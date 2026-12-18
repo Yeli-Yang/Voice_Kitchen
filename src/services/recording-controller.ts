@@ -28,6 +28,7 @@ import {
   flushLiveRefinement,
   hasAudioMultimodalRefiner,
   scheduleLiveRefinement,
+  type RefinedRetranslateItem,
 } from './recording/live-refiner';
 import { pushRefinementPcmFrame } from './recording/pcm-ring-buffer';
 import { AzureDualStreamSession } from './stt/azure-stream';
@@ -199,7 +200,7 @@ function commitFinalizedSttResult(params: {
         startMs: prevSeg.startMs,
       });
     }
-    scheduleLiveRefinement(params.sessionId, schedulePersistSession);
+    scheduleLiveRefinement(params.sessionId, schedulePersistSession, enqueueRefinedRetranslations);
     return;
   }
 
@@ -227,7 +228,27 @@ function commitFinalizedSttResult(params: {
       startMs: seg.startMs,
     });
   }
-  scheduleLiveRefinement(params.sessionId, schedulePersistSession);
+  scheduleLiveRefinement(params.sessionId, schedulePersistSession, enqueueRefinedRetranslations);
+}
+
+function enqueueRefinedRetranslations(
+  sessionId: string,
+  items: RefinedRetranslateItem[],
+): void {
+  const state = useAppStore.getState();
+  if (!state.settings.liveTranslateEnabled) return;
+  const bridge = getPlatformBridge();
+  const aiChain = getEffectiveAiChain(state, bridge.isDesktop);
+  const headAi = aiChain[0];
+  if (!headAi || headAi.baseId === 'claude-code-mcp') return;
+  for (const item of items) {
+    enqueueTranslateJob({
+      sessionId,
+      segmentId: item.segmentId,
+      text: item.text,
+      startMs: item.startMs,
+    });
+  }
 }
 
 const chunkQueue: PlatformAudioChunkEvent[] = [];
@@ -1179,7 +1200,7 @@ export async function pauseRecordingSession(): Promise<void> {
   runtime.setRecordingStatus('paused');
   const activeId = currentRecordingSessionId || runtime.recordingSessionId;
   if (activeId) {
-    void flushLiveRefinement(activeId, schedulePersistSession).catch(() => {});
+    void flushLiveRefinement(activeId, schedulePersistSession, enqueueRefinedRetranslations).catch(() => {});
   }
 }
 
@@ -1359,7 +1380,7 @@ export async function stopRecordingSession(options?: {
     }
 
     if (targetSessionId) {
-      await flushLiveRefinement(targetSessionId, schedulePersistSession).catch(() => {});
+      await flushLiveRefinement(targetSessionId, schedulePersistSession, enqueueRefinedRetranslations).catch(() => {});
       clearLiveRefinement(targetSessionId);
       const latestSession = useAppStore.getState().sessions.find((s) => s.id === targetSessionId);
       if (latestSession) {
