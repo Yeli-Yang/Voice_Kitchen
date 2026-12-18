@@ -10,8 +10,8 @@ use std::sync::atomic::Ordering as AtomicOrdering;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
-const GITHUB_LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest";
+const GITHUB_RELEASES_LIST_URL: &str =
+    "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases?per_page=20";
 const MAX_INSTALLER_BYTES: u64 = 400 * 1024 * 1024;
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -22,11 +22,38 @@ pub struct ReleaseAsset {
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct GithubLatestReleaseResponse {
+struct GithubReleaseResponse {
     tag_name: String,
     html_url: String,
     body: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
     assets: Vec<ReleaseAsset>,
+}
+
+fn is_vision_kitchen_release(release: &GithubReleaseResponse) -> bool {
+    if release.draft {
+        return false;
+    }
+    let tag_lower = release.tag_name.trim().to_ascii_lowercase();
+    let is_branch_tag = tag_lower.starts_with("v0.") || tag_lower.starts_with("0.");
+    if !is_branch_tag {
+        return false;
+    }
+    release.assets.iter().any(|a| {
+        let name = a.name.to_ascii_lowercase();
+        name.starts_with("visionkitchen") && name.ends_with(".exe")
+    })
+}
+
+fn select_vision_kitchen_release(
+    releases: &[GithubReleaseResponse],
+) -> Option<&GithubReleaseResponse> {
+    releases
+        .iter()
+        .filter(|r| is_vision_kitchen_release(r))
+        .max_by(|a, b| compare_versions(&a.tag_name, &b.tag_name))
 }
 
 #[derive(Clone, Serialize)]
@@ -273,7 +300,15 @@ pub fn select_release_asset(
     if target_os == "windows" {
         let picked = assets
             .iter()
-            .find(|a| a.name.to_ascii_lowercase().ends_with("x64-setup.exe"))
+            .find(|a| {
+                let lower = a.name.to_ascii_lowercase();
+                lower.starts_with("visionkitchen") && lower.ends_with("x64-setup.exe")
+            })
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with("x64-setup.exe"))
+            })
             .or_else(|| {
                 assets
                     .iter()
@@ -321,7 +356,7 @@ pub async fn check_github_release_update(
         .map_err(|e| format!("创建更新检查客户端失败: {e}"))?;
 
     let resp = client
-        .get(GITHUB_LATEST_RELEASE_URL)
+        .get(GITHUB_RELEASES_LIST_URL)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -335,17 +370,41 @@ pub async fn check_github_release_update(
         .text()
         .await
         .map_err(|e| format!("读取更新响应失败: {e}"))?;
-    let release: GithubLatestReleaseResponse = serde_json::from_str(&body_text)
+    let releases: Vec<GithubReleaseResponse> = serde_json::from_str(&body_text)
         .map_err(|e| format!("解析发布信息失败: {e}"))?;
 
-    let latest_clean = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
     let current_clean = current_version.trim().trim_start_matches(['v', 'V']).to_string();
+    let Some(release) = select_vision_kitchen_release(&releases) else {
+        logger::info(
+            "updater",
+            "update.checked",
+            "No Vision Kitchen channel release found yet",
+            Some(serde_json::json!({
+                "current": current_clean,
+                "channel": "vision-kitchen"
+            })),
+        );
+        return Ok(UpdateCheckResult {
+            has_update: false,
+            current_version: current_clean.clone(),
+            latest_version: current_clean,
+            release_url: "https://github.com/Yeli-Yang/Voice_Kitchen/releases".to_string(),
+            release_notes: String::new(),
+            asset_name: None,
+            download_url: None,
+            asset_size_bytes: None,
+            checksum_url: None,
+        });
+    };
+
+    let latest_clean = release.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
     let has_update = compare_versions(&latest_clean, &current_clean) == Ordering::Greater;
     logger::info(
         "updater",
         "update.checked",
-        "Checked GitHub latest release",
+        "Checked Vision Kitchen GitHub release channel",
         Some(serde_json::json!({
+            "channel": "vision-kitchen",
             "current": current_clean,
             "latest": latest_clean,
             "hasUpdate": has_update
@@ -366,8 +425,8 @@ pub async fn check_github_release_update(
         has_update,
         current_version: current_clean,
         latest_version: latest_clean,
-        release_url: release.html_url,
-        release_notes: release.body.unwrap_or_default(),
+        release_url: release.html_url.clone(),
+        release_notes: release.body.clone().unwrap_or_default(),
         asset_name: selected.as_ref().map(|x| x.0.clone()),
         download_url: selected.as_ref().map(|x| x.1.clone()),
         asset_size_bytes: selected.as_ref().map(|x| x.2),
@@ -753,5 +812,58 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  VoiceKitchen_1
         assert!(script.contains("C:\\Users\\O''Neil\\VisionKitchen\\vision-kitchen.exe"));
         assert!(script.contains("VisionKitchen\\vision-kitchen.exe"));
         assert!(script.contains("Start-Process -FilePath $exe"));
+    }
+
+    #[test]
+    fn isolates_vision_kitchen_release_channel_from_mainline() {
+        let releases = vec![
+            GithubReleaseResponse {
+                tag_name: "v1.4.10".into(),
+                html_url: "https://github.com/Yeli-Yang/Voice_Kitchen/releases/tag/v1.4.10".into(),
+                body: Some("mainline".into()),
+                draft: false,
+                assets: vec![ReleaseAsset {
+                    name: "VoiceKitchen_1.4.10_x64-setup.exe".into(),
+                    browser_download_url: "https://github.com/org/repo/vk1410.exe".into(),
+                    size: 100,
+                }],
+            },
+            GithubReleaseResponse {
+                tag_name: "v0.0.2".into(),
+                html_url: "https://github.com/Yeli-Yang/Voice_Kitchen/releases/tag/v0.0.2".into(),
+                body: Some("legacy pre-rebrand".into()),
+                draft: false,
+                assets: vec![ReleaseAsset {
+                    name: "VoiceKitchen_0.0.2_x64-setup.exe".into(),
+                    browser_download_url: "https://github.com/org/repo/vk002.exe".into(),
+                    size: 100,
+                }],
+            },
+            GithubReleaseResponse {
+                tag_name: "v0.0.3".into(),
+                html_url: "https://github.com/Yeli-Yang/Voice_Kitchen/releases/tag/v0.0.3".into(),
+                body: Some("vision kitchen".into()),
+                draft: false,
+                assets: vec![ReleaseAsset {
+                    name: "VisionKitchen_0.0.3_x64-setup.exe".into(),
+                    browser_download_url: "https://github.com/org/repo/vision003.exe".into(),
+                    size: 100,
+                }],
+            },
+            GithubReleaseResponse {
+                tag_name: "v0.0.4".into(),
+                html_url: "https://github.com/Yeli-Yang/Voice_Kitchen/releases/tag/v0.0.4".into(),
+                body: Some("draft".into()),
+                draft: true,
+                assets: vec![ReleaseAsset {
+                    name: "VisionKitchen_0.0.4_x64-setup.exe".into(),
+                    browser_download_url: "https://github.com/org/repo/vision004.exe".into(),
+                    size: 100,
+                }],
+            },
+        ];
+
+        let picked = select_vision_kitchen_release(&releases).expect("should pick v0.0.3");
+        assert_eq!(picked.tag_name, "v0.0.3");
     }
 }

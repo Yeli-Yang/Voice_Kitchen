@@ -2,6 +2,14 @@
 
 所有正式版本的变更记录均按发布标签倒序维护于此，GitHub Releases 页面会自动同步对应版本的更新内容。
 
+## v0.0.3 (2026-12-18)
+
+### Vision Kitchen 分支版本更新内容
+- **独立品牌与与主线并存安装**：
+  - 分支更名为 `vision-kitchen`，产品名称、窗口标题、托盘菜单、安装包名（`VisionKitchen_0.0.3_x64-setup.exe`）、应用标识（`com.visionkitchen.desktop`）、数据目录（`%APPDATA%\VisionKitchen`）与导出目录（`Documents\VisionKitchen Exports`）全部与主线 `Voice Kitchen` 彻底隔离，支持在同一台 Windows 上并存安装与运行；
+- **独立自动更新通道**：
+  - 应用内更新检查（Rust 桌面端 + Web 回落）改为独立筛选 `v0.*` 且包含 `VisionKitchen_*.exe` 资产的 Release，彻底避免误拉取主线 `Voice Kitchen v1.x` 正式版安装包。
+
 ## v0.0.2 (2026-12-17)
 
 ### 分支版本更新内容

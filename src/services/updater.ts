@@ -5,10 +5,10 @@ import { isTauriEnvironment } from './platform/platform-bridge';
 import { useRuntimeStore } from '../store/runtime-store';
 
 export const GITHUB_REPO_URL = 'https://github.com/Yeli-Yang/Voice_Kitchen';
-const GITHUB_LATEST_RELEASE_API =
-  'https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest';
-const DISMISS_STORAGE_KEY = 'voice-kitchen-dismissed-update-v1';
-const LAST_SEEN_VERSION_STORAGE_KEY = 'voice-kitchen-last-seen-version-v1';
+const GITHUB_RELEASES_LIST_API =
+  'https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases?per_page=20';
+const DISMISS_STORAGE_KEY = 'vision-kitchen-dismissed-update-v1';
+const LAST_SEEN_VERSION_STORAGE_KEY = 'vision-kitchen-last-seen-version-v1';
 const DISMISS_TTL_MS = 12 * 60 * 60 * 1000;
 
 export interface CompletedUpdateNotice {
@@ -53,7 +53,7 @@ export function compareSemver(a: string, b: string): number {
 }
 
 export function getCurrentAppVersion(): string {
-  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.2';
+  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.3';
 }
 
 export function getCurrentBuildTime(): string {
@@ -169,20 +169,37 @@ export async function checkForAppUpdate(): Promise<UpdateInfo> {
     // 忽略本地开发或静态站点无 version.json 情况
   }
 
-  // 若站点尚未同步最新代码，进一步比对 GitHub Releases 最新版本提示
+  // 若站点尚未同步最新代码，进一步比对 GitHub Releases 中的 Vision Kitchen 独立通道（v0.* + VisionKitchen 安装包）
   try {
-    const ghResp = await fetch(GITHUB_LATEST_RELEASE_API, {
+    const ghResp = await fetch(GITHUB_RELEASES_LIST_API, {
       headers: { Accept: 'application/vnd.github+json' },
       signal: AbortSignal.timeout(8000),
     });
     if (ghResp.ok) {
-      const gh = (await ghResp.json()) as {
+      const releases = (await ghResp.json()) as Array<{
         tag_name?: string;
         html_url?: string;
         body?: string;
-      };
-      const latestVersion = (gh.tag_name ?? '').trim().replace(/^[vV]/, '');
-      if (latestVersion && compareSemver(latestVersion, currentVersion) > 0) {
+        draft?: boolean;
+        assets?: Array<{ name?: string }>;
+      }>;
+      const visionReleases = Array.isArray(releases)
+        ? releases.filter((r) => {
+            if (r.draft) return false;
+            const tag = (r.tag_name ?? '').trim().toLowerCase();
+            if (!tag.startsWith('v0.') && !tag.startsWith('0.')) return false;
+            return Array.isArray(r.assets) && r.assets.some((a) => {
+              const name = (a.name ?? '').toLowerCase();
+              return name.startsWith('visionkitchen') && name.endsWith('.exe');
+            });
+          })
+        : [];
+      visionReleases.sort((a, b) =>
+        compareSemver((b.tag_name ?? '').trim(), (a.tag_name ?? '').trim()),
+      );
+      const gh = visionReleases[0];
+      const latestVersion = (gh?.tag_name ?? '').trim().replace(/^[vV]/, '');
+      if (gh && latestVersion && compareSemver(latestVersion, currentVersion) > 0) {
         return {
           hasUpdate: true,
           currentVersion,
