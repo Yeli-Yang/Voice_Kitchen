@@ -8,6 +8,7 @@ import {
 import {
   getRefinementAiChain,
   selectRefinementAudioTrack,
+  selectRefinementWindow,
 } from '../src/services/recording/live-refiner';
 import {
   buildRefinementPrompts,
@@ -172,5 +173,29 @@ describe('Slow-Track Audio-Grounded Live Refinement', () => {
     );
     // r1 + r2 is rejected because m1 sits between them; m1 is still accepted cleanly
     expect(parsed.map((item) => item.sourceIds)).toEqual([['m1']]);
+  });
+
+  it('skips poisoned segments in skippedIds and fast-forwards stale backlog beyond 20 segments', () => {
+    const makeSeg = (i: number, refined = false): TranscriptSegment => ({
+      id: `seg-${i}`,
+      speakerId: 'remote',
+      speakerLabel: '对方',
+      speakerRole: 'remote',
+      startMs: i * 3000,
+      endMs: i * 3000 + 2500,
+      text: `第 ${i} 句话内容`,
+      refined,
+    });
+
+    // seg-2 was left unrefined and marked skipped -> window must advance to seg-3..seg-5
+    const segsWithPoison = [makeSeg(1, true), makeSeg(2, false), makeSeg(3), makeSeg(4), makeSeg(5)];
+    const winSkipped = selectRefinementWindow(segsWithPoison, new Set(['seg-2']));
+    expect(winSkipped.targetSegments.map((s) => s.id)).toEqual(['seg-3', 'seg-4', 'seg-5']);
+
+    // 25 unrefined backlog segments -> fast-forwards to latest 18 (seg-8..seg-25), taking first 6 (seg-8..seg-13)
+    const hugeBacklog = Array.from({ length: 25 }, (_, i) => makeSeg(i + 1, false));
+    const winCatchup = selectRefinementWindow(hugeBacklog);
+    expect(winCatchup.targetSegments[0]?.id).toBe('seg-8');
+    expect(winCatchup.targetSegments).toHaveLength(6);
   });
 });
