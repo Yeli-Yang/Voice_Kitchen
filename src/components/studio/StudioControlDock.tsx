@@ -142,7 +142,6 @@ export function StudioControlDock({
             borderColor: 'var(--vk-border)',
             color: 'var(--vk-text-secondary)',
           }}
-          title="开启桌面/浏览器置顶悬浮窗"
         >
           <PictureInPicture2 className="w-3.5 h-3.5 shrink-0" />
           悬浮窗
@@ -168,7 +167,6 @@ export function StudioControlDock({
                 recordingStatus === 'paused' ? 'var(--vk-accent-soft)' : 'var(--vk-orange-soft)',
               color: recordingStatus === 'paused' ? 'var(--vk-accent)' : 'var(--vk-orange)',
             }}
-            title="暂停或继续当前录音（保留同一条录音与转写会话）"
           >
             {recordingStatus === 'paused' ? (
               <>
@@ -186,9 +184,9 @@ export function StudioControlDock({
           disabled={recordingStatus === 'idle' && (isAnyRetranscribing || importingAudio)}
           title={
             recordingStatus === 'idle' && importingAudio
-              ? '正在导入音频文件，完成后可开始录音'
+              ? '正在导入音频，请稍候'
               : recordingStatus === 'idle' && isAnyRetranscribing
-                ? '正在重新转写，完成后可开始录音'
+                ? '正在重新转写，请稍候'
                 : undefined
           }
           onClick={onToggleRecord}
@@ -258,7 +256,7 @@ export function StudioControlDock({
               onClick={onRestorePrevious}
               className="vk-pressable px-2 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1 whitespace-nowrap shrink-0"
               style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-orange)' }}
-              title="撤销上次重新转写，恢复原有转写稿"
+              title="恢复重转前的原字幕"
             >
               <RotateCcw className="w-3.5 h-3.5 shrink-0" />
               撤销
@@ -272,10 +270,10 @@ export function StudioControlDock({
           style={{ borderColor: 'var(--vk-border)' }}
           title={
             !activeSession
-              ? '暂无录音可导出'
+              ? '暂无录音'
               : recordingStatus !== 'idle'
                 ? '停止录音后可导出'
-                : '导出 WAV 音频'
+                : undefined
           }
         >
           <FileAudio className="w-3.5 h-3.5 shrink-0" />
@@ -289,10 +287,10 @@ export function StudioControlDock({
           style={{ borderColor: 'var(--vk-border)' }}
           title={
             !activeSession
-              ? '暂无录音可导出'
+              ? '暂无录音'
               : recordingStatus !== 'idle'
                 ? '停止录音后可导出'
-                : '导出 Markdown'
+                : undefined
           }
         >
           <FileText className="w-3.5 h-3.5 shrink-0" />
@@ -303,12 +301,10 @@ export function StudioControlDock({
           disabled={!activeSession || recordingStatus !== 'idle'}
           title={
             !activeSession
-              ? '暂无录音会话'
+              ? '暂无录音'
               : recordingStatus !== 'idle'
-                ? '停止录音后可总结或导出'
-                : activeSession.summaryMarkdown
-                  ? '导出总结 PDF'
-                  : '前往总结工坊'
+                ? '停止录音后可用'
+                : undefined
           }
           onClick={onSummaryOrPdf}
           className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1 disabled:opacity-40 whitespace-nowrap shrink-0"

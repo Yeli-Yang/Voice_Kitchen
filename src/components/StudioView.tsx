@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowDown, Edit3, Mic, Search, Upload, X } from 'lucide-react';
+import { ArrowDown, Edit3, Mic, Search, Sparkles, Upload, X } from 'lucide-react';
 import {
   resolvePrimaryAiDisplay,
   resolvePrimarySttDisplay,
@@ -76,7 +76,7 @@ function StudioLiveMeter({ fallbackDurationMs }: { fallbackDurationMs: number })
         <span
           className="text-[11px] px-2 py-1 rounded-lg font-medium"
           style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
-          title="连续录音已超 2 小时，请留意磁盘空间；触及设备或 WAV 4GB 格式上限时将自动安全保存"
+          title="已连续录音超 2 小时，请留意磁盘剩余空间"
         >
           已录超 2 小时 · 请留意磁盘空间
         </span>
@@ -645,8 +645,8 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                   disabled={recordingStatus === 'starting' || switchingChannels}
                   title={
                     !bridge.isDesktop && mode.sys
-                      ? '支持录音中切换；首次开启系统音时请在浏览器弹窗中勾选分享系统音频'
-                      : '支持在录音开始前或录音过程中实时切换采集轨道'
+                      ? '开启系统音时请在浏览器弹窗中勾选共享音频'
+                      : undefined
                   }
                   onClick={() => void handleSwitchCaptureMode(mode.mic, mode.sys)}
                   className="vk-pressable px-2.5 py-1 rounded-lg font-medium transition-colors disabled:opacity-60"
@@ -844,10 +844,19 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                       <span
                         className="font-mono text-xs"
                         style={{ color: 'var(--vk-text-tertiary)' }}
-                        title={seg.refined ? '已由 AI 语义精修合并纠错' : undefined}
                       >
                         {formatTimestamp(seg.startMs)}
                       </span>
+                      {seg.refined && (
+                        <span
+                          className="inline-flex items-center opacity-55 hover:opacity-100 transition-opacity cursor-default"
+                          style={{ color: 'var(--vk-indigo)' }}
+                          title="已由 AI 语义精修"
+                          aria-label="已由 AI 语义精修"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                        </span>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -859,7 +868,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                       }}
                       className="inline-flex items-center gap-1 text-xs opacity-60 hover:opacity-100 disabled:opacity-30"
                       style={{ color: 'var(--vk-text-secondary)' }}
-                      title={isRetranscribingActive ? '正在重新转写，暂不可编辑' : '编辑字幕文本或译文'}
+                      title={isRetranscribingActive ? '转写中暂不可编辑' : undefined}
                     >
                       <Edit3 className="w-3 h-3" /> 编辑
                     </button>
@@ -980,11 +989,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             type="button"
             onClick={() => scrollToBottom(true)}
             aria-label="回到最新字幕"
-            title={
-              isEditingTranscript
-                ? '编辑中，自动回底倒计时已暂停（点击可立即回到最新）'
-                : '回到最新字幕'
-            }
+            title={isEditingTranscript ? '编辑中，自动回底已暂停' : undefined}
             className="vk-pressable absolute bottom-4 right-5 pl-2 pr-3 py-1.5 rounded-full text-xs font-semibold text-white shadow-md inline-flex items-center gap-1.5"
             style={{ background: 'var(--vk-accent)' }}
           >

@@ -29,6 +29,7 @@ import { DraggablePillShell } from './components/SpringPrimitives';
 import { FloatingPill } from './components/FloatingPill';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OnboardingTour } from './components/OnboardingTour';
+import { AppleTooltipHost } from './components/AppleTooltipHost';
 import { StudioView } from './components/StudioView';
 import { UpdateBanner } from './components/UpdateBanner';
 
@@ -517,7 +518,7 @@ export function App() {
                   data-tour="nav-about"
                   onClick={() => setActiveTab('about')}
                   aria-label={`关于（v${currentVersion}）`}
-                  title={`关于与更新（当前 v${currentVersion}）`}
+                  title={hasAppUpdate ? '关于（有新版本可用）' : `关于（v${currentVersion}）`}
                   className="vk-pressable relative p-1.5 rounded-xl border"
                   style={{
                     background: activeTab === 'about' ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
@@ -565,7 +566,6 @@ export function App() {
             <div
               className="flex items-center justify-between gap-1 p-1 rounded-xl border"
               style={{ background: 'var(--vk-surface-subtle)', borderColor: 'var(--vk-border)' }}
-              title="切换系统外观"
             >
               {[
                 { id: 'system' as const, icon: Monitor, label: '自动' },
@@ -615,7 +615,7 @@ export function App() {
                 data-tour="nav-about"
                 onClick={() => setActiveTab('about')}
                 aria-label={`关于与更新（v${currentVersion}）`}
-                title={`关于与更新（当前 v${currentVersion}）`}
+                title={hasAppUpdate ? '关于（有新版本可用）' : `关于（v${currentVersion}）`}
                 aria-current={activeTab === 'about' ? 'page' : undefined}
                 className="vk-pressable relative h-9 flex items-center justify-center rounded-xl border"
                 style={{
@@ -629,7 +629,6 @@ export function App() {
                   <span
                     className="absolute top-1.5 right-2.5 w-2 h-2 rounded-full"
                     style={{ background: 'var(--vk-accent)' }}
-                    title="有可用新版本"
                   />
                 )}
               </button>
@@ -682,6 +681,7 @@ export function App() {
         </main>
       </div>
       <OnboardingTour />
+      <AppleTooltipHost />
     </MotionConfig>
   );
 }

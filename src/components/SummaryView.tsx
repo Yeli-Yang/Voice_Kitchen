@@ -281,7 +281,10 @@ export function SummaryView() {
               <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
               <span>正在执行总结</span>
             </div>
-            <div className="text-xs font-medium truncate">
+            <div
+              className="text-xs font-medium truncate"
+              title={summarizingSession?.title ?? summarizingSessionId}
+            >
               {summarizingSession?.title ?? summarizingSessionId}
             </div>
             <div className="text-[11px] truncate" style={{ color: 'var(--vk-text-secondary)' }}>
@@ -344,7 +347,9 @@ export function SummaryView() {
                   }}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold truncate">{session.title}</span>
+                    <span className="text-sm font-semibold truncate" title={session.title}>
+                      {session.title}
+                    </span>
                     {isRunningThis ? (
                       <span
                         className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium shrink-0"
@@ -404,7 +409,10 @@ export function SummaryView() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="vk-section-title text-base truncate">
+                <h2
+                  className="vk-section-title text-base truncate"
+                  title={activeSession ? activeSession.title : undefined}
+                >
                   {activeSession ? activeSession.title : '尚未选择录音'}
                 </h2>
                 {activeSession?.summaryMarkdown && (
@@ -555,8 +563,8 @@ export function SummaryView() {
                   }}
                   title={
                     isBusyAny
-                      ? '总结生成期间暂不可修改，待本次完成后可调整'
-                      : '将录音转码为自适应单声道 MP3 直传给支持音频多模态的 Model（超长录音自动切回转写稿）'
+                      ? '总结中暂不可修改'
+                      : '直接将录音发给大模型理解，效果更准（超长录音自动改用文字稿）'
                   }
                   className={`inline-flex items-center gap-2 text-xs select-none ${
                     isBusyAny ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
@@ -586,8 +594,8 @@ export function SummaryView() {
                 }}
                 title={
                   isBusyAny
-                    ? '总结生成期间暂不可修改，待本次完成后可调整'
-                    : '开启后将联网检索核对专有名词、版本号并补充参考来源'
+                    ? '总结中暂不可修改'
+                    : '自动联网核对专有名词并附官方参考链接'
                 }
               >
                 <AppleSwitch

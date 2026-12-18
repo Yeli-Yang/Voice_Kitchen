@@ -46,13 +46,24 @@ function appendTruncationNoticeIfNeeded(markdown: string, truncated?: boolean): 
 export async function extractSearchQueriesFromText(
   opts: AiRunOptions,
   transcriptText: string,
+  templatePrompt?: string,
 ): Promise<string[]> {
   const excerpt = transcriptText.trim().slice(0, 6000);
   if (!excerpt) return [];
+  const tplGuide = templatePrompt?.trim().slice(0, 1500) ?? '';
+  const systemPrompt =
+    '你是技术信息检索助手。从语音记录中提取 1 到 3 个最值得联网核查的关键词短语（如易听错的技术产品名、API 路径、报错码或官方文档概念）。' +
+    (tplGuide
+      ? '若用户消息中提供了【总结模板要求】且其中指定了联网搜索范围、官方来源或站点偏好（例如 Azure China 官方文档 docs.azure.cn、Microsoft Learn 等），请严格遵循该偏好生成检索词：可对 1~2 条核心检索词使用精准的 site: 站点限定，同时保留 1 条更通用的官方文档检索词以防单站点缺译文搜空；避免生成引导至社区 Q&A 或个人博客的词。'
+      : '') +
+    '仅返回 JSON 字符串数组，例如 ["site:docs.azure.cn Application Gateway NSG","Azure Application Gateway 502 official docs"]。';
+  const userContent = tplGuide
+    ? `【总结模板要求（请遵循其中的联网搜索偏好）】\n${tplGuide}\n\n【会议转写节选】\n${excerpt}`
+    : excerpt;
   const raw = await runAiTextCompletion(
     { ...opts, allowThinking: false },
-    '你是技术信息检索助手。从语音记录中提取 1 到 3 个最值得联网核查的关键词短语（如易听错的技术产品名、API 路径、报错码或官方文档问题）。仅返回 JSON 字符串数组，例如 ["Azure Speech REST API","Tauri v2 capability"]。',
-    excerpt,
+    systemPrompt,
+    userContent,
   );
   const cleaned = raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
   try {
@@ -284,12 +295,19 @@ export async function summarizeSessionWithAi(params: {
     let queries: string[] = params.webSearch?.precomputedSearchQueries ?? [];
     if (queries.length === 0) {
       if (transcriptText.trim()) {
-        queries = await extractSearchQueriesFromText(params.opts, transcriptText);
+        queries = await extractSearchQueriesFromText(
+          params.opts,
+          transcriptText,
+          params.template.prompt,
+        );
       } else if (canUseInlineAudio && params.wavBytes) {
+        const tplGuide = params.template.prompt.trim().slice(0, 1500);
         const rawTopic = await runAiAudioCompletion(
           { ...params.opts, allowThinking: false },
-          '从录音中提取 1 到 3 个最核心的技术主题或专有名词检索词。仅返回 JSON 字符串数组。',
-          '提取需要联网核查的关键词数组。',
+          '从录音中提取 1 到 3 个最核心的技术主题或专有名词检索词。若提示中指定了官方文档或站点偏好（如 Azure China Doc / docs.azure.cn），请遵循该偏好生成检索词（可对 1~2 条使用 site: 限定并保留 1 条通用官方文档词）。仅返回 JSON 字符串数组。',
+          tplGuide
+            ? `【总结模板要求（请遵循其中的联网搜索偏好）】\n${tplGuide}\n\n请提取需要联网核查的关键词数组。`
+            : '提取需要联网核查的关键词数组。',
           params.wavBytes,
           audioFmt,
         );

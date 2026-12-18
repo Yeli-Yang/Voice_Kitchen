@@ -50,10 +50,12 @@ fn set_minimize_to_tray(state: tauri::State<AppRuntimeState>, enabled: bool) {
 fn set_overlay_visible(app: tauri::AppHandle, visible: bool, expanded: bool) -> Result<(), String> {
     if let Some(overlay) = app.get_webview_window("overlay") {
         if visible {
-            let (w, h) = if expanded { (460.0, 320.0) } else { (460.0, 76.0) };
+            let (w, h) = if expanded { (520.0, 360.0) } else { (520.0, 96.0) };
             let _ = overlay.set_size(Size::Logical(LogicalSize { width: w, height: h }));
+            let _ = overlay.emit("vk-overlay-expanded", expanded);
             let _ = overlay.show();
         } else {
+            let _ = overlay.emit("vk-overlay-expanded", false);
             let _ = overlay.hide();
         }
     }

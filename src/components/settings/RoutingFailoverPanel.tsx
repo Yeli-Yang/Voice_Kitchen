@@ -159,7 +159,7 @@ function FailoverLane(props: {
                         )}
                         {item.hasError ? (
                           <span
-                            title="连通性检测失败，运行时将自动跳过此节点并回落至后续节点，请前往服务商页检查"
+                            title="连接检测失败，使用时会自动跳过，请到服务商页检查"
                             className="vk-badge-red inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0"
                           >
                             <AlertCircle className="w-3 h-3" />
