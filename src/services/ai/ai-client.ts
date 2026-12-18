@@ -411,7 +411,7 @@ export async function runAiAudioCompletionRich(
       ? opts.config.customFormat
       : meta.format;
   if (format === 'claude' || format === 'mcp') {
-    throw new Error(`${meta.name}（Claude Messages / MCP 格式）暂不支持音频直传，请关闭「音频直传」并先转写后再总结。`);
+    throw new Error(`${meta.name}（Claude Messages / MCP 格式）暂不支持音频多模态输入，请切换支持音频的模型或关闭「附带原声校准」。`);
   }
   const audioBase64 = uint8ArrayToBase64(wavBytes);
   const audioFormat = webOpts?.audioFormat ?? 'wav';

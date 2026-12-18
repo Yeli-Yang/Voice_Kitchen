@@ -261,8 +261,10 @@ export interface SystemSettings {
   liveStreamingSttEnabled?: boolean;
   /** 是否自动过滤 STT 输出中的多语言语气词/填充词（默认开启） */
   filterFillerWords?: boolean;
-  /** 是否开启后台文字大模型实时精修（每 4–5 句异步合句、纠错并校准译文，默认开启） */
+  /** 是否开启后台大模型实时精修（每 4–5 句异步合句、纠错并校准译文，默认开启） */
   liveRefinementEnabled?: boolean;
+  /** 实时精修时是否附带对应 10–30 秒原始短音频，供音频多模态模型靠真实发音救回听岔生僻词（默认开启；不支持时自动静默退回纯文本精修） */
+  liveRefinementAudioEnabled?: boolean;
   liveTranslateEnabled: boolean;
   sourceLanguage: SourceLanguageCode;
   targetLanguage: SupportedLanguageCode;

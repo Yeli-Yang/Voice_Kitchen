@@ -11,7 +11,7 @@ description: Voice Kitchen 项目专属架构边界、数据契约、文案锁�
 
 ## 2. 本项目核心契约
 - **全链路音频规格**：桌面端（Windows WASAPI / macOS 14.2+ Core Audio Process Tap）与 Web 端统一录制 16kHz 双声道 16-bit WAV（左=我方麦克风，右=系统远端），通过 `parseWavDataHeader()` 兼容老版 48kHz 与非标准 WAV 头。
-- **2 小时直传总结**：音频直传经 `src/services/audio/mp3-encoder.ts` 分块流式转单声道自适应 MP3（32 / 24 / 16 kbps，≤14.8 MB 上限）；外置联网搜索路径必须透传 `audioFormat: 'mp3'`。
+- **慢轨原声多模态校准与轻快文字稿总结**：录音期间通过 `src/services/recording/pcm-ring-buffer.ts` 维护最近 75 秒 16kHz 双轨 Int16 PCM 滚动缓冲（上限 ~4.8MB），慢轨精修（`live-refiner.ts` + `transcript-refiner.ts`）按单说话人独立声道切片并经 `encodeMono16kPcmToMp3` 压为 32kbps 短 MP3 发给音频多模态模型靠真实发音救回听岔生僻词（非多模态模型静默退回纯文本精修）；会后总结统一基于已校准转写稿，不再在 UI 提供超大音频直传。
 - **Fallback 与提供商**：`*FailoverChain` 为唯一运行时源，清空后绝不静默复活 `activeSttId`/`activeAiId`/`settings.webSearch`；`faster-whisper` 仅保留 HTTP `Endpoint`；已移除离线声纹与 DOCX 导出，勿重新引入。
 - **单提示词总结模板**：`SummaryTemplate` 仅保留 `prompt` 字段；`src/services/ai/summarizer.ts` 自动将全局底线、语言要求、模板提示词、联网核查、术语表与 `[[TITLE: ...]]` 拼入 `system`，纯录音材料拼入 `user`；旧版双字段由 `normalizeSummaryTemplate()` 自动迁移。
 - **MCP 联动隔离**：桌面端录音期间通过 `active_recording.json` 心跳标识活跃态，待翻译段跳过 `speakerId === 'system'`；MCP 写回总结仅写独立 `summary.json`/`summary.md`，不改 `session.json`。

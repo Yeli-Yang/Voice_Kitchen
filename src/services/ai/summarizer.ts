@@ -161,7 +161,7 @@ export async function summarizeSessionWithAi(params: {
   }
 
   if (!canUseInlineAudio && !transcriptText.trim()) {
-    throw new Error('没有可用的转写稿，且当前 Model 未启用音频直传。');
+    throw new Error('暂无可用的转写稿，请先完成转写后再生成总结。');
   }
 
   const webSearchEnabled = Boolean(params.webSearch?.enabled);

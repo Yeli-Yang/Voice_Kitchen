@@ -9,7 +9,7 @@ license: MIT
 compatibility: Windows 10/11 (x64), macOS 14.2+ (arm64/x64), Node.js >= 20 (MCP/Web/source build), Rust stable (source desktop build only).
 metadata:
   author: Yeli-Yang
-  version: "1.5.0"
+  version: "1.5.1"
   repo: "https://github.com/Yeli-Yang/Voice_Kitchen"
   raw_url: "https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/main/Install_for_Agent.md"
   releases_api: "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest"
@@ -346,7 +346,7 @@ All exported user files (`~/Documents/VoiceKitchen Exports/` and any user-saved 
 - **Decoupled 3-Subsystem Architecture & Audio Import**: Recording, STT, and Model/Web Search are fully independent. Users can record 16kHz dual-track WAV with zero configuration, switch `双轨 / 仅麦克风 / 仅系统音` live mid-recording, or import external `.wav` / `.mp3` files (auto-transcribing when STT is configured), then re-transcribe or re-summarize anytime.
 - **Auto-Join Fallback Chain**: Fresh installs start with empty Fallback chains; every verified STT, Model, native web search, or external search provider automatically appends to its Fallback chain in configuration order (`main` → `fallback：1 / 2…`). Each provider detail page includes a **「清空配置」** reset button.
 - **STT & Multilingual Filler Filter**: Desktop supports on-demand one-click offline **Local Whisper** (incremental local streaming subtitles); cloud STT supports Azure China/Global (dual-track true streaming + `PhraseListGrammar`), faster-whisper (HTTP Endpoint), Groq, OpenAI, xAI Grok Voice, ElevenLabs, Mistral, DeepInfra, iFlytek, Doubao, Tencent, Qwen-Audio, Qwen3-ASR, Wanwu-STT, local-command, and custom OpenAI-compatible endpoints. Includes built-in multilingual filler-word filtering (`zh/en/it/ja`, toggleable in `设置`).
-- **Model & Web Search**: Supports OpenAI, Claude, Gemini, DeepSeek, Qwen-Omni, Groq, xAI Grok, Mistral, Wanwu, Ollama, MCP, and unified custom OpenAI/Claude endpoints. Supports streaming adaptive mono MP3 audio direct-upload up to 2 hours (`<25 MB` peak RAM). Web search unifies **Model 原生联网** + external engines (Bocha, Tavily, Brave, Querit, SearXNG).
+- **Model, Slow-Track Audio Refinement & Web Search**: Supports OpenAI, Claude, Gemini, DeepSeek, Qwen-Omni, Groq, xAI Grok, Mistral, Wanwu, Ollama, MCP, and unified custom OpenAI/Claude endpoints. Slow-track live refinement optionally attaches isolated 10–30s 32kbps mono MP3 clips to audio-multimodal models to rescue misheard rare terms from real pronunciation (silently falling back to text-only refinement for non-multimodal models), keeping post-meeting summaries fast and transcript-based. Web search unifies **Model 原生联网** + external engines (Bocha, Tavily, Brave, Querit, SearXNG) with template-aware official-doc query extraction.
 - **Languages (`auto` + 4)**: `auto`, `zh-CN`, `en-US`, `it-IT`, `ja-JP`.
 - **Locked Export Formats**: Audio `.wav` | Transcript `.md` | Summary `.pdf` (Desktop default: `Documents/VoiceKitchen Exports/`).
 - **Desktop Controls**: Global shortcut `Ctrl+Shift+R` (Win) / `Cmd+Shift+R` (macOS), autostart, minimize to tray, always-on-top floating pill, and SHA-256 verified in-app updates.

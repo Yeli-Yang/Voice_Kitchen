@@ -453,7 +453,7 @@ describe('v1.4.8 UX & audio features', () => {
 
     // Boundary-aware check: 4 segments ending mid-sentence (no punctuation, same speaker) waits unless timed out
     expect(shouldTriggerRefinementNow(win.targetSegments, Date.now(), Date.now())).toBe(false);
-    expect(shouldTriggerRefinementNow(win.targetSegments, Date.now() - 17_000, Date.now())).toBe(true);
+    expect(shouldTriggerRefinementNow(win.targetSegments, Date.now() - 23_000, Date.now())).toBe(true);
 
     // Parser rejects cross-speaker merge
     const crossRejected = parseRefinementResponse(

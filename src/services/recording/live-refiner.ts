@@ -6,6 +6,11 @@ import { executeFailoverChain } from '../failover';
 import { logWarn } from '../logger';
 import { getPlatformBridge } from '../platform';
 import {
+  clearRefinementPcmBuffer,
+  sliceRefinementMp3,
+  type RefinementAudioTrack,
+} from './pcm-ring-buffer';
+import {
   getEffectiveAiChain,
   isAiEntryFailoverEligible,
   resolveAiProvider,
@@ -14,11 +19,13 @@ import {
 
 const TERMINAL_PUNCTUATION_RE = /[。！？.!?…]+["'”’）)]*\s*$/;
 
-const MIN_BATCH_SEGMENTS = 4;
-const MAX_BATCH_SEGMENTS = 7;
-const BOUNDARY_WAIT_MS = 4_000;
-const SLOW_SPEAKER_MAX_WAIT_MS = 16_000;
-const CONTEXT_WINDOW_LIMIT = 5;
+const MIN_BATCH_SEGMENTS = 6;
+const MAX_BATCH_SEGMENTS = 10;
+const BOUNDARY_WAIT_MS = 4_500;
+const SLOW_SPEAKER_MAX_WAIT_MS = 22_000;
+const CONTEXT_WINDOW_LIMIT = 3;
+/** 整批待精修有效字数不足此阈值（如“好的”“收到”）时跳过原声 MP3 编码与上传，直接纯文本精修省 Token */
+const MIN_AUDIO_REFINE_CHARS = 12;
 
 interface SessionRefineState {
   timer: ReturnType<typeof setTimeout> | null;
@@ -50,7 +57,7 @@ function clearTimer(st: SessionRefineState): void {
   }
 }
 
-function getRefinementAiChain(
+export function getRefinementAiChain(
   state: ReturnType<typeof useAppStore.getState>,
   isDesktop: boolean,
 ): ResolvedAiProvider[] {
@@ -58,16 +65,54 @@ function getRefinementAiChain(
     (entry) => entry.baseId !== 'claude-code-mcp',
   );
   const dedicatedKey = state.settings.translationAiProviderKey?.trim();
-  if (!dedicatedKey) return baseChain;
-  const dedicated = resolveAiProvider(state, dedicatedKey);
-  if (
-    !dedicated ||
-    dedicated.baseId === 'claude-code-mcp' ||
-    !isAiEntryFailoverEligible(dedicated, isDesktop)
-  ) {
-    return baseChain;
+  const dedicatedRaw = dedicatedKey ? resolveAiProvider(state, dedicatedKey) : null;
+  const dedicated =
+    dedicatedRaw &&
+    dedicatedRaw.baseId !== 'claude-code-mcp' &&
+    isAiEntryFailoverEligible(dedicatedRaw, isDesktop)
+      ? dedicatedRaw
+      : null;
+
+  const preferAudio = state.settings.liveRefinementAudioEnabled ?? true;
+  if (preferAudio) {
+    // 自动择优复用：优先「实时翻译首选 Model」（若支持音频多模态），否则用「主用 Model」（若支持音频多模态）
+    if (dedicated?.aiMultimodal) {
+      return [dedicated, ...baseChain.filter((e) => e.key !== dedicated.key)];
+    }
+    const primary = baseChain[0];
+    if (primary?.aiMultimodal) {
+      return dedicated && dedicated.key !== primary.key
+        ? [primary, dedicated, ...baseChain.slice(1).filter((e) => e.key !== dedicated.key)]
+        : baseChain;
+    }
   }
+
+  if (!dedicated) return baseChain;
   return [dedicated, ...baseChain.filter((e) => e.key !== dedicated.key)];
+}
+
+export function hasAudioMultimodalRefiner(
+  state: ReturnType<typeof useAppStore.getState>,
+  isDesktop: boolean,
+): boolean {
+  if (!(state.settings.liveRefinementEnabled ?? true)) return false;
+  if (!(state.settings.liveRefinementAudioEnabled ?? true)) return false;
+  return getRefinementAiChain(state, isDesktop).some((entry) => entry.aiMultimodal);
+}
+
+export function selectRefinementAudioTrack(
+  targetSegments: TranscriptSegment[],
+): { track: RefinementAudioTrack; label: string } {
+  const allMe = targetSegments.length > 0 && targetSegments.every((s) => s.speakerRole === 'me');
+  if (allMe) {
+    return { track: 'mic', label: '我方麦克风独立声道' };
+  }
+  const allRemote =
+    targetSegments.length > 0 && targetSegments.every((s) => s.speakerRole === 'remote');
+  if (allRemote) {
+    return { track: 'sys', label: '对方系统音独立声道' };
+  }
+  return { track: 'mixed', label: '双轨混合人声' };
 }
 
 /**
@@ -171,6 +216,38 @@ async function runRefinementPass(
       ? state.settings.targetLanguage
       : undefined;
 
+    const audioEnabled = state.settings.liveRefinementAudioEnabled ?? true;
+    const totalTargetChars = targetSegments.reduce(
+      (sum, s) => sum + s.text.replace(/[\s，。！？,.!?、；;：:]/g, '').length,
+      0,
+    );
+    let encodedAudio: { bytes: Uint8Array; format: 'mp3'; trackLabel: string } | undefined;
+    if (
+      audioEnabled &&
+      totalTargetChars >= MIN_AUDIO_REFINE_CHARS &&
+      aiChain.some((entry) => entry.aiMultimodal)
+    ) {
+      const windowStartMs = Math.min(...targetSegments.map((s) => s.startMs));
+      const windowEndMs = Math.max(...targetSegments.map((s) => s.endMs));
+      const { track, label } = selectRefinementAudioTrack(targetSegments);
+      try {
+        const sliced = await sliceRefinementMp3(sessionId, windowStartMs, windowEndMs, track);
+        if (sliced && sliced.bytes.byteLength > 0) {
+          encodedAudio = {
+            bytes: sliced.bytes,
+            format: 'mp3',
+            trackLabel: label,
+          };
+        }
+      } catch (err) {
+        logWarn(
+          'summary',
+          `Live refinement audio slice skipped, falling back to text-only: ${err instanceof Error ? err.message : String(err)}`,
+          { event: 'stt.refine_audio_slice_skipped', sessionId },
+        );
+      }
+    }
+
     const { result: items } = await executeFailoverChain({
       items: aiChain,
       getLabel: (item) => item.name,
@@ -188,6 +265,7 @@ async function runRefinementPass(
             targetLanguage: translateTo,
             glossaryEntries,
             flushAll,
+            audio: audioEnabled && item.aiMultimodal ? encodedAudio : undefined,
           },
         ),
     });
@@ -274,11 +352,14 @@ export async function flushLiveRefinement(
   }
   await runRefinementPass(sessionId, true, onPersist);
   sessionStates.delete(sessionId);
+  clearRefinementPcmBuffer(sessionId);
 }
 
 export function clearLiveRefinement(sessionId: string): void {
   const st = sessionStates.get(sessionId);
-  if (!st) return;
-  clearTimer(st);
-  sessionStates.delete(sessionId);
+  if (st) {
+    clearTimer(st);
+    sessionStates.delete(sessionId);
+  }
+  clearRefinementPcmBuffer(sessionId);
 }

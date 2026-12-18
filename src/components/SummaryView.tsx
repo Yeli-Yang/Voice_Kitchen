@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
-  AudioLines,
   Check,
   Clock,
   Copy,
@@ -39,7 +38,6 @@ import {
   APPLE_SPRING_CRISP,
   AppleSelect,
   AppleSwitch,
-  MultimodalBadge,
 } from './SpringPrimitives';
 
 export function SummaryView() {
@@ -70,7 +68,6 @@ export function SummaryView() {
   const bridge = getPlatformBridge();
 
   const [sessionSearch, setSessionSearch] = useState('');
-  const [preferMultimodal, setPreferMultimodal] = useState(true);
   const [enableWebSearch, setEnableWebSearch] = useState(false);
   const [targetLanguage, setTargetLanguage] = useState<SupportedLanguageCode>(
     summaryTargetLanguage ?? 'zh-CN',
@@ -91,8 +88,6 @@ export function SummaryView() {
   const primaryAiEntry = aiChain[0];
   const aiDisplay = resolvePrimaryAiDisplay(providerSlice, bridge.isDesktop);
   const isMcpMode = primaryAiEntry?.baseId === 'claude-code-mcp';
-
-  const willUseAudioMultimodal = caps.aiMultimodal && hasHttpModel && preferMultimodal;
 
   // 切换选中会话时，自动同步该会话上次总结的模板与目标语言（若无则使用用户上次记住的总结默认语言，初始为中文）
   useEffect(() => {
@@ -192,7 +187,7 @@ export function SummaryView() {
         sessionId: activeSession.id,
         templateId: activeTemplate.id,
         targetLanguage,
-        preferMultimodal: willUseAudioMultimodal,
+        preferMultimodal: false,
         enableWebSearch,
       });
     } catch (err) {
@@ -428,7 +423,6 @@ export function SummaryView() {
                       '已总结'}
                   </span>
                 )}
-                {caps.aiMultimodal && <MultimodalBadge />}
                 {activeSession?.summaryWebSearchUsed && (
                   <span
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium"
@@ -469,15 +463,10 @@ export function SummaryView() {
                     <FileText className="w-3.5 h-3.5" style={{ color: 'var(--vk-indigo)' }} />
                     当前仅启用 MCP 联动，请前往「Agent 联动」生成并写回总结
                   </span>
-                ) : willUseAudioMultimodal ? (
-                  <span className="inline-flex items-center gap-1">
-                    <AudioLines className="w-3.5 h-3.5" style={{ color: 'var(--vk-indigo)' }} />
-                    将向 {aiDisplay.name} 直传自适应单声道 MP3 音频（超长录音将自动切回转写稿总结）
-                  </span>
                 ) : (
                   <span className="inline-flex items-center gap-1">
                     <FileText className="w-3.5 h-3.5" style={{ color: 'var(--vk-accent)' }} />
-                    将基于 STT 转写稿调用 {aiDisplay.name} 总结
+                    将基于转写稿调用 {aiDisplay.name} 总结
                   </span>
                 )}
                 {activeUsedTemplateName && (
@@ -555,31 +544,6 @@ export function SummaryView() {
                   }}
                 />
               </label>
-
-              {caps.aiMultimodal && hasHttpModel && (
-                <div
-                  onClick={() => {
-                    if (!isBusyAny) setPreferMultimodal(!preferMultimodal);
-                  }}
-                  title={
-                    isBusyAny
-                      ? '总结中暂不可修改'
-                      : '直接将录音发给大模型理解，效果更准（超长录音自动改用文字稿）'
-                  }
-                  className={`inline-flex items-center gap-2 text-xs select-none ${
-                    isBusyAny ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
-                  }`}
-                >
-                  <AppleSwitch
-                    size="sm"
-                    disabled={isBusyAny}
-                    ariaLabel="音频直传"
-                    checked={preferMultimodal}
-                    onChange={setPreferMultimodal}
-                  />
-                  <span>音频直传</span>
-                </div>
-              )}
 
               <div
                 onClick={() => {

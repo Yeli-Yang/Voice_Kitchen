@@ -157,23 +157,52 @@ export function SystemSettingsPanel() {
         </div>
 
         <div
-          onClick={() =>
-            updateSettings({ liveRefinementEnabled: !(settings.liveRefinementEnabled ?? true) })
-          }
-          className="flex items-center justify-between gap-3 p-3.5 rounded-xl border cursor-pointer select-none"
+          className="p-3.5 rounded-xl border space-y-3 select-none"
           style={{ borderColor: 'var(--vk-border)' }}
         >
-          <div>
-            <div className="font-semibold">AI 实时精修（合句纠错）</div>
-            <div style={{ color: 'var(--vk-text-secondary)' }}>
-              后台每 4–5 句自动合并机械断句、修正同音错词与数字，并校准实时译文（复用翻译首选 Model，手动改过的句子跳过）
+          <div
+            onClick={() =>
+              updateSettings({ liveRefinementEnabled: !(settings.liveRefinementEnabled ?? true) })
+            }
+            className="flex items-center justify-between gap-3 cursor-pointer"
+          >
+            <div>
+              <div className="font-semibold">AI 实时精修（合句纠错）</div>
+              <div style={{ color: 'var(--vk-text-secondary)' }}>
+                后台每 4–5 句自动合并机械断句、修正错词与数字，并校准实时译文（手动改过的句子跳过）
+              </div>
             </div>
+            <AppleSwitch
+              ariaLabel="AI 实时精修（合句纠错）"
+              checked={settings.liveRefinementEnabled ?? true}
+              onChange={(val) => updateSettings({ liveRefinementEnabled: val })}
+            />
           </div>
-          <AppleSwitch
-            ariaLabel="AI 实时精修（合句纠错）"
-            checked={settings.liveRefinementEnabled ?? true}
-            onChange={(val) => updateSettings({ liveRefinementEnabled: val })}
-          />
+
+          {(settings.liveRefinementEnabled ?? true) && (
+            <div
+              onClick={() =>
+                updateSettings({
+                  liveRefinementAudioEnabled: !(settings.liveRefinementAudioEnabled ?? true),
+                })
+              }
+              className="flex items-center justify-between gap-3 pt-2.5 pl-3 border-t cursor-pointer"
+              style={{ borderColor: 'var(--vk-border)' }}
+            >
+              <div>
+                <div className="font-medium">附带原声校准</div>
+                <div style={{ color: 'var(--vk-text-secondary)' }}>
+                  附带对应十几秒原声，靠真实发音救回听岔的生僻词（自动优先音频多模态模型，不支持时退回纯文本）
+                </div>
+              </div>
+              <AppleSwitch
+                size="sm"
+                ariaLabel="附带原声校准"
+                checked={settings.liveRefinementAudioEnabled ?? true}
+                onChange={(val) => updateSettings({ liveRefinementAudioEnabled: val })}
+              />
+            </div>
+          )}
         </div>
 
         {!bridge.isDesktop && (

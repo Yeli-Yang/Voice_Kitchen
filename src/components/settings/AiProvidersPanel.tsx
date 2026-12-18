@@ -272,7 +272,7 @@ export function AiProvidersPanel() {
                   className="px-2 py-0.5 rounded-full text-[11px] font-medium"
                   style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-secondary)' }}
                 >
-                  {multimodalDetail.supported ? '音频直传' : '纯文本'} · {multimodalSourceLabel[multimodalDetail.source]}
+                  {multimodalDetail.supported ? '音频多模态' : '纯文本'} · {multimodalSourceLabel[multimodalDetail.source]}
                 </span>
                 {inferredCustomFormat && (
                   <span

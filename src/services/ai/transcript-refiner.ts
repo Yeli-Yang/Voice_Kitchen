@@ -5,7 +5,7 @@ import {
 } from '../../config/glossaries';
 import { getLanguageOption } from '../../config/languages';
 import type { SupportedLanguageCode, TranscriptSegment } from '../../types/domain';
-import { runAiTextCompletion, type AiRunOptions } from './ai-client';
+import { runAiAudioCompletion, runAiTextCompletion, type AiRunOptions } from './ai-client';
 
 export interface RefinementItemResult {
   sourceIds: string[];
@@ -20,6 +20,12 @@ export interface RefineTranscriptWindowParams {
   targetLanguage?: SupportedLanguageCode;
   glossaryEntries?: GlossaryEntry[];
   flushAll?: boolean;
+  /** 可选：附带该批片段对应的原始短录音，用于多模态模型靠真实发音救回听岔的生僻词 */
+  audio?: {
+    bytes: Uint8Array;
+    format: 'mp3' | 'wav';
+    trackLabel: string;
+  };
 }
 
 function stripMarkdownJsonFence(raw: string): string {
@@ -53,40 +59,42 @@ export function buildRefinementPrompts(params: RefineTranscriptWindowParams): {
       : [];
   const glossaryBlock = buildGlossaryPromptBlock(relevantGlossary, 30);
 
+  // systemPrompt 保持 100% 静态（不含动态词库），以最大化命中 Gemini / OpenAI / DeepSeek 自动前缀 Prompt Cache
   const systemLines = [
-    '你是实时会议逐字稿的「忠实校对编辑（Copy-Editor）」，负责把多条语音识别（STT）短草稿按真实语义重组与纠错。',
-    '严格遵守以下规则：',
-    '1. 仅允许合并「同一说话人（相同 speakerRole 与 speakerId）且连续」的残句碎片；绝对禁止跨说话人合并。',
-    '2. STT 常在机械切片末尾误加句号「。」或逗号，请根据真实语义无视这些假标点，把被切碎的一句话拼回完整自然句。',
-    '3. 结合上下文（context）与术语词库，修正同音错词（如 沃服/瓦布→WAF、艾灸→Azure）、口吃重复与口语数字/编号（如 二零二六杠幺四二七八→2026-14278）。',
-    '4. 严禁总结、缩写、润色改写或遗漏任何事实细节，必须忠实保留原话信息。',
+    '你是实时会议逐字稿校对编辑，负责把多条 STT 短草稿按真实语义重组纠错。',
+    '规则：',
+    '1. 仅可合并同说话人（speakerRole 与 speakerId 相同）的连续残句，严禁跨说话人合并。',
+    '2. 无视机械切片末尾的假标点，把切碎的一句话拼回完整自然句。',
+    '3. 结合 context 与 glossary 修正同音错词、口吃重复与口语数字/编号；严禁总结、改写或遗漏事实。',
+    ...(params.audio
+      ? [
+          '3b. 【原声校准】本次已附带对应原始语音，请以真实人声发音为准，纠正快轨听岔/听碎的生僻词、专有名词、英文缩写与数字；局部模糊时结合上下文。',
+        ]
+      : []),
     params.flushAll
-      ? '5. 本批为停录/暂停收尾，所有片段均需完成定稿输出（pendingTail 必须为 false）。'
-      : '5. 句尾语义判断：如果最后一条（或最后一组）片段明显话还没说完（例如停在介词、连词、未完从句处），请将其 pendingTail 设为 true，不要强行补句号；其余已说完的句子 pendingTail 设为 false。',
+      ? '4. 本批为收尾，全部定稿（不要输出 pendingTail）。'
+      : '4. 仅当最后一项明显话未说完（停在介词/连词/未完从句）时加 "pendingTail":true，已说完的项省略该字段。',
     translateOption
-      ? `6. 请同时为每条输出生成自然准确的「${translateOption.name}」译文（translation 字段）。`
-      : '6. 本次无需翻译，不要输出 translation 字段或留空。',
-    '7. 仅返回合法 JSON 对象，格式为：{"items":[{"sourceIds":["id1","id2"],"text":"精修后原文",...,"pendingTail":false}]}。不得包含任何额外解释。',
+      ? `5. 为每项输出自然准确的「${translateOption.name}」译文（translation 字段）。`
+      : '5. 无需翻译，不要输出 translation 字段。',
+    '6. 仅返回合法 JSON：{"items":[{"sourceIds":["id1","id2"],"text":"精修后原文"}]}（按需附 translation / pendingTail）。',
   ];
 
-  if (glossaryBlock) {
-    systemLines.push('', glossaryBlock);
-  }
-
-  const payload = {
-    context: params.contextSegments.map((s) => ({
-      speaker: s.speakerLabel,
-      speakerRole: s.speakerRole,
-      text: s.text,
-    })),
+  const payload: Record<string, unknown> = {
+    context: params.contextSegments.map((s) => `[${s.speakerLabel}] ${s.text}`),
     targets: params.targetSegments.map((s) => ({
       id: s.id,
       speakerId: s.speakerId,
-      speakerLabel: s.speakerLabel,
       speakerRole: s.speakerRole,
       text: s.text,
     })),
   };
+  if (params.audio?.trackLabel) {
+    payload.audioTrack = params.audio.trackLabel;
+  }
+  if (glossaryBlock) {
+    payload.glossary = glossaryBlock;
+  }
 
   return {
     systemPrompt: systemLines.join('\n'),
@@ -111,6 +119,7 @@ export function parseRefinementResponse(
   }
 
   const byId = new Map(targetSegments.map((s) => [s.id, s]));
+  const indexById = new Map(targetSegments.map((s, idx) => [s.id, idx]));
   const usedIds = new Set<string>();
   const results: RefinementItemResult[] = [];
 
@@ -123,8 +132,20 @@ export function parseRefinementResponse(
     const uniqueValidIds = rawIds.filter((id) => byId.has(id) && !usedIds.has(id));
     if (uniqueValidIds.length === 0) continue;
 
-    const firstSeg = byId.get(uniqueValidIds[0])!;
-    const crossSpeaker = uniqueValidIds.some((id) => {
+    // 强制防御跨说话人合并 + 强制防御跨过中间发言人合并（必须物理相邻，杜绝说话顺序错乱）
+    const sortedIndices = uniqueValidIds
+      .map((id) => indexById.get(id)!)
+      .sort((a, b) => a - b);
+    const isContiguous = sortedIndices.every(
+      (idx, pos) => pos === 0 || idx === sortedIndices[pos - 1] + 1,
+    );
+    if (!isContiguous) {
+      continue;
+    }
+
+    const orderedIds = sortedIndices.map((idx) => targetSegments[idx].id);
+    const firstSeg = byId.get(orderedIds[0])!;
+    const crossSpeaker = orderedIds.some((id) => {
       const seg = byId.get(id)!;
       return seg.speakerId !== firstSeg.speakerId || seg.speakerRole !== firstSeg.speakerRole;
     });
@@ -140,12 +161,12 @@ export function parseRefinementResponse(
         ? obj.translation.trim()
         : undefined;
 
-    for (const id of uniqueValidIds) {
+    for (const id of orderedIds) {
       usedIds.add(id);
     }
 
     results.push({
-      sourceIds: uniqueValidIds,
+      sourceIds: orderedIds,
       text,
       translation,
       pendingTail: Boolean(obj.pendingTail),
@@ -166,6 +187,27 @@ export async function refineTranscriptWindow(
 ): Promise<RefinementItemResult[]> {
   if (params.targetSegments.length === 0) return [];
   const { systemPrompt, userPrompt } = buildRefinementPrompts(params);
+  if (params.audio && params.audio.bytes.byteLength > 0) {
+    try {
+      const rawAudio = await runAiAudioCompletion(
+        { ...opts, allowThinking: false },
+        systemPrompt,
+        userPrompt,
+        params.audio.bytes,
+        params.audio.format,
+      );
+      return parseRefinementResponse(rawAudio, params.targetSegments);
+    } catch {
+      // 音频多模态单次异常时无缝退回纯文本精修，确保慢轨稳定不丢批
+      const fallbackPrompts = buildRefinementPrompts({ ...params, audio: undefined });
+      const rawFallback = await runAiTextCompletion(
+        { ...opts, allowThinking: false },
+        fallbackPrompts.systemPrompt,
+        fallbackPrompts.userPrompt,
+      );
+      return parseRefinementResponse(rawFallback, params.targetSegments);
+    }
+  }
   const raw = await runAiTextCompletion(
     { ...opts, allowThinking: false },
     systemPrompt,
