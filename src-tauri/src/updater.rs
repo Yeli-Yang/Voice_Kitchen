@@ -316,7 +316,7 @@ pub async fn check_github_release_update(
 ) -> Result<UpdateCheckResult, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent(format!("VoiceKitchen/{}", current_version.trim()))
+        .user_agent(format!("VisionKitchen/{}", current_version.trim()))
         .build()
         .map_err(|e| format!("创建更新检查客户端失败: {e}"))?;
 
@@ -388,8 +388,8 @@ pub fn build_windows_relaunch_watcher_script(
             candidates.push(format!("'{escaped}'"));
         }
     }
-    candidates.push("(Join-Path $env:ProgramFiles 'VoiceKitchen\\voice-kitchen.exe')".to_string());
-    candidates.push("(Join-Path $env:ProgramFiles 'VoiceKitchen\\VoiceKitchen.exe')".to_string());
+    candidates.push("(Join-Path $env:ProgramFiles 'VisionKitchen\\vision-kitchen.exe')".to_string());
+    candidates.push("(Join-Path $env:ProgramFiles 'VisionKitchen\\VisionKitchen.exe')".to_string());
 
     format!(
         "$pidToWait = {installer_pid}; \
@@ -746,12 +746,12 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  VoiceKitchen_1
     fn builds_windows_relaunch_watcher_script_with_escaped_path_and_fallbacks() {
         let script = build_windows_relaunch_watcher_script(
             4242,
-            Some(Path::new("C:\\Users\\O'Neil\\VoiceKitchen\\voice-kitchen.exe")),
+            Some(Path::new("C:\\Users\\O'Neil\\VisionKitchen\\vision-kitchen.exe")),
         );
         assert!(script.contains("$pidToWait = 4242;"));
         assert!(script.contains("Get-Process -Id $pidToWait"));
-        assert!(script.contains("C:\\Users\\O''Neil\\VoiceKitchen\\voice-kitchen.exe"));
-        assert!(script.contains("VoiceKitchen\\voice-kitchen.exe"));
+        assert!(script.contains("C:\\Users\\O''Neil\\VisionKitchen\\vision-kitchen.exe"));
+        assert!(script.contains("VisionKitchen\\vision-kitchen.exe"));
         assert!(script.contains("Start-Process -FilePath $exe"));
     }
 }

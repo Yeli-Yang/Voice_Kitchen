@@ -1,6 +1,6 @@
 {
-  "name": "Voice Kitchen",
-  "short_name": "Voice Kitchen",
+  "name": "Vision Kitchen",
+  "short_name": "Vision Kitchen",
   "description": "双轨录音、实时 STT 转写、实时翻译与 AI 总结工作台",
   "start_url": "/",
   "display": "standalone",

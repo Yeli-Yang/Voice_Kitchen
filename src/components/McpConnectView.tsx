@@ -31,8 +31,8 @@ export function McpConnectView() {
   const defaultMcpPath =
     mcpEntry ||
     (bridge.platformName === 'windows'
-      ? '%LOCALAPPDATA%\\VoiceKitchen\\mcp\\mcp-server\\dist\\index.js'
-      : '~/Library/Application Support/VoiceKitchen/mcp/mcp-server/dist/index.js');
+      ? '%LOCALAPPDATA%\\VisionKitchen\\mcp\\mcp-server\\dist\\index.js'
+      : '~/Library/Application Support/VisionKitchen/mcp/mcp-server/dist/index.js');
   const claudeCliCmd = `claude mcp add voice-kitchen -- node "${defaultMcpPath}"`;
   const mcpJsonSnippet = JSON.stringify(
     {
@@ -42,7 +42,7 @@ export function McpConnectView() {
           args: [defaultMcpPath],
           env: {
             VOICE_KITCHEN_DATA_DIR:
-              dataDir || (bridge.platformName === 'windows' ? 'C:\\Users\\<User>\\AppData\\Roaming\\VoiceKitchen' : '/path/to/VoiceKitchen'),
+              dataDir || (bridge.platformName === 'windows' ? 'C:\\Users\\<User>\\AppData\\Roaming\\VisionKitchen' : '/path/to/VisionKitchen'),
           },
         },
       },
@@ -78,7 +78,7 @@ export function McpConnectView() {
           <div>
             <h2 className="vk-section-title text-base">本地 MCP 联动（零 OAuth · 零反代）</h2>
             <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--vk-text-secondary)' }}>
-              Voice Kitchen 绝不读取消费级订阅 OAuth Token，也不代理任何订阅接口。所有联动均遵循开放的
+              Vision Kitchen 绝不读取消费级订阅 OAuth Token，也不代理任何订阅接口。所有联动均遵循开放的
               <strong> MCP </strong>协议，由您在 Claude Code 或其他支持 MCP 的 Agent 中主动调用，安全读写本地录音与转写结果。
             </p>
             <div className="flex flex-wrap gap-1.5 mt-3">

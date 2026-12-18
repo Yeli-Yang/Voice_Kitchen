@@ -501,7 +501,7 @@ export function App() {
                   <AudioWaveform className="w-5 h-5" />
                 </div>
                 <div>
-                  <h1 className="vk-display-title text-base">Voice Kitchen</h1>
+                  <h1 className="vk-display-title text-base">Vision Kitchen</h1>
                   <div className="vk-caption" style={{ color: 'var(--vk-text-tertiary)' }}>
                     {isDesktop ? '桌面端' : 'Web 版'}
                   </div>

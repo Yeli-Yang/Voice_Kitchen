@@ -94,8 +94,8 @@ export function SystemSettingsPanel() {
       clearSessions([]);
       setStatusMsg(
         isMac
-          ? '全部本地数据、配置与自启动项已清空，正在将 VoiceKitchen.app 移入废纸篓并退出…'
-          : '全部本地数据、配置与开机自启项已清空；现在可正常卸载 Voice Kitchen。',
+          ? '全部本地数据、配置与自启动项已清空，正在将 VisionKitchen.app 移入废纸篓并退出…'
+          : '全部本地数据、配置与开机自启项已清空；现在可正常卸载 Vision Kitchen。',
       );
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : String(err));
@@ -362,7 +362,7 @@ export function SystemSettingsPanel() {
                 </div>
                 <div style={{ color: 'var(--vk-text-secondary)' }}>
                   {isMac
-                    ? '关闭自启、清空全部本地数据与 API Key，并将 VoiceKitchen.app 移入废纸篓（已导出文件不受影响）。'
+                    ? '关闭自启、清空全部本地数据与 API Key，并将 VisionKitchen.app 移入废纸篓（已导出文件不受影响）。'
                     : '关闭开机自启动并删除应用内缓存录音、模板、配置与 API Key（已导出文件不受影响）。'}
                 </div>
               </div>
@@ -407,7 +407,7 @@ export function SystemSettingsPanel() {
         title={isMac ? 'macOS 一键纯净卸载' : '清理全部本地数据'}
         message={
           isMac
-            ? '将关闭开机自启动、彻底清空应用内部缓存录音、转写稿、模板、配置与保存的 API Key，并自动把 VoiceKitchen.app 移入废纸篓后退出。（已导出的 WAV / Markdown / PDF 成品文件不受影响）'
+            ? '将关闭开机自启动、彻底清空应用内部缓存录音、转写稿、模板、配置与保存的 API Key，并自动把 VisionKitchen.app 移入废纸篓后退出。（已导出的 WAV / Markdown / PDF 成品文件不受影响）'
             : '将关闭开机自启动，并删除应用内缓存的录音、转写稿、模板、配置与保存的 API Key。（已导出的 WAV / Markdown / PDF 成品文件不受影响）'
         }
         confirmLabel={isMac ? '确认卸载' : '确认清理'}

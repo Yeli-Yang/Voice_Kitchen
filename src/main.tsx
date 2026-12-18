@@ -9,7 +9,7 @@ installGlobalErrorLogging('main');
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ErrorBoundary fallbackTitle="Voice Kitchen 遇到意外异常">
+    <ErrorBoundary fallbackTitle="Vision Kitchen 遇到意外异常">
       <App />
     </ErrorBoundary>
   </StrictMode>,

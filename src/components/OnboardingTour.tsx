@@ -64,7 +64,7 @@ export function OnboardingTour() {
         navTab: 'studio',
         icon: Layers,
         summary:
-          '欢迎使用 Voice Kitchen！只需记住一件事：这里的三个能力互相独立，互不卡脖子。',
+          '欢迎使用 Vision Kitchen！只需记住一件事：这里的三个能力互相独立，互不卡脖子。',
         bullets: [
           {
             label: '1. 录音（独立可用）',
@@ -243,7 +243,7 @@ export function OnboardingTour() {
           {
             label: '专属目录留存',
             text: isDesktop
-              ? '桌面端导出文件默认保存在「文档 / VoiceKitchen Exports」独立文件夹，卸载时不受影响。'
+              ? '桌面端导出文件默认保存在「文档 / VisionKitchen Exports」独立文件夹，卸载时不受影响。'
               : 'Web 版点击导出后直接下载到浏览器默认下载目录。',
           },
         ],
@@ -431,7 +431,7 @@ export function OnboardingTour() {
         className="fixed inset-0 z-[90] pointer-events-auto"
         role="dialog"
         aria-modal="true"
-        aria-label="Voice Kitchen 新手指引"
+        aria-label="Vision Kitchen 新手指引"
       >
         {/* 聚光灯遮罩层 */}
         {rect ? (

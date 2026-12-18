@@ -34,7 +34,7 @@ fn sanitize_file_stem(name: &str) -> String {
         .collect();
     let trimmed = cleaned.trim().trim_matches('.');
     if trimmed.is_empty() {
-        "voice-kitchen-audio".to_string()
+        "vision-kitchen-audio".to_string()
     } else {
         trimmed.to_string()
     }
@@ -45,23 +45,23 @@ pub fn data_root_dir() -> PathBuf {
         return PathBuf::from(custom);
     }
     if let Some(proj) = directories::BaseDirs::new() {
-        return proj.data_dir().join("VoiceKitchen");
+        return proj.data_dir().join("VisionKitchen");
     }
-    PathBuf::from("VoiceKitchenData")
+    PathBuf::from("VisionKitchenData")
 }
 
-/// 专属成品导出目录（独立于应用内部数据，卸载时 100% 保留）：Documents/VoiceKitchen Exports
+/// 专属成品导出目录（独立于应用内部数据，卸载时 100% 保留）：Documents/VisionKitchen Exports
 pub fn default_export_dir() -> PathBuf {
     if let Some(user_dirs) = directories::UserDirs::new() {
         if let Some(doc) = user_dirs.document_dir() {
-            return doc.join("VoiceKitchen Exports");
+            return doc.join("VisionKitchen Exports");
         }
         return user_dirs
             .home_dir()
             .join("Documents")
-            .join("VoiceKitchen Exports");
+            .join("VisionKitchen Exports");
     }
-    PathBuf::from("VoiceKitchen Exports")
+    PathBuf::from("VisionKitchen Exports")
 }
 
 #[tauri::command]
@@ -546,9 +546,9 @@ pub fn get_mcp_install_paths() -> McpInstallPaths {
     let data_dir = get_data_directory();
     let default_mcp_entry = if let Some(base_dirs) = directories::BaseDirs::new() {
         let mcp_root = if cfg!(target_os = "windows") {
-            base_dirs.data_local_dir().join("VoiceKitchen").join("mcp")
+            base_dirs.data_local_dir().join("VisionKitchen").join("mcp")
         } else {
-            base_dirs.data_dir().join("VoiceKitchen").join("mcp")
+            base_dirs.data_dir().join("VisionKitchen").join("mcp")
         };
         mcp_root
             .join("mcp-server")
@@ -557,7 +557,7 @@ pub fn get_mcp_install_paths() -> McpInstallPaths {
             .to_string_lossy()
             .to_string()
     } else {
-        PathBuf::from("VoiceKitchen")
+        PathBuf::from("VisionKitchen")
             .join("mcp")
             .join("mcp-server")
             .join("dist")
@@ -824,9 +824,9 @@ pub async fn purge_all_local_data(
             if let Some(user_dirs) = directories::UserDirs::new() {
                 let lib = user_dirs.home_dir().join("Library");
                 for dir in [
-                    lib.join("Application Support").join("com.voicekitchen.desktop"),
-                    lib.join("Caches").join("com.voicekitchen.desktop"),
-                    lib.join("WebKit").join("com.voicekitchen.desktop"),
+                    lib.join("Application Support").join("com.visionkitchen.desktop"),
+                    lib.join("Caches").join("com.visionkitchen.desktop"),
+                    lib.join("WebKit").join("com.visionkitchen.desktop"),
                 ] {
                     if dir.exists() {
                         let _ = fs::remove_dir_all(&dir);
@@ -841,7 +841,7 @@ pub async fn purge_all_local_data(
                             .and_then(|n| n.to_str())
                             .unwrap_or("")
                             .to_ascii_lowercase();
-                        if name.contains("voicekitchen") && name.ends_with(".plist") {
+                        if name.contains("visionkitchen") && name.ends_with(".plist") {
                             let _ = fs::remove_file(&p);
                         }
                     }

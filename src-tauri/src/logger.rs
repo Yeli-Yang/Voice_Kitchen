@@ -512,7 +512,7 @@ impl LoggerInner {
             .ok();
 
         let header = format!(
-            "# Voice Kitchen Log (structured logfmt) | version={} | run={} | os={}/{} | dir={}\n\
+            "# Vision Kitchen Log (structured logfmt) | version={} | run={} | os={}/{} | dir={}\n\
              # Columns: <ISO8601_UTC> <LEVEL> <source/module> [event=...] [session=...] msg=\"...\" [key=value ...]\n\
              # Privacy: API keys, tokens, secrets & sensitive URL queries are auto-redacted to [REDACTED].\n",
             self.version,
@@ -618,7 +618,7 @@ pub fn init(version: &str) {
             "rust",
             "app",
             "app.start",
-            "Voice Kitchen started",
+            "Vision Kitchen started",
             None,
             Some(json!({
                 "version": version,
@@ -803,7 +803,7 @@ mod tests {
         let log_txt = fs::read_to_string(temp_dir.join("latest.log")).unwrap();
         assert!(!temp_dir.join("latest.jsonl").exists());
         assert!(!temp_dir.join("README.md").exists());
-        assert!(log_txt.contains("# Voice Kitchen Log (structured logfmt)"));
+        assert!(log_txt.contains("# Vision Kitchen Log (structured logfmt)"));
         assert!(log_txt.contains("WARN "));
         assert!(log_txt.contains("web/failover"));
         assert!(log_txt.contains("event=stt.failover"));

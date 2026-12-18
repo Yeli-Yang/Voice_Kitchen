@@ -215,12 +215,12 @@ pub fn run() {
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
             let toggle_rec = MenuItem::with_id(app, "toggle_rec", "开始 / 停止录音", true, None::<&str>)?;
             let toggle_pill = MenuItem::with_id(app, "toggle_pill", "显示 / 隐藏悬浮窗", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "退出 Voice Kitchen", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出 Vision Kitchen", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &toggle_rec, &toggle_pill, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("Voice Kitchen")
+                .tooltip("Vision Kitchen")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
@@ -401,10 +401,10 @@ pub fn run() {
             logger::get_log_directory,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building Voice Kitchen")
+        .expect("error while building Vision Kitchen")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
-                logger::info("app", "app.exit", "Voice Kitchen exiting", None);
+                logger::info("app", "app.exit", "Vision Kitchen exiting", None);
                 let _ = app_handle
                     .state::<AppRuntimeState>()
                     .audio_manager

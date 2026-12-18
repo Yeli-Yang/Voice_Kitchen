@@ -15,7 +15,7 @@ const MAX_RESPONSE_BYTES: usize = 20 * 1024 * 1024;
 fn get_shared_client() -> &'static reqwest::Client {
     SHARED_HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .user_agent(concat!("VoiceKitchen/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("VisionKitchen/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(180))

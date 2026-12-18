@@ -191,7 +191,7 @@ async function openDb(): Promise<IDBDatabase> {
     };
     req.onblocked = () => {
       cachedDbPromise = null;
-      reject(new Error('浏览器本地数据库正被其他「Voice Kitchen」标签页占用，请关闭多余标签页后刷新重试'));
+      reject(new Error('浏览器本地数据库正被其他「Vision Kitchen」标签页占用，请关闭多余标签页后刷新重试'));
     };
     req.onsuccess = () => {
       const db = req.result;

@@ -21,7 +21,7 @@ export function buildSummaryPrintableHtml(session: RecordingSession): string {
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <title>${escapeHtml(session.title)} - Voice Kitchen AI 总结报告</title>
+  <title>${escapeHtml(session.title)} - Vision Kitchen AI 总结报告</title>
   <style>
     @page { size: A4; margin: 18mm 16mm; }
     body {
@@ -81,7 +81,7 @@ export function buildSummaryPrintableHtml(session: RecordingSession): string {
   </div>
   <main>${renderedHtml}</main>
   <div class="footer">
-    <span>由 Voice Kitchen 生成</span>
+    <span>由 Vision Kitchen 生成</span>
     <span>本地优先 · 隐私可控</span>
   </div>
 </body>

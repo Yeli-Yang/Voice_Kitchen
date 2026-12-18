@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "VoiceKitchen",
+  "productName": "VisionKitchen",
   "version": "0.0.2",
-  "identifier": "com.voicekitchen.desktop",
+  "identifier": "com.visionkitchen.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Voice Kitchen",
+        "title": "Vision Kitchen",
         "width": 1180,
         "height": 760,
         "minWidth": 880,
@@ -24,7 +24,7 @@
       },
       {
         "label": "overlay",
-        "title": "Voice Kitchen 悬浮窗",
+        "title": "Vision Kitchen 悬浮窗",
         "url": "overlay.html",
         "width": 460,
         "height": 76,
@@ -41,7 +41,7 @@
       "csp": "default-src 'self' ipc: http://ipc.localhost http://asset.localhost https://asset.localhost asset:; img-src 'self' data: blob: http://asset.localhost https://asset.localhost asset:; media-src 'self' blob: http://asset.localhost https://asset.localhost asset:; connect-src 'self' ipc: http://ipc.localhost http://asset.localhost https://asset.localhost asset: blob: ws: wss: http://127.0.0.1:* http://localhost:* https:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob: data:; child-src 'self' blob: data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
       "assetProtocol": {
         "enable": true,
-        "scope": ["$DATA/VoiceKitchen/**", "$APPDATA/VoiceKitchen/**"]
+        "scope": ["$DATA/VisionKitchen/**", "$APPDATA/VisionKitchen/**"]
       }
     }
   },

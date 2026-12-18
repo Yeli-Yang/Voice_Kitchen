@@ -86,7 +86,7 @@ export function AboutView() {
           </div>
 
           <div className="space-y-1">
-            <h2 className="vk-display-title text-2xl">Voice Kitchen</h2>
+            <h2 className="vk-display-title text-2xl">Vision Kitchen</h2>
             <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
               <span
                 className="px-2.5 py-0.5 rounded-full font-mono font-semibold"

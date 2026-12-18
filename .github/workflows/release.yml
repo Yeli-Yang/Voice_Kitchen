@@ -1,4 +1,4 @@
-name: Release Voice Kitchen
+name: Release Vision Kitchen
 
 on:
   push:
@@ -115,9 +115,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ steps.tag.outputs.name }}
-          releaseName: "Voice Kitchen ${{ steps.tag.outputs.name }}"
+          releaseName: "Vision Kitchen ${{ steps.tag.outputs.name }}"
           releaseBody: |
-            ## Voice Kitchen ${{ steps.tag.outputs.name }}
+            ## Vision Kitchen ${{ steps.tag.outputs.name }}
 
             正在构建跨平台安装包并汇总版本更新日志…
           releaseDraft: false
@@ -159,15 +159,15 @@ jobs:
           else
             TAG="v$(node -p "require('./package.json').version")"
           fi
-          (cd dist && zip -r "../voice-kitchen-web-${TAG}.zip" .)
+          (cd dist && zip -r "../vision-kitchen-web-${TAG}.zip" .)
           mkdir -p mcp-bundle/mcp-server
           cp -r mcp-server/dist mcp-bundle/mcp-server/
           cp mcp-server/package.json mcp-server/package-lock.json mcp-bundle/mcp-server/
           cp -r skills mcp-bundle/
-          (cd mcp-bundle && zip -r "../voice-kitchen-mcp-${TAG}.zip" .)
+          (cd mcp-bundle && zip -r "../vision-kitchen-mcp-${TAG}.zip" .)
 
           mkdir -p checksum-staging
-          cp "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" checksum-staging/
+          cp "vision-kitchen-web-${TAG}.zip" "vision-kitchen-mcp-${TAG}.zip" checksum-staging/
           gh release download "$TAG" -p "*.exe" -p "*.dmg" -p "voice-kitchen-whisper-*.zip" --dir checksum-staging
           (cd checksum-staging && sha256sum * > ../SHA256SUMS.txt)
 
@@ -180,7 +180,7 @@ jobs:
           else
             TAG="v$(node -p "require('./package.json').version")"
           fi
-          gh release upload "$TAG" "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" SHA256SUMS.txt --clobber
+          gh release upload "$TAG" "vision-kitchen-web-${TAG}.zip" "vision-kitchen-mcp-${TAG}.zip" SHA256SUMS.txt --clobber
           node scripts/extract-release-notes.mjs "$TAG" --with-assets > release-notes.md
           if [[ "$TAG" == *-* || "$TAG" == v0.* ]]; then
             gh release edit "$TAG" --notes-file release-notes.md --prerelease

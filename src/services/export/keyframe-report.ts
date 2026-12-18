@@ -87,7 +87,7 @@ export function buildStandaloneSummaryHtml(
   resolvedMarkdown: string,
 ): string {
   const safeBodyHtml = renderSafeMarkdown(resolvedMarkdown);
-  const title = escapeHtml(session.title || 'Voice Kitchen 图文总结');
+  const title = escapeHtml(session.title || 'Vision Kitchen 图文总结');
   const createdStr = escapeHtml(new Date(session.createdAt).toLocaleString());
   const durationStr = escapeHtml(formatTimestamp(session.durationMs));
   const kfCount = session.keyframes?.length ?? 0;
@@ -97,7 +97,7 @@ export function buildStandaloneSummaryHtml(
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>${title} - Voice Kitchen 图文战报</title>
+<title>${title} - Vision Kitchen 图文战报</title>
 <style>
   body {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Microsoft YaHei UI", sans-serif;
@@ -161,7 +161,7 @@ export function buildStandaloneSummaryHtml(
 <body>
   <div class="card">
     <h1>${title}</h1>
-    <div class="meta">生成时间：${createdStr} · 录音时长：${durationStr}${kfCount > 0 ? ` · 含 ${kfCount} 张关键帧截图` : ''} · 由 Voice Kitchen 生成</div>
+    <div class="meta">生成时间：${createdStr} · 录音时长：${durationStr}${kfCount > 0 ? ` · 含 ${kfCount} 张关键帧截图` : ''} · 由 Vision Kitchen 生成</div>
     <article>${safeBodyHtml}</article>
   </div>
 </body>
