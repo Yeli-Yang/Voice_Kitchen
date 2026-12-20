@@ -2,6 +2,48 @@ import type { SttProviderId, SttProviderMeta } from '../types/domain';
 
 export const DEFAULT_STT_PROVIDER: SttProviderId = 'azure-china';
 
+export const AZURE_SPEECH_REGIONS: Record<
+  'azure-china' | 'azure-global',
+  Array<{ value: string; label: string }>
+> = {
+  'azure-china': [
+    { value: 'chinaeast2', label: '中国东部 2 (chinaeast2)' },
+    { value: 'chinanorth2', label: '中国北部 2 (chinanorth2)' },
+    { value: 'chinanorth3', label: '中国北部 3 (chinanorth3)' },
+    { value: 'chinaeast3', label: '中国东部 3 (chinaeast3)' },
+    { value: 'chinaeast', label: '中国东部 (chinaeast)' },
+    { value: 'chinanorth', label: '中国北部 (chinanorth)' },
+  ],
+  'azure-global': [
+    { value: 'eastasia', label: '东亚 / 香港 (eastasia)' },
+    { value: 'southeastasia', label: '东南亚 / 新加坡 (southeastasia)' },
+    { value: 'japaneast', label: '日本东部 (japaneast)' },
+    { value: 'japanwest', label: '日本西部 (japanwest)' },
+    { value: 'koreacentral', label: '韩国中部 (koreacentral)' },
+    { value: 'eastus', label: '美国东部 (eastus)' },
+    { value: 'eastus2', label: '美国东部 2 (eastus2)' },
+    { value: 'westus', label: '美国西部 (westus)' },
+    { value: 'westus2', label: '美国西部 2 (westus2)' },
+    { value: 'westus3', label: '美国西部 3 (westus3)' },
+    { value: 'centralus', label: '美国中部 (centralus)' },
+    { value: 'northcentralus', label: '美国中北部 (northcentralus)' },
+    { value: 'southcentralus', label: '美国中南部 (southcentralus)' },
+    { value: 'canadacentral', label: '加拿大中部 (canadacentral)' },
+    { value: 'brazilsouth', label: '巴西南部 (brazilsouth)' },
+    { value: 'westeurope', label: '西欧 (westeurope)' },
+    { value: 'northeurope', label: '北欧 (northeurope)' },
+    { value: 'uksouth', label: '英国南部 (uksouth)' },
+    { value: 'francecentral', label: '法国中部 (francecentral)' },
+    { value: 'germanywestcentral', label: '德国中西部 (germanywestcentral)' },
+    { value: 'swedencentral', label: '瑞典中部 (swedencentral)' },
+    { value: 'switzerlandnorth', label: '瑞士北部 (switzerlandnorth)' },
+    { value: 'australiaeast', label: '澳大利亚东部 (australiaeast)' },
+    { value: 'centralindia', label: '印度中部 (centralindia)' },
+    { value: 'uaenorth', label: '阿联酋北部 (uaenorth)' },
+    { value: 'southafricanorth', label: '南非北部 (southafricanorth)' },
+  ],
+};
+
 /**
  * 声明式 STT 服务商注册表：统一简洁中文说明与标准字段标签。
  */
