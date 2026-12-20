@@ -7,9 +7,11 @@ import {
   resolveKeyframePlaceholdersInMarkdown,
 } from '../src/services/export/keyframe-report';
 import {
+  buildScreenAssistantPrompts,
   extractRecentTranscriptSnippet,
   parseVisionAnalysisOutput,
 } from '../src/services/screen-assistant';
+import { useRuntimeStore } from '../src/store/runtime-store';
 import { renderSafeMarkdown } from '../src/services/security/sanitize';
 import type { RecordingSession, SessionKeyframe } from '../src/types/domain';
 
@@ -49,7 +51,7 @@ describe('Windows Beta Screen Assistant & Keyframe Report', () => {
     expect(parsed.analysis).not.toContain('图注：');
   });
 
-  it('extracts recent 60s transcript snippet with speaker labels', () => {
+  it('extracts recent 30s transcript snippet strictly by time window', () => {
     const session: RecordingSession = {
       id: 'sess-kf',
       title: '测试会议',
@@ -68,25 +70,87 @@ describe('Windows Beta Screen Assistant & Keyframe Report', () => {
           speakerId: 'me',
           speakerLabel: '我方 (麦克风)',
           speakerRole: 'me',
-          startMs: 10_000,
-          endMs: 20_000,
-          text: '开场寒暄（超出 60 秒窗口）',
+          startMs: 100_000,
+          endMs: 130_000,
+          text: '较早的发言（超出 30 秒窗口）',
         },
         {
           id: 's2',
           speakerId: 'remote',
           speakerLabel: '对方 (系统音)',
           speakerRole: 'remote',
-          startMs: 140_000,
+          startMs: 155_000,
           endMs: 175_000,
           text: '你看屏幕上这个 403 报错',
         },
       ],
     };
 
-    const snippet = extractRecentTranscriptSnippet(session, 60_000);
-    expect(snippet).not.toContain('开场寒暄');
+    const snippet = extractRecentTranscriptSnippet(session);
+    expect(snippet).not.toContain('较早的发言');
     expect(snippet).toContain('对方 (系统音): 你看屏幕上这个 403 报错');
+  });
+
+  it('does not pull stale segments outside 30s window during silent recording gap', () => {
+    const session: RecordingSession = {
+      id: 'sess-silent-gap',
+      title: '测试会议',
+      createdAt: Date.now(),
+      durationMs: 240_000,
+      sourceLanguage: 'auto',
+      targetLanguage: 'zh-CN',
+      sampleRate: 16000,
+      channels: 2,
+      hasSystemAudio: true,
+      hasMicAudio: true,
+      speakerNames: { me: '我方', remote: '对方' },
+      segments: [
+        {
+          id: 's1',
+          speakerId: 'me',
+          speakerLabel: '我方 (麦克风)',
+          speakerRole: 'me',
+          startMs: 30_000,
+          endMs: 45_000,
+          text: '三分钟前讨论的旧话题',
+        },
+      ],
+    };
+
+    useRuntimeStore.setState({
+      recordingStatus: 'recording',
+      recordingSessionId: 'sess-silent-gap',
+      recordingDurationMs: 220_000,
+      interimSegments: {},
+    });
+    try {
+      const snippet = extractRecentTranscriptSnippet(session);
+      expect(snippet).toBe('');
+    } finally {
+      useRuntimeStore.setState({
+        recordingStatus: 'idle',
+        recordingSessionId: null,
+        recordingDurationMs: 0,
+        interimSegments: {},
+      });
+    }
+  });
+
+  it('builds content-explanation prompts that prominently inject transcript context', () => {
+    const { systemPrompt, userText } = buildScreenAssistantPrompts(
+      '[01:10] 对方 (系统音): 这个架构里前面要加一层原生 WAF',
+      '',
+    );
+    expect(systemPrompt).toContain('内容解释');
+    expect(systemPrompt).toContain('不要流水账式罗列');
+    expect(userText).toContain('最近语音转写上下文');
+    expect(userText).toContain('原生 WAF');
+
+    const parsed = parseVisionAnalysisOutput(
+      '图注：WAF 分层部署架构\n💡 内容解读：图中展示了流量先经过 Azure 原生 WAF 再转发到后端集群的链路。\n🎯 关注要点：确认双层 WAF 规则不要重复拦截。',
+    );
+    expect(parsed.caption).toBe('WAF 分层部署架构');
+    expect(parsed.analysis).toContain('💡 内容解读');
   });
 
   it('formats keyframe prompt, appends unreferenced keyframes, renders data:image safely, and exports standalone HTML', () => {

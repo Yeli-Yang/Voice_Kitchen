@@ -210,7 +210,9 @@ export function ScreenAssistantCard({
                       className="text-xs animate-pulse"
                       style={{ color: 'var(--vk-indigo)' }}
                     >
-                      正在结合{state.transcriptSnippet ? '近 1 分钟对话与' : ''}画面实时分析…
+                      {state.transcriptSnippet
+                        ? '正在结合近 30 秒语音与画面解读内容…'
+                        : '正在解读当前画面核心内容…'}
                     </div>
                   )}
                   {state.analysisText && (
@@ -238,7 +240,7 @@ export function ScreenAssistantCard({
                   }}
                   title={state.transcriptSnippet}
                 >
-                  已自动关联最近语音上下文
+                  已结合近 30 秒语音上下文（悬停预览）
                 </div>
               )}
             </>

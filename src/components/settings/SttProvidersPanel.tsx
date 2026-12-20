@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { AlertCircle, DownloadCloud, Loader2, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
-import { getSttProviderMeta } from '../../config/stt-providers';
+import { AZURE_SPEECH_REGIONS, getSttProviderMeta } from '../../config/stt-providers';
 import { getPlatformBridge } from '../../services/platform';
 import {
   isLocalSttProvider,
@@ -54,6 +54,7 @@ export function SttProvidersPanel() {
   } | null>(null);
   const [whisperInstalling, setWhisperInstalling] = useState(false);
   const [whisperProgress, setWhisperProgress] = useState<{ percent: number; message: string } | null>(null);
+  const [customRegionOpen, setCustomRegionOpen] = useState(false);
 
   useEffect(() => {
     if (recordingStatus === 'idle') {
@@ -233,6 +234,7 @@ export function SttProvidersPanel() {
                 onClick={() => {
                   setSelectedKey(item.key);
                   setCmdMsg(null);
+                  setCustomRegionOpen(false);
                 }}
               />
             );
@@ -376,6 +378,51 @@ export function SttProvidersPanel() {
                     placeholder={field.placeholder}
                     className="vk-input w-full px-3 py-2 rounded-xl text-xs"
                   />
+                </div>
+              );
+            }
+
+            if (
+              field.key === 'region' &&
+              (current.baseId === 'azure-china' || current.baseId === 'azure-global')
+            ) {
+              const regionOptions = AZURE_SPEECH_REGIONS[current.baseId];
+              const trimmedRegion = current.config.region.trim();
+              const isPreset = regionOptions.some((opt) => opt.value === trimmedRegion);
+              const showCustomInput = customRegionOpen || (Boolean(trimmedRegion) && !isPreset);
+              return (
+                <div key={field.key} className="block text-xs space-y-1">
+                  <span className="font-medium" style={{ color: 'var(--vk-text-secondary)' }}>
+                    {field.label}
+                  </span>
+                  <AppleSelect
+                    ariaLabel="Azure 语音服务区域"
+                    size="md"
+                    className="w-full"
+                    placeholder="选择 Azure 区域"
+                    value={showCustomInput ? '__custom__' : trimmedRegion}
+                    options={[
+                      ...regionOptions,
+                      { value: '__custom__', label: '自定义区域…' },
+                    ]}
+                    onChange={(val) => {
+                      if (val === '__custom__') {
+                        setCustomRegionOpen(true);
+                        return;
+                      }
+                      setCustomRegionOpen(false);
+                      handlePatch({ region: val });
+                    }}
+                  />
+                  {showCustomInput && (
+                    <input
+                      type="text"
+                      value={current.config.region}
+                      onChange={(e) => handlePatch({ region: e.target.value })}
+                      placeholder={field.placeholder}
+                      className="vk-input w-full px-3 py-2 rounded-xl text-xs mt-1.5"
+                    />
+                  )}
                 </div>
               );
             }

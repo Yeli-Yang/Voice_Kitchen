@@ -1,6 +1,6 @@
 [package]
 name = "vision-kitchen"
-version = "0.0.5"
+version = "0.0.6"
 description = "Vision Kitchen - Windows 实时会议视觉助手、双轨录音、转写翻译与图文战报"
 authors = ["Voice Kitchen Contributors"]
 edition = "2021"

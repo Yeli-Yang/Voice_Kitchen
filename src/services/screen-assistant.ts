@@ -15,7 +15,7 @@ import {
   type ResolvedAiProvider,
 } from './provider-registry';
 
-const RECENT_CONTEXT_WINDOW_MS = 60_000;
+const RECENT_CONTEXT_WINDOW_MS = 30_000;
 let captureInFlight = false;
 let toastClearTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -54,8 +54,8 @@ export function getEffectiveVisionAiChain(
 }
 
 /**
- * 提取会话最近 45–60 秒的实时转写文本（含发言人声道标记 + 正在识别的实时草稿）。
- * 若当前未在录音或无近期字幕，返回空字符串。
+ * 提取会话最近 30 秒的实时转写文本（含发言人声道标记 + 正在识别的实时草稿）。
+ * 严格按时间窗口过滤，不按条数回退到久远内容。
  */
 export function extractRecentTranscriptSnippet(
   session: RecordingSession | undefined,
@@ -93,7 +93,7 @@ export function extractRecentTranscriptSnippet(
   for (const interim of interims) {
     lines.push(`[实时] ${interim.speakerLabel}: ${interim.text.trim()}`);
   }
-  return lines.slice(-14).join('\n');
+  return lines.join('\n');
 }
 
 /**
@@ -121,7 +121,12 @@ export function parseVisionAnalysisOutput(raw: string): { caption: string; analy
   if (!caption) {
     const firstContent = analysis
       .split(/\r?\n/)
-      .map((l) => l.replace(/^[-*•#\s📍🔍💡]+/, '').replace(/^(?:画面定位|核心问题|建议动作)\s*[:：]\s*/, '').trim())
+      .map((l) =>
+        l
+          .replace(/^[-*•#\s📍🔍💡🎯]+/, '')
+          .replace(/^(?:画面定位|核心问题|建议动作|内容解读|关注要点)\s*[:：]\s*/, '')
+          .trim(),
+      )
       .find(Boolean);
     caption = (firstContent ?? '屏幕关键帧').slice(0, 24);
   }
@@ -131,26 +136,28 @@ export function parseVisionAnalysisOutput(raw: string): { caption: string; analy
   return { caption, analysis };
 }
 
-function buildScreenAssistantPrompts(transcriptSnippet: string, glossaryBlock: string): {
+export function buildScreenAssistantPrompts(transcriptSnippet: string, glossaryBlock: string): {
   systemPrompt: string;
   userText: string;
 } {
   const systemLines = [
-    '你是实时会议视觉助手。用户刚刚在 Windows 会议/演示中按下抓屏热键，请你结合屏幕截图与最近 1 分钟的实时对话（如有），用极简、高信息密度的 3 段战报风格给出结论。',
-    '严格遵守以下输出格式（总字数控制在 150 字以内，适合在悬浮窗 2–3 秒内快速扫读）：',
-    '图注：<15字以内概括画面核心，如“Azure WAF 规则拦截 403 报错”>',
-    '📍 画面定位：<1句话说明当前屏幕内容/页面/报错位置>',
-    '🔍 核心问题：<1–2句直指最关键的异常、配置点或结论>',
-    '💡 建议动作：<1–2句给出立即可执行的操作或回复话术>',
-    '不要输出多余开场白或代码块外壳。',
+    '你是实时会议与演示的视觉理解助手。请结合屏幕截图与最近一段语音转写上下文（如有），用简洁直白的中文直接解释当前内容在讲什么、核心含义与关键结论。',
+    '要求：',
+    '1. 聚焦「内容解释」而非「画面描述」：不要流水账式罗列屏幕里有哪些窗口、按钮、布局或图标，直接提炼画面中的核心信息、概念逻辑、数据含义或报错根因。',
+    '2. 必须融合语音上下文：当提供了对话转写时，优先围绕发言人正在讨论的话题、疑问或重点来解读截图，把听到的内容与画面信息对应起来。',
+    '3. 总字数控制在 160 字以内，适合悬浮窗 2–3 秒快速扫读；不要输出开场白或代码块外壳。',
+    '严格按以下格式输出：',
+    '图注：<15字以内概括核心主题，如“WAF 规则 942100 拦截原因”>',
+    '💡 内容解读：<2–3句简洁解释当前画面与对话传达的核心意思、关键逻辑或原因>',
+    '🎯 关注要点：<1–2句提炼最关键的结论、风险点或下一步动作>',
   ];
   if (glossaryBlock) {
     systemLines.push('', glossaryBlock);
   }
 
   const userText = transcriptSnippet
-    ? `请结合以下最近 45–60 秒的实时会议对话，分析这张屏幕截图：\n\n${transcriptSnippet}`
-    : '当前未开启录音（无对话上下文），请直接分析这张屏幕截图的关键信息与建议动作。';
+    ? `【最近语音转写上下文（请务必结合以下对话来解读截图）】\n${transcriptSnippet}\n\n【任务】\n请结合上述语音对话，简洁解释这张截图的核心内容与含义，不要只描述画面里出现了什么元素。`
+    : '当前暂无语音转写上下文。请直接简洁解释这张截图的核心内容、关键逻辑或结论，不要只描述画面里出现了什么元素。';
 
   return {
     systemPrompt: systemLines.join('\n'),
@@ -252,7 +259,9 @@ export async function triggerScreenCaptureAnalysis(): Promise<void> {
     });
 
     const captured = await bridge.captureScreenKeyframe(session.id);
-    const transcriptSnippet = extractRecentTranscriptSnippet(session);
+    const latestSession =
+      useAppStore.getState().sessions.find((s) => s.id === session.id) ?? session;
+    const transcriptSnippet = extractRecentTranscriptSnippet(latestSession);
     const keyframeId = `kf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
     const initialKeyframe: SessionKeyframe = {
