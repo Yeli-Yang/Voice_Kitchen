@@ -242,6 +242,15 @@ function enqueueRefinedRetranslations(
   const headAi = aiChain[0];
   if (!headAi || headAi.baseId === 'claude-code-mcp') return;
   for (const item of items) {
+    if (
+      shouldSkipTranslation({
+        text: item.text,
+        targetLanguage: state.settings.targetLanguage,
+        sourceLanguage: state.settings.sourceLanguage,
+      })
+    ) {
+      continue;
+    }
     enqueueTranslateJob({
       sessionId,
       segmentId: item.segmentId,
@@ -768,9 +777,12 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
           .setPipelineStatus(`实时翻译 ${from} 失败，已切换 Fallback：${to}`);
       },
     });
-    if (translation) {
+    const trimmedTranslation = translation?.trim() ?? '';
+    if (trimmedTranslation && trimmedTranslation !== job.text.trim()) {
       lastTranslatedSourceBySeg.set(`${job.sessionId}:${job.segmentId}`, job.text.trim());
-      useAppStore.getState().updateSegmentTranslation(job.sessionId, job.segmentId, translation);
+      useAppStore
+        .getState()
+        .updateSegmentTranslation(job.sessionId, job.segmentId, trimmedTranslation);
       schedulePersistSession(job.sessionId);
     } else {
       useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
@@ -1143,6 +1155,14 @@ export async function startRecordingSession(): Promise<void> {
       null,
     );
     runtime.setRecordingStatus('recording');
+    if (
+      bridge.isDesktop &&
+      store.settings.showFloatingPill &&
+      store.settings.minimizeMainOnRecord !== false &&
+      !stopRequestedDuringStart
+    ) {
+      void bridge.minimizeMainWindow?.().catch(() => {});
+    }
     if (stopRequestedDuringStart) {
       stopRequestedDuringStart = false;
       void stopRecordingSession().catch(() => {});

@@ -118,7 +118,7 @@ export function FloatingPill({
     let cancelled = false;
     let unlistenState: (() => void) | undefined;
     let unlistenExpanded: (() => void) | undefined;
-    void import('@tauri-apps/api/event').then(async ({ listen }) => {
+    void import('@tauri-apps/api/event').then(async ({ listen, emit }) => {
       const fnState = await listen<OverlaySyncedState>('vk-overlay-state', (ev) => {
         setSyncedState(ev.payload);
         if (ev.payload.theme) {
@@ -134,6 +134,7 @@ export function FloatingPill({
       } else {
         unlistenState = fnState;
         unlistenExpanded = fnExpanded;
+        await emit('vk-overlay-ready');
       }
     });
     return () => {

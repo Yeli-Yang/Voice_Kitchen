@@ -10,13 +10,53 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, LogicalSize, Manager, Size, WindowEvent};
+use tauri::{Emitter, LogicalSize, Manager, Size, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 pub struct AppRuntimeState {
     pub minimize_to_tray: AtomicBool,
+    pub main_shown: AtomicBool,
     pub audio_manager: Arc<audio::AudioCaptureManager>,
     pub current_shortcut: std::sync::Mutex<String>,
+}
+
+/// 按需懒创建独立透明悬浮窗，避免冷启动瞬间与主窗口并发初始化双 WebView2 触发 Win11 GPU 合成黑屏。
+fn ensure_overlay_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window("overlay") {
+        return Ok(existing);
+    }
+    WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+        .title("Voice Kitchen 悬浮窗")
+        .inner_size(520.0, 96.0)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .shadow(false)
+        .build()
+        .map_err(|e| format!("创建悬浮窗失败: {e}"))
+}
+
+#[tauri::command]
+fn show_main_window(app: tauri::AppHandle, state: tauri::State<AppRuntimeState>) {
+    if std::env::args().any(|arg| arg == "--minimized") && !state.main_shown.load(Ordering::Relaxed) {
+        return;
+    }
+    state.main_shown.store(true, Ordering::Relaxed);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+#[tauri::command]
+fn minimize_main_window(app: tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.minimize();
+    }
 }
 
 #[tauri::command]
@@ -48,16 +88,16 @@ fn set_minimize_to_tray(state: tauri::State<AppRuntimeState>, enabled: bool) {
 
 #[tauri::command]
 fn set_overlay_visible(app: tauri::AppHandle, visible: bool, expanded: bool) -> Result<(), String> {
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        if visible {
-            let (w, h) = if expanded { (520.0, 360.0) } else { (520.0, 96.0) };
-            let _ = overlay.set_size(Size::Logical(LogicalSize { width: w, height: h }));
-            let _ = overlay.emit("vk-overlay-expanded", expanded);
-            let _ = overlay.show();
-        } else {
-            let _ = overlay.emit("vk-overlay-expanded", false);
-            let _ = overlay.hide();
-        }
+    if visible {
+        let overlay = ensure_overlay_window(&app)?;
+        let (w, h) = if expanded { (520.0, 360.0) } else { (520.0, 96.0) };
+        let _ = overlay.set_size(Size::Logical(LogicalSize { width: w, height: h }));
+        let _ = overlay.set_always_on_top(true);
+        let _ = overlay.emit("vk-overlay-expanded", expanded);
+        let _ = overlay.show();
+    } else if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.emit("vk-overlay-expanded", false);
+        let _ = overlay.hide();
     }
     Ok(())
 }
@@ -143,6 +183,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppRuntimeState {
             minimize_to_tray: AtomicBool::new(true),
+            main_shown: AtomicBool::new(false),
             audio_manager,
             current_shortcut: std::sync::Mutex::new("CommandOrControl+Shift+R".to_string()),
         })
@@ -172,8 +213,12 @@ pub fn run() {
                             if overlay.is_visible().unwrap_or(false) {
                                 let _ = overlay.hide();
                             } else {
+                                let _ = overlay.set_always_on_top(true);
                                 let _ = overlay.show();
                             }
+                        } else if let Ok(overlay) = ensure_overlay_window(app) {
+                            let _ = overlay.set_always_on_top(true);
+                            let _ = overlay.show();
                         }
                     }
                     "quit" => {
@@ -218,11 +263,20 @@ pub fn run() {
                 .asset_protocol_scope()
                 .allow_directory(storage::data_root_dir(), true);
 
-            // 自启传参 --minimized 时隐藏主窗口直接驻留系统托盘
-            if std::env::args().any(|arg| arg == "--minimized") {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.hide();
-                }
+            // 自启传参 --minimized 时保持主窗口隐藏驻留系统托盘；
+            // 否则等待前端首帧渲染完成后主动调用 show_main_window，并设置 2 秒兜底强制显示避免永久不可见。
+            if !std::env::args().any(|arg| arg == "--minimized") {
+                let fallback_app = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    let state = fallback_app.state::<AppRuntimeState>();
+                    if !state.main_shown.swap(true, Ordering::Relaxed) {
+                        if let Some(w) = fallback_app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
             }
 
             // 注册默认全局快捷键 CommandOrControl+Shift+R
@@ -270,6 +324,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             open_external_url,
             set_minimize_to_tray,
+            show_main_window,
+            minimize_main_window,
             set_overlay_visible,
             update_global_shortcut,
             audio::start_audio_capture,

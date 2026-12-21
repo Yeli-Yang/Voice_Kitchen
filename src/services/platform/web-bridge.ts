@@ -123,6 +123,8 @@ export function createWebBridge(): PlatformBridge {
     },
     async setAutoStart() {},
     async setMinimizeToTray() {},
+    async showMainWindow() {},
+    async minimizeMainWindow() {},
     async updateGlobalShortcut() {},
     async setOverlayVisible() {},
     async runLocalStt() {

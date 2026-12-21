@@ -121,11 +121,26 @@ function DesktopOverlaySync() {
       }
     };
 
+    let unlistenReady: (() => void) | undefined;
+    let cancelled = false;
+    void import('@tauri-apps/api/event').then(async ({ listen }) => {
+      const fn = await listen('vk-overlay-ready', () => {
+        emitNow();
+      });
+      if (cancelled) {
+        fn();
+      } else {
+        unlistenReady = fn;
+      }
+    });
+
     emitNow();
     const unsubRuntime = useRuntimeStore.subscribe(scheduleEmit);
     const unsubApp = useAppStore.subscribe(scheduleEmit);
 
     return () => {
+      cancelled = true;
+      unlistenReady?.();
       unsubRuntime();
       unsubApp();
       if (timer) clearTimeout(timer);
@@ -225,6 +240,21 @@ export function App() {
       }
     })();
   }, [isDesktop, setSessions]);
+
+  // 桌面端首帧渲染就绪后再显示主窗口，避免 Win11 WebView2 冷启动暴露未绘制黑帧
+  useEffect(() => {
+    if (!isDesktop) return;
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        void getPlatformBridge().showMainWindow?.().catch(() => {});
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [isDesktop]);
 
   // 同步浅色/深色主题（含置顶 PiP 窗口）
   useEffect(() => {

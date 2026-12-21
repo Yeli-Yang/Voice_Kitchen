@@ -91,6 +91,8 @@ export interface PlatformBridge {
   exportTextFile: (filename: string, content: string, filters: Array<{ name: string; extensions: string[] }>) => Promise<boolean>;
   setAutoStart: (enabled: boolean) => Promise<void>;
   setMinimizeToTray: (enabled: boolean) => Promise<void>;
+  showMainWindow?: () => Promise<void>;
+  minimizeMainWindow?: () => Promise<void>;
   updateGlobalShortcut: (shortcut: string) => Promise<void>;
   setOverlayVisible: (visible: boolean, expanded?: boolean) => Promise<void>;
   prewarmAudioPermission?: () => Promise<'granted' | 'denied' | 'unsupported'>;

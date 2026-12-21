@@ -526,12 +526,13 @@ export function SummaryView() {
                 style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
               >
                 <Languages className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-accent)' }} />
-                <span style={{ color: 'var(--vk-text-secondary)' }}>目标语言</span>
+                <span className="shrink-0" style={{ color: 'var(--vk-text-secondary)' }}>目标语言</span>
                 <AppleSelect
                   ariaLabel="总结目标语言"
                   variant="embedded"
                   disabled={isBusyAny}
                   value={targetLanguage}
+                  className="w-[92px]"
                   options={SUPPORTED_LANGUAGES.map((lang) => ({
                     value: lang.code,
                     label: lang.name,
@@ -581,7 +582,7 @@ export function SummaryView() {
                 style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
               >
                 <LayoutTemplate className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-text-secondary)' }} />
-                <span style={{ color: 'var(--vk-text-secondary)' }}>模板</span>
+                <span className="shrink-0" style={{ color: 'var(--vk-text-secondary)' }}>模板</span>
                 <AppleSelect
                   ariaLabel="总结模板选择"
                   variant="embedded"
@@ -590,7 +591,7 @@ export function SummaryView() {
                   placeholder="暂无模板"
                   options={templates.map((tpl) => ({ value: tpl.id, label: tpl.name }))}
                   onChange={setSelectedTemplateId}
-                  className="max-w-[180px]"
+                  className="w-[152px]"
                 />
               </div>
 

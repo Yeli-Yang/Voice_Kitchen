@@ -483,6 +483,7 @@ export const useAppStore = create<AppState>()(
         minimizeToTray: true,
         globalShortcut: 'CommandOrControl+Shift+R',
         showFloatingPill: true,
+        minimizeMainOnRecord: true,
         captureSystemAudio: true,
         captureMicAudio: true,
         liveSttEnabled: true,

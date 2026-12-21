@@ -311,6 +311,14 @@ export function createTauriBridge(): PlatformBridge {
       await invoke('set_minimize_to_tray', { enabled });
     },
 
+    async showMainWindow() {
+      await invoke('show_main_window');
+    },
+
+    async minimizeMainWindow() {
+      await invoke('minimize_main_window');
+    },
+
     async updateGlobalShortcut(shortcut) {
       await invoke('update_global_shortcut', { shortcut });
     },
