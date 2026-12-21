@@ -415,7 +415,7 @@ $postWaitAt = Get-Date; \
 $candidates = @({candidates}); \
 $launched = $false; \
 while ((Get-Date) -lt $deadline) {{ \
-  $busy = Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.ProcessName -match '(?i)(VoiceKitchen.*setup|uninstall|Au_)' }}; \
+  $busy = Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.ProcessName -match '(?i)(VoiceKitchen.*setup|VoiceKitchen.*uninstall|^Au_$)' }}; \
   if (-not $busy) {{ \
     foreach ($exe in $candidates) {{ \
       if ($exe -and (Test-Path -LiteralPath $exe)) {{ \
@@ -792,7 +792,7 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  VoiceKitchen_1
         assert!(script.contains("$pidToWait = 4242;"));
         assert!(script.contains("$preMtimeSec = 1700000000;"));
         assert!(script.contains("Get-Process -Id $pidToWait"));
-        assert!(script.contains("VoiceKitchen.*setup|uninstall|Au_"));
+        assert!(script.contains("VoiceKitchen.*setup|VoiceKitchen.*uninstall|^Au_$"));
         assert!(script.contains("C:\\Users\\O''Neil\\VoiceKitchen\\voice-kitchen.exe"));
         assert!(script.contains("VoiceKitchen\\voice-kitchen.exe"));
         assert!(script.contains("Start-Process -FilePath $exe"));

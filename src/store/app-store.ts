@@ -183,9 +183,14 @@ interface AppState {
       translation?: string;
       markRefined: boolean;
     }>,
+    expectedTexts?: Record<string, string>,
   ) => void;
   updateSegmentTranslation: (sessionId: string, segmentId: string, translation: string) => void;
-  clearSegmentPendingTranslation: (sessionId: string, segmentId: string) => void;
+  clearSegmentPendingTranslation: (
+    sessionId: string,
+    segmentId: string,
+    options?: { clearTranslation?: boolean },
+  ) => void;
   updateSessionSummary: (
     sessionId: string,
     summaryMarkdown: string,
@@ -703,7 +708,7 @@ export const useAppStore = create<AppState>()(
               : s,
           ),
         })),
-      applySegmentRefinement: (sessionId, operations) =>
+      applySegmentRefinement: (sessionId, operations, expectedTexts) =>
         set((state) => ({
           sessions: state.sessions.map((s) => {
             if (s.id !== sessionId || operations.length === 0) return s;
@@ -734,6 +739,16 @@ export const useAppStore = create<AppState>()(
               }
               const firstIdx = matchedIndices[0];
               const matched = matchedIndices.map((idx) => nextSegments[idx]);
+              if (
+                expectedTexts &&
+                matched.some(
+                  (m) =>
+                    Object.prototype.hasOwnProperty.call(expectedTexts, m.id) &&
+                    m.text !== expectedTexts[m.id],
+                )
+              ) {
+                continue;
+              }
               const anchor = matched[0];
               // 严禁跨说话人合并，若异常跨角色则跳过该条操作
               if (
@@ -744,13 +759,20 @@ export const useAppStore = create<AppState>()(
                 continue;
               }
               const maxEndMs = matched.reduce((acc, m) => Math.max(acc, m.endMs), anchor.endMs);
+              const isMerge = matched.length > 1;
+              const trimmedOpTranslation = op.translation?.trim();
               const mergedSeg: TranscriptSegment = {
                 ...anchor,
                 endMs: maxEndMs,
                 text: op.text.trim(),
                 ...(op.translation !== undefined
-                  ? { translation: op.translation.trim(), pendingTranslation: false }
-                  : {}),
+                  ? {
+                      translation: trimmedOpTranslation || undefined,
+                      pendingTranslation: false,
+                    }
+                  : isMerge
+                    ? { translation: undefined }
+                    : {}),
                 refined: op.markRefined,
               };
               nextSegments = nextSegments.filter((seg, idx) => idx === firstIdx || !idSet.has(seg.id));
@@ -775,14 +797,20 @@ export const useAppStore = create<AppState>()(
               : s,
           ),
         })),
-      clearSegmentPendingTranslation: (sessionId, segmentId) =>
+      clearSegmentPendingTranslation: (sessionId, segmentId, options) =>
         set((state) => ({
           sessions: state.sessions.map((s) =>
             s.id === sessionId
               ? {
                   ...s,
                   segments: s.segments.map((seg) =>
-                    seg.id === segmentId ? { ...seg, pendingTranslation: false } : seg,
+                    seg.id === segmentId
+                      ? {
+                          ...seg,
+                          pendingTranslation: false,
+                          ...(options?.clearTranslation ? { translation: undefined } : {}),
+                        }
+                      : seg,
                   ),
                 }
               : s,

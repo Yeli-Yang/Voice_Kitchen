@@ -24,6 +24,22 @@ import type { SupportedLanguageCode } from '../types/domain';
 const GENERIC_SUMMARY_TITLE_RE =
   /^(?:会议纪要|会议总结|总结|会议小结|技术支持会议小结|核心结论|一句话讲明白|会议基本信息|关键议题和共识|会议讨论详情|待办事项|遗留和搁置议题|其他|问题描述|排查过程|排查结论|下一步|Summary|Meeting Summary|Overview|Conclusion)$/i;
 
+class SearchLayerError extends Error {
+  readonly isSearchError = true;
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'SearchLayerError';
+  }
+}
+
+function isSearchLayerError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === 'object' &&
+      (err as { isSearchError?: unknown }).isSearchError === true,
+  );
+}
+
 export function sanitizeAutoTitle(raw: string): string | null {
   const firstLine =
     raw
@@ -318,19 +334,22 @@ export async function runSessionSummary(params: {
           );
         }
 
-        // 跨外置搜索 Fallback 节点复用同一份提词结果，避免每切一个搜索引擎重复调用一次 LLM 提词
+        // 跨外置搜索 Fallback 节点复用同一份提词结果，避免每切一个搜索引擎重复调用一次 LLM 提词；
+        // 仅搜索层错误（外置搜索请求失败或模型不支持原生联网检索）才切换下一个搜索节点，
+        // LLM 本身在提词/生成阶段的错误直接中止 searchChain 交由外层 aiChain 切换 AI 节点。
         let cachedSearchQueries: string[] | undefined;
+        const searchFailures: string[] = [];
+        let lastSearchError: unknown;
 
-        const { result: searchBacked } = await executeFailoverChain({
-          items: searchChain,
-          getLabel: (s) => s.name,
-          run: (searchNode) => {
+        for (let i = 0; i < searchChain.length; i++) {
+          const searchNode = searchChain[i];
+          try {
             if (searchNode.baseType === LLM_NATIVE_SEARCH_ID) {
               const cap = supportsNativeWebSearch(item.baseId, item.config.model);
               if (!cap.supported) {
-                throw new Error(`${item.name} 当前模型不支持原生联网检索`);
+                throw new SearchLayerError(`${item.name} 当前模型不支持原生联网检索`);
               }
-              return summarizeSessionWithAi({
+              return await summarizeSessionWithAi({
                 opts: {
                   providerId: item.baseId,
                   config: item.config,
@@ -353,7 +372,7 @@ export async function runSessionSummary(params: {
             }
 
             const wsCfg = toWebSearchSettings(searchNode, 'external-only');
-            return summarizeSessionWithAi({
+            return await summarizeSessionWithAi({
               opts: {
                 providerId: item.baseId,
                 config: item.config,
@@ -372,16 +391,47 @@ export async function runSessionSummary(params: {
                 enabled: true,
                 settings: wsCfg,
                 externalSearchReadyOverride: true,
-                externalSearchRunner: (q) => executeExternalWebSearch(q, wsCfg, bridge),
+                externalSearchRunner: async (q) => {
+                  try {
+                    return await executeExternalWebSearch(q, wsCfg, bridge);
+                  } catch (searchErr) {
+                    const msg =
+                      searchErr instanceof Error ? searchErr.message : String(searchErr);
+                    throw new SearchLayerError(msg, { cause: searchErr });
+                  }
+                },
                 precomputedSearchQueries: cachedSearchQueries,
                 onQueriesExtracted: (qs) => {
                   cachedSearchQueries = qs;
                 },
               },
             });
-          },
-        });
-        return searchBacked;
+          } catch (err) {
+            if (!isSearchLayerError(err)) {
+              throw err;
+            }
+            lastSearchError = err;
+            const msg = err instanceof Error ? err.message : String(err);
+            searchFailures.push(`${searchNode.name}：${msg}`);
+            if (i + 1 < searchChain.length) {
+              const nextLabel = searchChain[i + 1].name;
+              logWarn('failover', `Provider failover: ${searchNode.name} -> ${nextLabel}`, {
+                event: 'failover.switch',
+                data: { from: searchNode.name, to: nextLabel, attempt: i + 1, error: msg },
+              });
+            } else {
+              logWarn('failover', `Provider failed without remaining fallback: ${searchNode.name}`, {
+                event: 'failover.exhausted',
+                data: { provider: searchNode.name, attempts: searchChain.length, error: msg },
+              });
+            }
+          }
+        }
+
+        if (searchFailures.length === 1 && lastSearchError instanceof Error) {
+          throw lastSearchError;
+        }
+        throw new Error(`所有候选服务均调用失败（${searchFailures.join('；')}）`);
       },
     });
 

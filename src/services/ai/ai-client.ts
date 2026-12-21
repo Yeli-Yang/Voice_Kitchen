@@ -236,8 +236,23 @@ export async function runAiTextCompletion(
   return res.text;
 }
 
+function shouldFallbackStreamToProxy(err: unknown): boolean {
+  if (err && typeof err === 'object') {
+    const e = err as { name?: string; status?: number; noProxyFallback?: boolean };
+    if (e.noProxyFallback) return false;
+    if (e.name === 'AbortError') return false;
+    if (typeof e.status === 'number') {
+      // 仅在网关明确返回 404/405（不支持流式端点）时回退非流式代理；
+      // 401/403/408/429/5xx 等直接上抛交由上层 Failover 快速切换节点。
+      return e.status === 404 || e.status === 405;
+    }
+  }
+  // 浏览器 CORS 拦截或网络层失败（无 HTTP status 且非 AbortError）允许回退非流式代理
+  return true;
+}
+
 /**
- * SSE 流式文本补全（优先直连 SSE 逐字回传 onPartial，若遇 CORS 或流异常自动静默回落至常规代理请求）。
+ * SSE 流式文本补全（优先直连 SSE 逐字回传 onPartial；仅在 CORS/网络层失败或网关 404/405 时回退非流式代理）。
  */
 export async function runAiTextCompletionStream(
   opts: AiRunOptions,
@@ -376,17 +391,19 @@ export async function runAiTextCompletionStream(
 
     const finalClean = stripThinkingTags(accumulated);
     if (!finalClean) {
-      throw new Error('SSE empty stream');
+      const emptyErr = new Error(`${meta.name} 流式响应返回空内容`) as Error & {
+        noProxyFallback?: boolean;
+      };
+      emptyErr.noProxyFallback = true;
+      throw emptyErr;
     }
     onPartial?.(finalClean);
     return finalClean;
   } catch (err) {
-    // HTTP 4xx/5xx（鉴权/限流/模型不存在等）直接抛给上层 Fallback，避免重复计费
-    const status = (err as { status?: number } | null)?.status;
-    if (typeof status === 'number' && status >= 400 && status !== 404 && status !== 405) {
+    if (!shouldFallbackStreamToProxy(err)) {
       throw err;
     }
-    // 浏览器 CORS 拦截或网关不支持 SSE 时，静默无缝回落至常规代理请求
+    // 浏览器 CORS 拦截或网关不支持 SSE（404/405）时，静默无缝回落至常规代理请求
     const fallback = await runAiTextCompletion(opts, systemPrompt, userPrompt);
     if (fallback) onPartial?.(fallback);
     return fallback;

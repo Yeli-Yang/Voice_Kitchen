@@ -51,6 +51,8 @@ export function HistoryView() {
   const audioUrlRef = useRef<string | null>(null);
   audioUrlRef.current = audioUrl;
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const playingIdRef = useRef<string | null>(null);
+  playingIdRef.current = playingId;
   const [searchQuery, setSearchQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
@@ -65,6 +67,14 @@ export function HistoryView() {
   const pendingDeleteRef = useRef(pendingDelete);
   pendingDeleteRef.current = pendingDelete;
 
+  const isSessionProtectedNow = (sessionId: string): boolean => {
+    const rt = useRuntimeStore.getState();
+    if (rt.recordingSessionId === sessionId && rt.recordingStatus !== 'idle') return true;
+    if (rt.retranscribingSessionId === sessionId) return true;
+    if (rt.summarizingSessionId === sessionId) return true;
+    return false;
+  };
+
   useEffect(() => {
     return () => {
       if (audioUrlRef.current && audioUrlRef.current.startsWith('blob:')) {
@@ -73,8 +83,10 @@ export function HistoryView() {
       if (pendingDeleteRef.current) {
         clearTimeout(pendingDeleteRef.current.timer);
         const sid = pendingDeleteRef.current.session.id;
-        void bridge.deleteSessionData(sid).catch(() => {});
-        deleteSession(sid);
+        if (!isSessionProtectedNow(sid)) {
+          void bridge.deleteSessionData(sid).catch(() => {});
+          deleteSession(sid);
+        }
       }
     };
   }, [bridge, deleteSession]);
@@ -195,11 +207,15 @@ export function HistoryView() {
   const commitPendingDelete = async (item: { session: RecordingSession; timer: ReturnType<typeof setTimeout> }) => {
     clearTimeout(item.timer);
     setPendingDelete((cur) => (cur?.session.id === item.session.id ? null : cur));
+    if (isSessionProtectedNow(item.session.id)) {
+      setNotice('该录音正在录制、转写或生成总结中，已取消删除');
+      return;
+    }
     try {
       await bridge.deleteSessionData(item.session.id);
-      if (playingId === item.session.id) {
-        if (audioUrl && audioUrl.startsWith('blob:')) {
-          URL.revokeObjectURL(audioUrl);
+      if (playingIdRef.current === item.session.id) {
+        if (audioUrlRef.current && audioUrlRef.current.startsWith('blob:')) {
+          URL.revokeObjectURL(audioUrlRef.current);
         }
         setAudioUrl(null);
         setPlayingId(null);

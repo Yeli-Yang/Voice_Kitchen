@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Keyboard, RotateCcw, X } from 'lucide-react';
 
 export interface ShortcutConflictEntry {
@@ -102,8 +102,12 @@ export function normalizeShortcutString(raw: string): string {
     .join('+');
 }
 
+function isMacPlatform(): boolean {
+  return typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent);
+}
+
 function formatKeycapLabel(token: string): string {
-  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent);
+  const isMac = isMacPlatform();
   if (token === 'CommandOrControl') return isMac ? '⌘' : 'Ctrl';
   if (token === 'Alt') return isMac ? '⌥' : 'Alt';
   if (token === 'Shift') return isMac ? '⇧' : 'Shift';
@@ -121,10 +125,12 @@ export function ShortcutRecorder({
 }: ShortcutRecorderProps) {
   const [recording, setRecording] = useState(false);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [inlineHint, setInlineHint] = useState<string | null>(null);
 
   const commitShortcut = async (next: string) => {
+    if (busyRef.current) return;
     setInlineError(null);
     setInlineHint(null);
     const normalized = next ? normalizeShortcutString(next) : '';
@@ -149,6 +155,7 @@ export function ShortcutRecorder({
       return;
     }
 
+    busyRef.current = true;
     setBusy(true);
     try {
       await onCommit(normalized);
@@ -157,6 +164,7 @@ export function ShortcutRecorder({
     } catch (err) {
       setInlineError(err instanceof Error ? err.message : '快捷键已被系统或其他软件占用，请换一个组合');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -166,6 +174,10 @@ export function ShortcutRecorder({
     const onKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
+
+      if (e.repeat || busyRef.current) {
+        return;
+      }
 
       if (e.code === 'Escape') {
         setRecording(false);
@@ -188,8 +200,14 @@ export function ShortcutRecorder({
         return;
       }
 
+      const isMac = isMacPlatform();
+      if (!isMac && e.metaKey) {
+        setInlineError('Windows 暂不支持将 Win 键作为全局快捷键修饰键，请改用 Ctrl / Alt / Shift');
+        return;
+      }
+
       const mods: string[] = [];
-      if (e.ctrlKey || e.metaKey) mods.push('CommandOrControl');
+      if (isMac ? e.metaKey || e.ctrlKey : e.ctrlKey) mods.push('CommandOrControl');
       if (e.altKey) mods.push('Alt');
       if (e.shiftKey) mods.push('Shift');
 
@@ -208,7 +226,13 @@ export function ShortcutRecorder({
       setRecording(false);
     };
 
+    const onBlur = () => {
+      // 切窗（如 Alt+Tab）自动退出录入态，避免卡在录键吞键
+      setRecording(false);
+    };
+
     window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', onBlur);
     const timer = window.setTimeout(() => {
       window.addEventListener('mousedown', onMouseDownOutside, true);
     }, 0);
@@ -216,6 +240,7 @@ export function ShortcutRecorder({
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('mousedown', onMouseDownOutside, true);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
