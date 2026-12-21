@@ -1,6 +1,12 @@
 import type { RecordingSession } from '../../types/domain';
+import type { PlatformBridge } from '../platform/platform-bridge';
 import { renderSafeMarkdown } from '../security/sanitize';
 import { formatTimestamp } from '../../utils/time';
+import {
+  ensureKeyframesReferencedInMarkdown,
+  loadKeyframeDataUrls,
+  resolveKeyframePlaceholdersInMarkdown,
+} from './keyframe-report';
 
 /**
  * 构建支持完整中文/英文/意大利语排版与 Apple 字体美学的打印 HTML 并触发矢量 PDF 导出。
@@ -11,8 +17,14 @@ function formatSummaryModeLabel(mode?: RecordingSession['summaryMode']): string 
   return '转写稿总结';
 }
 
-export function buildSummaryPrintableHtml(session: RecordingSession): string {
-  const markdown = session.summaryMarkdown || '_暂无总结内容_';
+export function buildSummaryPrintableHtml(
+  session: RecordingSession,
+  resolvedMarkdownOverride?: string,
+): string {
+  const markdown =
+    resolvedMarkdownOverride !== undefined
+      ? resolvedMarkdownOverride
+      : session.summaryMarkdown || '_暂无总结内容_';
   const renderedHtml = renderSafeMarkdown(markdown);
   const created = new Date(session.createdAt).toLocaleString();
   const modeLabel = formatSummaryModeLabel(session.summaryMode);
@@ -63,6 +75,15 @@ export function buildSummaryPrintableHtml(session: RecordingSession): string {
       border-radius: 5px;
       font-size: 0.9em;
     }
+    img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 8px;
+      margin: 10px 0;
+      display: block;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
     .footer {
       margin-top: 32px;
       padding-top: 10px;
@@ -88,8 +109,50 @@ export function buildSummaryPrintableHtml(session: RecordingSession): string {
 </html>`;
 }
 
-export function exportSummaryToPdf(session: RecordingSession): void {
-  const html = buildSummaryPrintableHtml(session);
+function waitForDocumentImages(doc: Document, timeoutMs = 3000): Promise<void> {
+  const imgs = Array.from(doc.images ?? []);
+  const pending = imgs.filter((img) => !img.complete);
+  if (pending.length === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    let remaining = pending.length;
+    const onDone = () => {
+      remaining -= 1;
+      if (remaining <= 0) finish();
+    };
+    for (const img of pending) {
+      img.addEventListener('load', onDone, { once: true });
+      img.addEventListener('error', onDone, { once: true });
+    }
+  });
+}
+
+export async function exportSummaryToPdf(
+  session: RecordingSession,
+  bridge?: PlatformBridge,
+): Promise<void> {
+  let resolvedMarkdown: string | undefined;
+  if (session.summaryMarkdown && session.keyframes?.length && bridge) {
+    const dataUrls = await loadKeyframeDataUrls(session.keyframes, bridge);
+    const withAllKeyframes = ensureKeyframesReferencedInMarkdown(
+      session.summaryMarkdown,
+      session.keyframes,
+    );
+    resolvedMarkdown = resolveKeyframePlaceholdersInMarkdown(
+      withAllKeyframes,
+      session.keyframes,
+      dataUrls,
+    );
+  }
+
+  const html = buildSummaryPrintableHtml(session, resolvedMarkdown);
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
   iframe.style.right = '0';
@@ -115,11 +178,12 @@ export function exportSummaryToPdf(session: RecordingSession): void {
   };
   iframe.contentWindow?.addEventListener('afterprint', cleanup, { once: true });
 
+  await waitForDocumentImages(doc, 3000);
   setTimeout(() => {
     iframe.contentWindow?.focus();
     iframe.contentWindow?.print();
     setTimeout(cleanup, 15000);
-  }, 250);
+  }, 150);
 }
 
 function escapeHtml(text: string): string {

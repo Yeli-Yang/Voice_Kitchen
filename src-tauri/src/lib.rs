@@ -17,6 +17,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 pub struct AppRuntimeState {
     pub minimize_to_tray: AtomicBool,
     pub main_shown: AtomicBool,
+    pub overlay_desired_visible: AtomicBool,
+    pub overlay_lock: tokio::sync::Mutex<()>,
     pub audio_manager: Arc<audio::AudioCaptureManager>,
     pub current_shortcut: std::sync::Mutex<String>,
     pub current_capture_shortcut: std::sync::Mutex<String>,
@@ -89,14 +91,22 @@ fn set_minimize_to_tray(state: tauri::State<AppRuntimeState>, enabled: bool) {
 }
 
 #[tauri::command]
-fn set_overlay_visible(
+async fn set_overlay_visible(
     app: tauri::AppHandle,
+    state: tauri::State<'_, AppRuntimeState>,
     visible: bool,
     expanded: bool,
     height_override: Option<f64>,
 ) -> Result<(), String> {
+    state.overlay_desired_visible.store(visible, Ordering::SeqCst);
+    let _guard = state.overlay_lock.lock().await;
     if visible {
         let overlay = ensure_overlay_window(&app)?;
+        if !state.overlay_desired_visible.load(Ordering::SeqCst) {
+            let _ = overlay.emit("vk-overlay-expanded", false);
+            let _ = overlay.hide();
+            return Ok(());
+        }
         let default_h = if expanded { 360.0 } else { 96.0 };
         let h = height_override.unwrap_or(default_h).clamp(96.0, 640.0);
         let _ = overlay.set_size(Size::Logical(LogicalSize { width: 520.0, height: h }));
@@ -244,6 +254,8 @@ pub fn run() {
         .manage(AppRuntimeState {
             minimize_to_tray: AtomicBool::new(true),
             main_shown: AtomicBool::new(false),
+            overlay_desired_visible: AtomicBool::new(false),
+            overlay_lock: tokio::sync::Mutex::new(()),
             audio_manager,
             current_shortcut: std::sync::Mutex::new("CommandOrControl+Shift+R".to_string()),
             current_capture_shortcut: std::sync::Mutex::new(
@@ -276,17 +288,33 @@ pub fn run() {
                         let _ = app.emit("vk-toggle-recording-shortcut", ());
                     }
                     "toggle_pill" => {
-                        if let Some(overlay) = app.get_webview_window("overlay") {
-                            if overlay.is_visible().unwrap_or(false) {
+                        let app_handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let state = app_handle.state::<AppRuntimeState>();
+                            let _guard = state.overlay_lock.lock().await;
+                            let currently_visible = app_handle
+                                .get_webview_window("overlay")
+                                .and_then(|w| w.is_visible().ok())
+                                .unwrap_or(false);
+                            let next_visible = !currently_visible;
+                            state
+                                .overlay_desired_visible
+                                .store(next_visible, Ordering::SeqCst);
+                            if next_visible {
+                                if let Ok(overlay) = ensure_overlay_window(&app_handle) {
+                                    if !state.overlay_desired_visible.load(Ordering::SeqCst) {
+                                        let _ = overlay.emit("vk-overlay-expanded", false);
+                                        let _ = overlay.hide();
+                                        return;
+                                    }
+                                    let _ = overlay.set_always_on_top(true);
+                                    let _ = overlay.show();
+                                }
+                            } else if let Some(overlay) = app_handle.get_webview_window("overlay") {
+                                let _ = overlay.emit("vk-overlay-expanded", false);
                                 let _ = overlay.hide();
-                            } else {
-                                let _ = overlay.set_always_on_top(true);
-                                let _ = overlay.show();
                             }
-                        } else if let Ok(overlay) = ensure_overlay_window(app) {
-                            let _ = overlay.set_always_on_top(true);
-                            let _ = overlay.show();
-                        }
+                        });
                     }
                     "quit" => {
                         logger::info("app", "app.tray_quit", "Quit requested from system tray", None);
@@ -402,8 +430,8 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if window.label() == "main" {
+        .on_window_event(|window, event| match window.label() {
+            "main" => {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     let state = window.state::<AppRuntimeState>();
                     if state.minimize_to_tray.load(Ordering::Relaxed) {
@@ -415,6 +443,20 @@ pub fn run() {
                     }
                 }
             }
+            "snipper" => match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let app_handle = window.app_handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        screen_capture::cleanup_pending_snip_and_restore(&app_handle, true);
+                    });
+                }
+                WindowEvent::Destroyed => {
+                    screen_capture::cleanup_pending_snip_and_restore(window.app_handle(), false);
+                }
+                _ => {}
+            },
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             open_external_url,

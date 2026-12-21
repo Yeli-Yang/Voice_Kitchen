@@ -60,6 +60,7 @@ export function createTauriBridge(): PlatformBridge {
   let unlistenEchoGate: UnlistenFn | null = null;
   let savedOnChunk: ((chunk: PlatformAudioChunkEvent) => void) | null = null;
   let savedOnPcmFrame: ((frame: PlatformPcmFrameEvent) => void) | null = null;
+  let activeSnipCancel: (() => void) | null = null;
   const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 
   const cleanupListeners = () => {
@@ -341,15 +342,46 @@ export function createTauriBridge(): PlatformBridge {
     },
 
     async startInteractiveSnip(sessionId) {
+      if (activeSnipCancel) {
+        activeSnipCancel();
+      }
+      const SNIP_TIMEOUT_MS = 120_000;
       return await new Promise<CapturedKeyframeResult | null>((resolve, reject) => {
         let settled = false;
         let unlistenCaptured: (() => void) | undefined;
         let unlistenCancelled: (() => void) | undefined;
+        let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
         const cleanup = () => {
+          if (timeoutId !== null) {
+            clearTimeout(timeoutId);
+            timeoutId = null;
+          }
           unlistenCaptured?.();
           unlistenCancelled?.();
+          unlistenCaptured = undefined;
+          unlistenCancelled = undefined;
+          if (activeSnipCancel === cancelPrevious) {
+            activeSnipCancel = null;
+          }
         };
+
+        const cancelPrevious = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(null);
+        };
+
+        activeSnipCancel = cancelPrevious;
+
+        timeoutId = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          void invoke('cancel_interactive_snip').catch(() => {});
+          resolve(null);
+        }, SNIP_TIMEOUT_MS);
 
         void Promise.all([
           listen<CapturedKeyframeResult>('vk-snip-captured', (ev) => {
@@ -366,6 +398,11 @@ export function createTauriBridge(): PlatformBridge {
           }),
         ])
           .then(([fnCap, fnCancel]) => {
+            if (settled) {
+              fnCap();
+              fnCancel();
+              return;
+            }
             unlistenCaptured = fnCap;
             unlistenCancelled = fnCancel;
             return invoke('start_interactive_snip', { sessionId });
@@ -374,6 +411,7 @@ export function createTauriBridge(): PlatformBridge {
             if (settled) return;
             settled = true;
             cleanup();
+            void invoke('cancel_interactive_snip').catch(() => {});
             reject(err);
           });
       });

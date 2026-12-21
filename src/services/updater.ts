@@ -5,8 +5,10 @@ import { isTauriEnvironment } from './platform/platform-bridge';
 import { useRuntimeStore } from '../store/runtime-store';
 
 export const GITHUB_REPO_URL = 'https://github.com/Yeli-Yang/Voice_Kitchen';
-const GITHUB_RELEASES_LIST_API =
-  'https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases?per_page=20';
+const GITHUB_RELEASES_API_BASE =
+  'https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases';
+const GITHUB_RELEASES_PER_PAGE = 100;
+const GITHUB_RELEASES_MAX_PAGES = 5;
 const DISMISS_STORAGE_KEY = 'vision-kitchen-dismissed-update-v1';
 const LAST_SEEN_VERSION_STORAGE_KEY = 'vision-kitchen-last-seen-version-v1';
 const DISMISS_TTL_MS = 12 * 60 * 60 * 1000;
@@ -53,7 +55,7 @@ export function compareSemver(a: string, b: string): number {
 }
 
 export function getCurrentAppVersion(): string {
-  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.7';
+  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.0.8';
 }
 
 export function getCurrentBuildTime(): string {
@@ -171,45 +173,56 @@ export async function checkForAppUpdate(): Promise<UpdateInfo> {
 
   // 若站点尚未同步最新代码，进一步比对 GitHub Releases 中的 Vision Kitchen 独立通道（v0.* + VisionKitchen 安装包）
   try {
-    const ghResp = await fetch(GITHUB_RELEASES_LIST_API, {
-      headers: { Accept: 'application/vnd.github+json' },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (ghResp.ok) {
-      const releases = (await ghResp.json()) as Array<{
-        tag_name?: string;
-        html_url?: string;
-        body?: string;
-        draft?: boolean;
-        assets?: Array<{ name?: string }>;
-      }>;
-      const visionReleases = Array.isArray(releases)
-        ? releases.filter((r) => {
-            if (r.draft) return false;
-            const tag = (r.tag_name ?? '').trim().toLowerCase();
-            if (!tag.startsWith('v0.') && !tag.startsWith('0.')) return false;
-            return Array.isArray(r.assets) && r.assets.some((a) => {
-              const name = (a.name ?? '').toLowerCase();
-              return name.startsWith('visionkitchen') && name.endsWith('.exe');
-            });
-          })
-        : [];
-      visionReleases.sort((a, b) =>
-        compareSemver((b.tag_name ?? '').trim(), (a.tag_name ?? '').trim()),
+    type GithubReleaseEntry = {
+      tag_name?: string;
+      html_url?: string;
+      body?: string;
+      draft?: boolean;
+      assets?: Array<{ name?: string }>;
+    };
+    for (let page = 1; page <= GITHUB_RELEASES_MAX_PAGES; page++) {
+      const ghResp = await fetch(
+        `${GITHUB_RELEASES_API_BASE}?per_page=${GITHUB_RELEASES_PER_PAGE}&page=${page}`,
+        {
+          headers: { Accept: 'application/vnd.github+json' },
+          signal: AbortSignal.timeout(8000),
+        },
       );
-      const gh = visionReleases[0];
-      const latestVersion = (gh?.tag_name ?? '').trim().replace(/^[vV]/, '');
-      if (gh && latestVersion && compareSemver(latestVersion, currentVersion) > 0) {
-        return {
-          hasUpdate: true,
-          currentVersion,
-          latestVersion,
-          source: 'web-github',
-          canOneClickUpdate: false,
-          releaseUrl: gh.html_url,
-          releaseNotes: gh.body ?? '',
-        };
+      if (!ghResp.ok) break;
+      const releases = (await ghResp.json()) as GithubReleaseEntry[];
+      if (!Array.isArray(releases) || releases.length === 0) break;
+      const visionReleases = releases.filter((r) => {
+        if (r.draft) return false;
+        const tag = (r.tag_name ?? '').trim().toLowerCase();
+        if (!tag.startsWith('v0.') && !tag.startsWith('0.')) return false;
+        return (
+          Array.isArray(r.assets) &&
+          r.assets.some((a) => {
+            const name = (a.name ?? '').toLowerCase();
+            return name.startsWith('visionkitchen') && name.endsWith('.exe');
+          })
+        );
+      });
+      if (visionReleases.length > 0) {
+        visionReleases.sort((a, b) =>
+          compareSemver((b.tag_name ?? '').trim(), (a.tag_name ?? '').trim()),
+        );
+        const gh = visionReleases[0];
+        const latestVersion = (gh?.tag_name ?? '').trim().replace(/^[vV]/, '');
+        if (gh && latestVersion && compareSemver(latestVersion, currentVersion) > 0) {
+          return {
+            hasUpdate: true,
+            currentVersion,
+            latestVersion,
+            source: 'web-github',
+            canOneClickUpdate: false,
+            releaseUrl: gh.html_url,
+            releaseNotes: gh.body ?? '',
+          };
+        }
+        break;
       }
+      if (releases.length < GITHUB_RELEASES_PER_PAGE) break;
     }
   } catch {
     // 静默忽略离线或限流错误

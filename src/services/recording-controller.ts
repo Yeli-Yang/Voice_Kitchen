@@ -77,6 +77,8 @@ let mcpPollTimer: ReturnType<typeof setInterval> | null = null;
 let mcpPollInFlight = false;
 let startInFlight = false;
 let stopInFlight = false;
+let pauseResumeInFlight = false;
+let recordingLifecycleGen = 0;
 let channelSwitchInFlight = false;
 let stopRequestedDuringStart = false;
 let limitWarningShown = false;
@@ -241,6 +243,7 @@ function enqueueRefinedRetranslations(
   const aiChain = getEffectiveAiChain(state, bridge.isDesktop);
   const headAi = aiChain[0];
   if (!headAi || headAi.baseId === 'claude-code-mcp') return;
+  const session = state.sessions.find((s) => s.id === sessionId);
   for (const item of items) {
     if (
       shouldSkipTranslation({
@@ -249,6 +252,14 @@ function enqueueRefinedRetranslations(
         sourceLanguage: state.settings.sourceLanguage,
       })
     ) {
+      const seg = session?.segments.find((s) => s.id === item.segmentId);
+      if (seg && !seg.userEdited) {
+        lastTranslatedSourceBySeg.delete(`${sessionId}:${item.segmentId}`);
+        useAppStore
+          .getState()
+          .clearSegmentPendingTranslation(sessionId, item.segmentId, { clearTranslation: true });
+        schedulePersistSession(sessionId);
+      }
       continue;
     }
     enqueueTranslateJob({
@@ -727,6 +738,27 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
   const bridge = getPlatformBridge();
   const caps = evaluateStoreCapabilities(state, bridge.isDesktop);
   const aiChain = getEffectiveTranslationAiChain(state, bridge.isDesktop);
+  const expectedText = job.text.trim();
+  const segKey = `${job.sessionId}:${job.segmentId}`;
+  const isJobStillValid = (): boolean => {
+    const latestSession = useAppStore.getState().sessions.find((s) => s.id === job.sessionId);
+    const latestSeg = latestSession?.segments.find((s) => s.id === job.segmentId);
+    if (!latestSeg || latestSeg.userEdited === true) return false;
+    return latestSeg.text.trim() === expectedText;
+  };
+  const hasNewerQueued = (): boolean =>
+    translateCoalesceJobs.has(segKey) ||
+    translateQueue.some(
+      (item) => item.sessionId === job.sessionId && item.segmentId === job.segmentId,
+    );
+
+  if (!isJobStillValid()) {
+    if (!hasNewerQueued()) {
+      useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
+    }
+    return;
+  }
+
   if (!state.settings.liveTranslateEnabled || !caps.aiReady || aiChain.length === 0) {
     useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
     return;
@@ -765,6 +797,13 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
           recent,
           glossaryEntries,
           (partial) => {
+            if (!isJobStillValid()) return;
+            const trimmedPartial = partial.trim();
+            if (!trimmedPartial) return;
+            // 同语种回显保护：流式阶段若输出与原文一致或仅为原文前缀，不提前写入 translation 防止闪烁多余译文框
+            if (trimmedPartial === expectedText || expectedText.startsWith(trimmedPartial)) {
+              return;
+            }
             useAppStore
               .getState()
               .updateSegmentTranslation(job.sessionId, job.segmentId, partial);
@@ -777,18 +816,30 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
           .setPipelineStatus(`实时翻译 ${from} 失败，已切换 Fallback：${to}`);
       },
     });
+    if (!isJobStillValid()) {
+      if (!hasNewerQueued()) {
+        useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
+      }
+      return;
+    }
     const trimmedTranslation = translation?.trim() ?? '';
-    if (trimmedTranslation && trimmedTranslation !== job.text.trim()) {
-      lastTranslatedSourceBySeg.set(`${job.sessionId}:${job.segmentId}`, job.text.trim());
+    if (trimmedTranslation && trimmedTranslation !== expectedText) {
+      lastTranslatedSourceBySeg.set(segKey, expectedText);
       useAppStore
         .getState()
         .updateSegmentTranslation(job.sessionId, job.segmentId, trimmedTranslation);
       schedulePersistSession(job.sessionId);
     } else {
-      useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
+      useAppStore
+        .getState()
+        .clearSegmentPendingTranslation(job.sessionId, job.segmentId, {
+          clearTranslation: true,
+        });
     }
   } catch (err) {
-    useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
+    if (isJobStillValid() || !hasNewerQueued()) {
+      useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
+    }
     useRuntimeStore
       .getState()
       .setPipelineStatus(
@@ -815,6 +866,7 @@ export async function startRecordingSession(): Promise<void> {
     throw new Error('正在重新转写，请等待完成后再开始新录音');
   }
   startInFlight = true;
+  recordingLifecycleGen += 1;
 
   const bridge = getPlatformBridge();
   const createdAt = Date.now();
@@ -1209,29 +1261,57 @@ export async function startRecordingSession(): Promise<void> {
 }
 
 export async function pauseRecordingSession(): Promise<void> {
-  if (stopInFlight) return;
+  if (stopInFlight || pauseResumeInFlight) return;
   const runtime = useRuntimeStore.getState();
   if (runtime.recordingStatus !== 'recording') return;
-  activeSttStream?.pause();
-  await getPlatformBridge().pauseCapture();
-  runtime.setAudioLevels(0, 0);
-  runtime.clearAllInterimSegments();
-  runtime.setPipelineStatus('录音已暂停，点击「继续录音」可无缝续录到同一文件');
-  runtime.setRecordingStatus('paused');
-  const activeId = currentRecordingSessionId || runtime.recordingSessionId;
-  if (activeId) {
-    void flushLiveRefinement(activeId, schedulePersistSession, enqueueRefinedRetranslations).catch(() => {});
+  const myGen = recordingLifecycleGen;
+  pauseResumeInFlight = true;
+  try {
+    await getPlatformBridge().pauseCapture();
+    if (
+      stopInFlight ||
+      recordingLifecycleGen !== myGen ||
+      useRuntimeStore.getState().recordingStatus !== 'recording'
+    ) {
+      return;
+    }
+    activeSttStream?.pause();
+    const latestRuntime = useRuntimeStore.getState();
+    latestRuntime.setAudioLevels(0, 0);
+    latestRuntime.clearAllInterimSegments();
+    latestRuntime.setPipelineStatus('录音已暂停，点击「继续录音」可无缝续录到同一文件');
+    latestRuntime.setRecordingStatus('paused');
+    const activeId = currentRecordingSessionId || latestRuntime.recordingSessionId;
+    if (activeId) {
+      void flushLiveRefinement(activeId, schedulePersistSession, enqueueRefinedRetranslations).catch(() => {});
+    }
+  } finally {
+    pauseResumeInFlight = false;
   }
 }
 
 export async function resumeRecordingSession(): Promise<void> {
-  if (stopInFlight) return;
+  if (stopInFlight || pauseResumeInFlight) return;
   const runtime = useRuntimeStore.getState();
   if (runtime.recordingStatus !== 'paused') return;
-  await getPlatformBridge().resumeCapture();
-  activeSttStream?.resume();
-  runtime.setPipelineStatus(limitWarningShown ? RECORDING_LIMIT_APPROACHING_MSG : null);
-  runtime.setRecordingStatus('recording');
+  const myGen = recordingLifecycleGen;
+  pauseResumeInFlight = true;
+  try {
+    await getPlatformBridge().resumeCapture();
+    if (
+      stopInFlight ||
+      recordingLifecycleGen !== myGen ||
+      useRuntimeStore.getState().recordingStatus !== 'paused'
+    ) {
+      return;
+    }
+    activeSttStream?.resume();
+    const latestRuntime = useRuntimeStore.getState();
+    latestRuntime.setPipelineStatus(limitWarningShown ? RECORDING_LIMIT_APPROACHING_MSG : null);
+    latestRuntime.setRecordingStatus('recording');
+  } finally {
+    pauseResumeInFlight = false;
+  }
 }
 
 export async function updateRecordingCaptureChannels(
@@ -1318,6 +1398,7 @@ export async function stopRecordingSession(options?: {
   }
   if (runtime.recordingStatus === 'idle' || stopInFlight) return;
   stopInFlight = true;
+  recordingLifecycleGen += 1;
   if (options?.reason === 'limit-reached') {
     autoStopTriggered = true;
   }
@@ -1402,6 +1483,23 @@ export async function stopRecordingSession(options?: {
     if (targetSessionId) {
       await flushLiveRefinement(targetSessionId, schedulePersistSession, enqueueRefinedRetranslations).catch(() => {});
       clearLiveRefinement(targetSessionId);
+      if (
+        translateQueue.length > 0 ||
+        activeTranslateWorkers > 0 ||
+        translateCoalesceTimers.size > 0
+      ) {
+        const keepExistingStatus =
+          Boolean(stopCaptureError) ||
+          options?.reason === 'memory-limit' ||
+          options?.reason === 'limit-reached';
+        if (!keepExistingStatus) {
+          runtime.setPipelineStatus('正在完成尾句精修后的重译…');
+        }
+        await waitForChunkQueueDrain(15000);
+        if (!keepExistingStatus) {
+          runtime.setPipelineStatus(null);
+        }
+      }
       const latestSession = useAppStore.getState().sessions.find((s) => s.id === targetSessionId);
       if (latestSession) {
         const updated: RecordingSession = {

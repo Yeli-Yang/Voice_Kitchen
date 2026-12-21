@@ -206,13 +206,15 @@ export interface SummaryTemplate {
 
 export interface SessionKeyframe {
   id: string;
+  /** 稳定递增的 1-based 关键帧编号（删除旧帧不重排，避免总结中 [[KEYFRAME:#N]] 错位） */
+  index?: number;
   /** 相对于录音开始的时间戳（ms）；未录音时为 0 或墙钟偏移 */
   timestamp: number;
   /** 捕获时的本地时间戳（Date.now()） */
   capturedAt: number;
   /** 本地磁盘 JPEG 绝对路径 */
   imagePath: string;
-  /** 捕获前后 45–60 秒的实时转写上下文片段（未录音时为空） */
+  /** 捕获前 30 秒的实时转写上下文片段（未录音时为空） */
   transcriptSnippet: string;
   /** 多模态视觉模型实时分析结论 */
   aiAnalysis: string;

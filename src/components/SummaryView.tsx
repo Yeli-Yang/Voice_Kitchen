@@ -558,7 +558,12 @@ export function SummaryView() {
               <button
                 type="button"
                 disabled={!activeSession?.summaryMarkdown}
-                onClick={() => activeSession && exportSessionSummaryPdf(activeSession)}
+                onClick={() => {
+                  if (!activeSession) return;
+                  void exportSessionSummaryPdf(activeSession, bridge).catch((err) => {
+                    setLocalError(err instanceof Error ? err.message : '导出 PDF 失败');
+                  });
+                }}
                 className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 disabled:opacity-40"
                 style={{ borderColor: 'var(--vk-border)' }}
               >

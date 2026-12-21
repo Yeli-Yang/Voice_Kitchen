@@ -10,8 +10,10 @@ use std::sync::atomic::Ordering as AtomicOrdering;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
-const GITHUB_RELEASES_LIST_URL: &str =
-    "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases?per_page=20";
+const GITHUB_RELEASES_API_BASE: &str =
+    "https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases";
+const GITHUB_RELEASES_PER_PAGE: usize = 100;
+const GITHUB_RELEASES_MAX_PAGES: u32 = 5;
 const MAX_INSTALLER_BYTES: u64 = 400 * 1024 * 1024;
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -21,7 +23,7 @@ pub struct ReleaseAsset {
     pub size: u64,
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize)]
 struct GithubReleaseResponse {
     tag_name: String,
     html_url: String,
@@ -355,26 +357,40 @@ pub async fn check_github_release_update(
         .build()
         .map_err(|e| format!("创建更新检查客户端失败: {e}"))?;
 
-    let resp = client
-        .get(GITHUB_RELEASES_LIST_URL)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| format!("检查更新网络请求失败: {e}"))?;
+    let mut matched_release: Option<GithubReleaseResponse> = None;
+    for page in 1..=GITHUB_RELEASES_MAX_PAGES {
+        let url = format!(
+            "{GITHUB_RELEASES_API_BASE}?per_page={GITHUB_RELEASES_PER_PAGE}&page={page}"
+        );
+        let resp = client
+            .get(&url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|e| format!("检查更新网络请求失败: {e}"))?;
 
-    if !resp.status().is_success() {
-        return Err(format!("GitHub Releases 返回状态码 {}", resp.status().as_u16()));
+        if !resp.status().is_success() {
+            return Err(format!("GitHub Releases 返回状态码 {}", resp.status().as_u16()));
+        }
+
+        let body_text = resp
+            .text()
+            .await
+            .map_err(|e| format!("读取更新响应失败: {e}"))?;
+        let releases: Vec<GithubReleaseResponse> = serde_json::from_str(&body_text)
+            .map_err(|e| format!("解析发布信息失败: {e}"))?;
+
+        if let Some(found) = select_vision_kitchen_release(&releases) {
+            matched_release = Some(found.clone());
+            break;
+        }
+        if releases.len() < GITHUB_RELEASES_PER_PAGE {
+            break;
+        }
     }
 
-    let body_text = resp
-        .text()
-        .await
-        .map_err(|e| format!("读取更新响应失败: {e}"))?;
-    let releases: Vec<GithubReleaseResponse> = serde_json::from_str(&body_text)
-        .map_err(|e| format!("解析发布信息失败: {e}"))?;
-
     let current_clean = current_version.trim().trim_start_matches(['v', 'V']).to_string();
-    let Some(release) = select_vision_kitchen_release(&releases) else {
+    let Some(release) = matched_release else {
         logger::info(
             "updater",
             "update.checked",
@@ -474,7 +490,7 @@ $postWaitAt = Get-Date; \
 $candidates = @({candidates}); \
 $launched = $false; \
 while ((Get-Date) -lt $deadline) {{ \
-  $busy = Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.ProcessName -match '(?i)(VisionKitchen.*setup|uninstall|Au_)' }}; \
+  $busy = Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.ProcessName -match '(?i)(VisionKitchen.*setup|VisionKitchen.*uninstall|^Au_$)' }}; \
   if (-not $busy) {{ \
     foreach ($exe in $candidates) {{ \
       if ($exe -and (Test-Path -LiteralPath $exe)) {{ \
@@ -851,7 +867,7 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  VoiceKitchen_1
         assert!(script.contains("$pidToWait = 4242;"));
         assert!(script.contains("$preMtimeSec = 1700000000;"));
         assert!(script.contains("Get-Process -Id $pidToWait"));
-        assert!(script.contains("VisionKitchen.*setup|uninstall|Au_"));
+        assert!(script.contains("VisionKitchen.*setup|VisionKitchen.*uninstall|^Au_$"));
         assert!(script.contains("C:\\Users\\O''Neil\\VisionKitchen\\vision-kitchen.exe"));
         assert!(script.contains("VisionKitchen\\vision-kitchen.exe"));
         assert!(script.contains("Start-Process -FilePath $exe"));

@@ -258,6 +258,76 @@ fn encode_and_save_keyframe(
     })
 }
 
+#[cfg(target_os = "windows")]
+fn overlay_desired_visible(app: &AppHandle) -> bool {
+    use std::sync::atomic::Ordering;
+    use tauri::Manager;
+    app.state::<crate::AppRuntimeState>()
+        .overlay_desired_visible
+        .load(Ordering::SeqCst)
+}
+
+#[cfg(target_os = "windows")]
+fn position_and_size_snipper_physical(
+    win: &tauri::WebviewWindow,
+    mon_x: i32,
+    mon_y: i32,
+    mon_w: u32,
+    mon_h: u32,
+) {
+    use tauri::{PhysicalPosition, PhysicalSize, Position, Size};
+    let _ = win.set_position(Position::Physical(PhysicalPosition { x: mon_x, y: mon_y }));
+    let _ = win.set_size(Size::Physical(PhysicalSize {
+        width: mon_w,
+        height: mon_h,
+    }));
+    // Windows 混合 DPI 跨屏移动会触发 WM_DPICHANGED 自动重缩放，补查并再对齐一次物理尺寸与位置
+    if let Ok(actual) = win.outer_size() {
+        if actual.width != mon_w || actual.height != mon_h {
+            let _ = win.set_position(Position::Physical(PhysicalPosition { x: mon_x, y: mon_y }));
+            let _ = win.set_size(Size::Physical(PhysicalSize {
+                width: mon_w,
+                height: mon_h,
+            }));
+        }
+    } else {
+        let _ = win.set_size(Size::Physical(PhysicalSize {
+            width: mon_w,
+            height: mon_h,
+        }));
+    }
+}
+
+/// 清理进行中的交互式截屏会话、按需隐藏 snipper 覆盖层、恢复之前可见的悬浮窗并广播取消事件。
+/// 返回 true 表示确实存在并清理了一个待处理会话。
+pub fn cleanup_pending_snip_and_restore(app: &AppHandle, hide_snipper: bool) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::{Emitter, Manager};
+        if hide_snipper {
+            if let Some(snipper) = app.get_webview_window("snipper") {
+                let _ = snipper.hide();
+            }
+        }
+        let pending = pending_snip_slot().lock().ok().and_then(|mut g| g.take());
+        if let Some(state) = pending {
+            if state.was_overlay_visible && overlay_desired_visible(app) {
+                if let Some(overlay) = app.get_webview_window("overlay") {
+                    let _ = overlay.show();
+                }
+            }
+            let _ = app.emit("vk-snip-cancelled", ());
+            return true;
+        }
+        false
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, hide_snipper);
+        false
+    }
+}
+
 #[tauri::command]
 pub async fn start_interactive_snip(
     app: AppHandle,
@@ -272,21 +342,35 @@ pub async fn start_interactive_snip(
     #[cfg(target_os = "windows")]
     {
         use std::time::Duration;
-        use tauri::{
-            Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
-            WebviewWindowBuilder,
-        };
+        use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
         use xcap::image::DynamicImage;
 
+        // 重入保护：若已有进行中的截屏会话，保留原始 was_overlay_visible，避免读到隐藏后的 false
+        let existing_was_overlay_visible = pending_snip_slot()
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.was_overlay_visible));
+
+        let mut hid_existing_snipper = false;
+        if let Some(existing_snipper) = app.get_webview_window("snipper") {
+            if existing_snipper.is_visible().unwrap_or(false) {
+                let _ = existing_snipper.hide();
+                hid_existing_snipper = true;
+            }
+        }
+
         let overlay = app.get_webview_window("overlay");
-        let was_overlay_visible = overlay
+        let overlay_is_visible = overlay
             .as_ref()
             .and_then(|w| w.is_visible().ok())
             .unwrap_or(false);
-        if was_overlay_visible {
+        let was_overlay_visible = existing_was_overlay_visible.unwrap_or(overlay_is_visible);
+        if overlay_is_visible {
             if let Some(ref w) = overlay {
                 let _ = w.hide();
             }
+        }
+        if overlay_is_visible || hid_existing_snipper {
             tokio::time::sleep(Duration::from_millis(65)).await;
         }
 
@@ -322,7 +406,10 @@ pub async fn start_interactive_snip(
         let (mon_x, mon_y, mon_w, mon_h, rgba, payload) = match captured {
             Ok(v) => v,
             Err(err) => {
-                if was_overlay_visible {
+                if let Ok(mut g) = pending_snip_slot().lock() {
+                    g.take();
+                }
+                if was_overlay_visible && overlay_desired_visible(&app) {
                     if let Some(ref w) = overlay {
                         let _ = w.show();
                     }
@@ -331,36 +418,37 @@ pub async fn start_interactive_snip(
             }
         };
 
-        {
-            let mut guard = pending_snip_slot()
-                .lock()
-                .map_err(|_| "截屏状态锁异常".to_string())?;
-            *guard = Some(PendingSnipSession {
-                session_id,
-                rgba,
-                monitor_width: mon_w,
-                monitor_height: mon_h,
-                was_overlay_visible,
-                payload,
-            });
+        let store_res = pending_snip_slot()
+            .lock()
+            .map(|mut guard| {
+                *guard = Some(PendingSnipSession {
+                    session_id,
+                    rgba,
+                    monitor_width: mon_w,
+                    monitor_height: mon_h,
+                    was_overlay_visible,
+                    payload,
+                });
+            })
+            .map_err(|_| "截屏状态锁异常".to_string());
+        if let Err(err) = store_res {
+            if was_overlay_visible && overlay_desired_visible(&app) {
+                if let Some(ref w) = overlay {
+                    let _ = w.show();
+                }
+            }
+            return Err(err);
         }
 
         let snipper = if let Some(existing) = app.get_webview_window("snipper") {
-            let _ = existing.set_position(Position::Physical(PhysicalPosition {
-                x: mon_x,
-                y: mon_y,
-            }));
-            let _ = existing.set_size(Size::Physical(PhysicalSize {
-                width: mon_w,
-                height: mon_h,
-            }));
+            position_and_size_snipper_physical(&existing, mon_x, mon_y, mon_w, mon_h);
             let _ = existing.set_always_on_top(true);
             let _ = existing.emit("vk-snip-start", ());
             let _ = existing.show();
             let _ = existing.set_focus();
             existing
         } else {
-            let win = WebviewWindowBuilder::new(&app, "snipper", WebviewUrl::App("snipper.html".into()))
+            let win = match WebviewWindowBuilder::new(&app, "snipper", WebviewUrl::App("snipper.html".into()))
                 .title("Vision Kitchen 截屏")
                 .decorations(false)
                 .resizable(false)
@@ -369,15 +457,14 @@ pub async fn start_interactive_snip(
                 .shadow(false)
                 .visible(false)
                 .build()
-                .map_err(|e| format!("创建截屏覆盖层失败: {e}"))?;
-            let _ = win.set_position(Position::Physical(PhysicalPosition {
-                x: mon_x,
-                y: mon_y,
-            }));
-            let _ = win.set_size(Size::Physical(PhysicalSize {
-                width: mon_w,
-                height: mon_h,
-            }));
+            {
+                Ok(w) => w,
+                Err(e) => {
+                    cleanup_pending_snip_and_restore(&app, false);
+                    return Err(format!("创建截屏覆盖层失败: {e}"));
+                }
+            };
+            position_and_size_snipper_physical(&win, mon_x, mon_y, mon_w, mon_h);
             let _ = win.show();
             let _ = win.set_focus();
             win
@@ -454,7 +541,7 @@ pub async fn confirm_interactive_snip(
         .await
         .map_err(|e| format!("裁剪截图线程异常: {e}"))?;
 
-        if was_overlay_visible {
+        if was_overlay_visible && overlay_desired_visible(&app) {
             if let Some(overlay) = app.get_webview_window("overlay") {
                 let _ = overlay.show();
             }
@@ -477,22 +564,10 @@ pub async fn confirm_interactive_snip(
 pub fn cancel_interactive_snip(app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        use tauri::{Emitter, Manager};
-        if let Some(snipper) = app.get_webview_window("snipper") {
-            let _ = snipper.hide();
+        use tauri::Emitter;
+        if !cleanup_pending_snip_and_restore(&app, true) {
+            let _ = app.emit("vk-snip-cancelled", ());
         }
-        let was_overlay_visible = pending_snip_slot()
-            .lock()
-            .ok()
-            .and_then(|mut g| g.take())
-            .map(|s| s.was_overlay_visible)
-            .unwrap_or(false);
-        if was_overlay_visible {
-            if let Some(overlay) = app.get_webview_window("overlay") {
-                let _ = overlay.show();
-            }
-        }
-        let _ = app.emit("vk-snip-cancelled", ());
     }
     #[cfg(not(target_os = "windows"))]
     {

@@ -184,7 +184,7 @@ export function ScreenAssistantCard({
 
       {/* 卡片正文 */}
       {!state.collapsed && (
-        <div className="p-3 space-y-2.5 max-h-[260px] overflow-y-auto">
+        <div className={`p-3 space-y-2.5 ${compact ? 'max-h-[168px]' : 'max-h-[260px]'} overflow-y-auto`}>
           {state.status === 'error' ? (
             <div className="text-xs leading-relaxed" style={{ color: 'var(--vk-red)' }}>
               {state.error || '抓屏分析失败，请检查视觉 Model 配置后重试'}

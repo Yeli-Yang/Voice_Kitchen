@@ -27,8 +27,11 @@ export async function exportSessionMarkdownFile(
   ]);
 }
 
-export function exportSessionSummaryPdf(session: RecordingSession): void {
-  exportSummaryToPdf(session);
+export async function exportSessionSummaryPdf(
+  session: RecordingSession,
+  bridge: PlatformBridge = getPlatformBridge(),
+): Promise<void> {
+  await exportSummaryToPdf(session, bridge);
 }
 
 /**

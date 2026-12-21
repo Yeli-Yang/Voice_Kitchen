@@ -41,6 +41,7 @@ export function AiProvidersPanel() {
   const deleteCustomAiProvider = useAppStore((s) => s.deleteCustomAiProvider);
   const setAiFailoverChain = useAppStore((s) => s.setAiFailoverChain);
   const translationAiProviderKey = useAppStore((s) => s.settings.translationAiProviderKey ?? '');
+  const visionAiProviderKey = useAppStore((s) => s.settings.visionAiProviderKey ?? '');
   const updateSettings = useAppStore((s) => s.updateSettings);
   const setSettingsSubTab = useAppStore((s) => s.setSettingsSubTab);
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
@@ -176,8 +177,18 @@ export function AiProvidersPanel() {
         setFallbackNotice('当前正在录音或生成总结，Model Fallback 链的调整将在下次生效。');
       }
     }
+    const clearedSettingsPatch: {
+      translationAiProviderKey?: string;
+      visionAiProviderKey?: string;
+    } = {};
     if (translationAiProviderKey === current.key) {
-      updateSettings({ translationAiProviderKey: '' });
+      clearedSettingsPatch.translationAiProviderKey = '';
+    }
+    if (visionAiProviderKey === current.key) {
+      clearedSettingsPatch.visionAiProviderKey = '';
+    }
+    if (Object.keys(clearedSettingsPatch).length > 0) {
+      updateSettings(clearedSettingsPatch);
     }
   };
 

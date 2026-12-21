@@ -1079,7 +1079,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                     )}
                     <div className="min-w-0">
                       <div className="text-[11px] font-semibold truncate">
-                        #{idx + 1} {kf.caption}
+                        #{kf.index ?? idx + 1} {kf.caption}
                       </div>
                       <div
                         className="text-[10px] font-mono"
@@ -1130,7 +1130,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         onExportMd={() => void handleExportMd()}
         onSummaryOrPdf={() => {
           if (activeSession?.summaryMarkdown) {
-            exportSessionSummaryPdf(activeSession);
+            void exportSessionSummaryPdf(activeSession, bridge).catch(() => {});
           } else {
             setActiveTab('summary');
           }
@@ -1206,7 +1206,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
             {previewKeyframe.transcriptSnippet && (
               <div className="space-y-1">
                 <div className="text-[11px] font-semibold" style={{ color: 'var(--vk-text-tertiary)' }}>
-                  捕获时的近 1 分钟对话上下文
+                  捕获时的近 30 秒对话上下文
                 </div>
                 <div
                   className="p-2.5 rounded-xl text-[11px] leading-relaxed whitespace-pre-wrap max-h-28 overflow-y-auto"

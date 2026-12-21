@@ -37,6 +37,7 @@ export function SnipperOverlay() {
   const [dragRect, setDragRect] = useState<NormRect | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const dragRectRef = useRef<NormRect | null>(null);
   const downRef = useRef<{
     nx: number;
     ny: number;
@@ -45,14 +46,25 @@ export function SnipperOverlay() {
     isDragging: boolean;
   } | null>(null);
 
+  const updateDragRect = useCallback((next: NormRect | null) => {
+    dragRectRef.current = next;
+    setDragRect(next);
+  }, []);
+
   const loadPayload = useCallback(async () => {
     setSubmitting(false);
-    setDragRect(null);
+    updateDragRect(null);
+    setHoveredRect(null);
     downRef.current = null;
     try {
       const data = await invoke<InteractiveSnipPayload | null>('get_pending_snip_payload');
+      if (!data) {
+        setPayload(null);
+        await invoke('cancel_interactive_snip').catch(() => {});
+        return;
+      }
       setPayload(data);
-      if (data && data.rects.length > 0) {
+      if (data.rects.length > 0) {
         const fallback = data.rects[data.rects.length - 1];
         setHoveredRect({
           x: fallback.x,
@@ -63,31 +75,42 @@ export function SnipperOverlay() {
         });
       }
     } catch {
-      // ignore
+      setPayload(null);
+      await invoke('cancel_interactive_snip').catch(() => {});
     }
-  }, []);
+  }, [updateDragRect]);
 
   const handleCancel = useCallback(async () => {
     if (submitting) return;
     setSubmitting(true);
     downRef.current = null;
-    setDragRect(null);
-    await invoke('cancel_interactive_snip').catch(() => {});
-  }, [submitting]);
+    updateDragRect(null);
+    try {
+      await invoke('cancel_interactive_snip');
+    } catch {
+      setSubmitting(false);
+    }
+  }, [submitting, updateDragRect]);
 
   const handleConfirm = useCallback(
     async (rect: NormRect) => {
       if (submitting) return;
       setSubmitting(true);
       downRef.current = null;
-      await invoke('confirm_interactive_snip', {
-        normX: rect.x,
-        normY: rect.y,
-        normW: rect.width,
-        normH: rect.height,
-      }).catch(() => {
-        void invoke('cancel_interactive_snip').catch(() => {});
-      });
+      try {
+        await invoke('confirm_interactive_snip', {
+          normX: rect.x,
+          normY: rect.y,
+          normW: rect.width,
+          normH: rect.height,
+        });
+      } catch {
+        try {
+          await invoke('cancel_interactive_snip');
+        } catch {
+          setSubmitting(false);
+        }
+      }
     },
     [submitting],
   );
@@ -98,10 +121,12 @@ export function SnipperOverlay() {
     let cancelled = false;
     void listen('vk-snip-start', () => {
       void loadPayload();
-    }).then((fn) => {
-      if (cancelled) fn();
-      else unlisten = fn;
-    });
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
       unlisten?.();
@@ -169,7 +194,7 @@ export function SnipperOverlay() {
         const y = Math.min(down.ny, ny);
         const width = Math.abs(nx - down.nx);
         const height = Math.abs(ny - down.ny);
-        setDragRect({ x, y, width, height });
+        updateDragRect({ x, y, width, height });
       }
       return;
     }
@@ -182,14 +207,17 @@ export function SnipperOverlay() {
     downRef.current = null;
     if (!down) return;
 
-    if (down.isDragging && dragRect) {
-      const pxW = dragRect.width * window.innerWidth;
-      const pxH = dragRect.height * window.innerHeight;
-      if (pxW >= MIN_DRAG_PX && pxH >= MIN_DRAG_PX) {
-        void handleConfirm(dragRect);
-        return;
+    if (down.isDragging) {
+      const currentDrag = dragRectRef.current;
+      if (currentDrag) {
+        const pxW = currentDrag.width * window.innerWidth;
+        const pxH = currentDrag.height * window.innerHeight;
+        if (pxW >= MIN_DRAG_PX && pxH >= MIN_DRAG_PX) {
+          void handleConfirm(currentDrag);
+          return;
+        }
       }
-      setDragRect(null);
+      updateDragRect(null);
       return;
     }
 
@@ -223,6 +251,9 @@ export function SnipperOverlay() {
           src={payload.screenshotDataUrl}
           alt=""
           draggable={false}
+          onError={() => {
+            void invoke('cancel_interactive_snip').catch(() => {});
+          }}
           className="fixed inset-0 w-full h-full pointer-events-none"
           style={{ objectFit: 'fill' }}
         />

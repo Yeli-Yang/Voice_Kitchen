@@ -93,6 +93,8 @@ interface RuntimeState {
   }) => void;
   screenAssistant: ScreenAssistantState;
   screenToast: string | null;
+  overlayExpanded: boolean;
+  setOverlayExpanded: (expanded: boolean) => void;
   setScreenAssistant: (patch: Partial<ScreenAssistantState>) => void;
   dismissScreenAssistant: () => void;
   toggleScreenAssistantCollapsed: () => void;
@@ -173,6 +175,8 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
   setUpdateState: (patch) => set((state) => ({ ...state, ...patch })),
   screenAssistant: { ...INITIAL_SCREEN_ASSISTANT_STATE },
   screenToast: null,
+  overlayExpanded: false,
+  setOverlayExpanded: (overlayExpanded) => set({ overlayExpanded }),
   setScreenAssistant: (patch) =>
     set((state) => ({
       screenAssistant: { ...state.screenAssistant, ...patch },

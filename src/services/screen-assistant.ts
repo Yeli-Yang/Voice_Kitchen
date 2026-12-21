@@ -2,6 +2,7 @@ import { resolveActiveGlossaryEntries, buildGlossaryPromptBlock } from '../confi
 import { useAppStore } from '../store/app-store';
 import { useRuntimeStore } from '../store/runtime-store';
 import type { RecordingSession, SessionKeyframe } from '../types/domain';
+import { computeVisionOverlayHeight } from '../utils/overlay-layout';
 import { formatTimestamp } from '../utils/time';
 import { runAiVisionCompletionStream } from './ai/ai-client';
 import { persistSessionById } from './export/session-export';
@@ -79,7 +80,7 @@ export function extractRecentTranscriptSnippet(
 
   const latestMs = Math.max(
     isRecordingThis ? runtime.recordingDurationMs : 0,
-    segments[segments.length - 1]?.endMs ?? 0,
+    ...segments.map((s) => s.endMs),
     ...interims.map((i) => i.startMs),
   );
   const cutoffMs = Math.max(0, latestMs - windowMs);
@@ -238,38 +239,62 @@ export async function triggerScreenCaptureAnalysis(): Promise<void> {
   }
 
   captureInFlight = true;
-  const session = resolveOrCreateTargetSession();
-  const nextIndex = (session.keyframes?.length ?? 0) + 1;
-  const timestampMs =
-    runtime.recordingStatus !== 'idle' && runtime.recordingSessionId === session.id
+  // 在触发框选截屏前即冻结目标会话、时间戳与近 30s 上下文，避免把拖拽选区期间的未来语音喂给模型
+  const snapshotSession = resolveOrCreateTargetSession();
+  const capturedTimestampMs =
+    runtime.recordingStatus !== 'idle' && runtime.recordingSessionId === snapshotSession.id
       ? runtime.recordingDurationMs
-      : session.durationMs;
+      : snapshotSession.durationMs;
+  const capturedTranscriptSnippet = extractRecentTranscriptSnippet(snapshotSession);
+  let keyframeId: string | null = null;
+
+  const isCardStillActive = (): boolean => {
+    if (!keyframeId) return false;
+    const cur = useRuntimeStore.getState().screenAssistant;
+    if (!cur.visible || cur.keyframeId !== keyframeId) return false;
+    const curSession = useAppStore.getState().sessions.find((s) => s.id === snapshotSession.id);
+    if (!curSession) return false;
+    return Boolean(curSession.keyframes?.some((k) => k.id === keyframeId));
+  };
 
   try {
     const captured = bridge.startInteractiveSnip
-      ? await bridge.startInteractiveSnip(session.id)
-      : await bridge.captureScreenKeyframe(session.id);
+      ? await bridge.startInteractiveSnip(snapshotSession.id)
+      : await bridge.captureScreenKeyframe(snapshotSession.id);
     if (!captured) {
       // 用户按 Esc 或右键取消了本次框选截屏，静默退出
       return;
     }
 
-    const latestSession =
-      useAppStore.getState().sessions.find((s) => s.id === session.id) ?? session;
-    const transcriptSnippet = extractRecentTranscriptSnippet(latestSession);
-    const keyframeId = `kf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    // 框选返回后再次校验会话是否仍存在；若用户已删除该会话，立即清理孤儿 JPG 并退出
+    const latestSession = useAppStore
+      .getState()
+      .sessions.find((s) => s.id === snapshotSession.id);
+    if (!latestSession) {
+      void bridge.deleteKeyframeFile?.(captured.imagePath).catch(() => {});
+      return;
+    }
+
+    const nextIndex =
+      Math.max(
+        0,
+        ...(latestSession.keyframes ?? []).map((k, i) => k.index ?? i + 1),
+      ) + 1;
+    keyframeId = `kf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const activeKeyframeId = keyframeId;
 
     const initialKeyframe: SessionKeyframe = {
-      id: keyframeId,
-      timestamp: timestampMs,
+      id: activeKeyframeId,
+      index: nextIndex,
+      timestamp: capturedTimestampMs,
       capturedAt: Date.now(),
       imagePath: captured.imagePath,
-      transcriptSnippet,
+      transcriptSnippet: capturedTranscriptSnippet,
       aiAnalysis: '',
       caption: `关键帧 #${nextIndex}`,
     };
-    useAppStore.getState().addSessionKeyframe(session.id, initialKeyframe);
-    void persistSessionById(session.id, bridge).catch(() => {});
+    useAppStore.getState().addSessionKeyframe(snapshotSession.id, initialKeyframe);
+    void persistSessionById(snapshotSession.id, bridge).catch(() => {});
 
     showTransientScreenToast(`📌 已捕获关键帧 #${nextIndex}，正在分析…`, 3200);
 
@@ -278,26 +303,29 @@ export async function triggerScreenCaptureAnalysis(): Promise<void> {
       visible: true,
       collapsed: false,
       status: 'analyzing',
-      keyframeId,
+      keyframeId: activeKeyframeId,
       keyframeIndex: nextIndex,
-      sessionId: session.id,
-      timestampMs,
+      sessionId: snapshotSession.id,
+      timestampMs: capturedTimestampMs,
       imagePreviewUrl: previewUrl,
-      transcriptSnippet,
+      transcriptSnippet: capturedTranscriptSnippet,
       analysisText: '',
       caption: `关键帧 #${nextIndex}`,
       error: null,
     });
 
-    // 通过独立置顶悬浮窗展开展示（不抢占当前 PPT / 浏览器焦点）
-    void bridge.setOverlayVisible(true, true, 430).catch(() => {});
+    // 通过独立置顶悬浮窗展开展示（保持字幕区既有展开态，不硬编码高度）
+    const keepExpanded = useRuntimeStore.getState().overlayExpanded;
+    void bridge
+      .setOverlayVisible(true, keepExpanded, computeVisionOverlayHeight(keepExpanded, true, false))
+      .catch(() => {});
 
     const glossaryEntries = resolveActiveGlossaryEntries({
       glossaryGroups: store.settings.glossaryGroups,
     });
     const glossaryBlock = buildGlossaryPromptBlock(glossaryEntries, 25);
     const { systemPrompt, userText } = buildScreenAssistantPrompts(
-      transcriptSnippet,
+      capturedTranscriptSnippet,
       glossaryBlock,
     );
 
@@ -316,6 +344,7 @@ export async function triggerScreenCaptureAnalysis(): Promise<void> {
           userText,
           captured.base64DataUrl,
           (partial) => {
+            if (!isCardStillActive()) return;
             const parsed = parseVisionAnalysisOutput(partial);
             useRuntimeStore.getState().setScreenAssistant({
               status: 'analyzing',
@@ -327,44 +356,63 @@ export async function triggerScreenCaptureAnalysis(): Promise<void> {
     });
 
     const { caption, analysis } = parseVisionAnalysisOutput(finalRaw);
-    useAppStore.getState().updateSessionKeyframe(session.id, keyframeId, {
-      aiAnalysis: analysis,
-      caption,
-    });
-    void persistSessionById(session.id, bridge).catch(() => {});
+    const stillHasKeyframe = Boolean(
+      useAppStore
+        .getState()
+        .sessions.find((s) => s.id === snapshotSession.id)
+        ?.keyframes?.some((k) => k.id === activeKeyframeId),
+    );
+    if (stillHasKeyframe) {
+      useAppStore.getState().updateSessionKeyframe(snapshotSession.id, activeKeyframeId, {
+        aiAnalysis: analysis,
+        caption,
+      });
+      void persistSessionById(snapshotSession.id, bridge).catch(() => {});
+    }
 
-    useRuntimeStore.getState().setScreenAssistant({
-      status: 'done',
-      analysisText: analysis,
-      caption,
-      error: null,
-    });
+    if (isCardStillActive()) {
+      useRuntimeStore.getState().setScreenAssistant({
+        status: 'done',
+        analysisText: analysis,
+        caption,
+        error: null,
+      });
+    }
 
     logInfo('summary', 'Screen keyframe analyzed and saved', {
       event: 'screen.analyze_done',
-      sessionId: session.id,
+      sessionId: snapshotSession.id,
       data: {
-        keyframeId,
+        keyframeId: activeKeyframeId,
         width: captured.width,
         height: captured.height,
         sizeBytes: captured.sizeBytes,
-        hasTranscriptContext: Boolean(transcriptSnippet),
+        hasTranscriptContext: Boolean(capturedTranscriptSnippet),
       },
     });
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : '抓屏分析失败';
     logError('summary', `Screen capture analysis failed: ${errMsg}`, {
       event: 'screen.analyze_error',
-      sessionId: session.id,
+      sessionId: snapshotSession.id,
     });
-    showTransientScreenToast(`抓屏分析失败：${errMsg}`, 4500);
-    useRuntimeStore.getState().setScreenAssistant({
-      visible: true,
-      collapsed: false,
-      status: 'error',
-      error: errMsg,
-    });
-    void bridge.setOverlayVisible(true, true, 320).catch(() => {});
+    if (!keyframeId || isCardStillActive()) {
+      showTransientScreenToast(`抓屏分析失败：${errMsg}`, 4500);
+      useRuntimeStore.getState().setScreenAssistant({
+        visible: true,
+        collapsed: false,
+        status: 'error',
+        error: errMsg,
+      });
+      const keepExpanded = useRuntimeStore.getState().overlayExpanded;
+      void bridge
+        .setOverlayVisible(
+          true,
+          keepExpanded,
+          computeVisionOverlayHeight(keepExpanded, true, false),
+        )
+        .catch(() => {});
+    }
   } finally {
     captureInFlight = false;
   }
@@ -373,6 +421,21 @@ export async function triggerScreenCaptureAnalysis(): Promise<void> {
 export async function removeSessionKeyframe(sessionId: string, keyframe: SessionKeyframe): Promise<void> {
   const bridge = getPlatformBridge();
   useAppStore.getState().deleteSessionKeyframe(sessionId, keyframe.id);
+  const runtime = useRuntimeStore.getState();
+  if (runtime.screenAssistant.keyframeId === keyframe.id) {
+    runtime.dismissScreenAssistant();
+    if (bridge.isDesktop) {
+      const keepExpanded = runtime.overlayExpanded;
+      const shouldStayVisible = keepExpanded || runtime.recordingStatus !== 'idle';
+      void bridge
+        .setOverlayVisible(
+          shouldStayVisible,
+          keepExpanded,
+          computeVisionOverlayHeight(keepExpanded, false, false),
+        )
+        .catch(() => {});
+    }
+  }
   void bridge.deleteKeyframeFile?.(keyframe.imagePath).catch(() => {});
   await persistSessionById(sessionId, bridge).catch(() => {});
 }

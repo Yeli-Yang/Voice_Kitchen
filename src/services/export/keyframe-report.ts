@@ -5,6 +5,29 @@ import { renderSafeMarkdown } from '../security/sanitize';
 
 const KEYFRAME_MARKER_RE = /\[\[KEYFRAME:#(\d+)\]\]/gi;
 
+export function getKeyframeDisplayNumber(kf: SessionKeyframe, fallbackIdx: number): number {
+  return typeof kf.index === 'number' && Number.isFinite(kf.index) && kf.index > 0
+    ? kf.index
+    : fallbackIdx + 1;
+}
+
+function findKeyframeByNumber(
+  keyframes: SessionKeyframe[],
+  num: number,
+): { kf: SessionKeyframe; displayNum: number } | null {
+  const exactIdx = keyframes.findIndex((k) => k.index === num);
+  if (exactIdx !== -1) {
+    return { kf: keyframes[exactIdx], displayNum: num };
+  }
+  const fallbackIdx = num - 1;
+  const candidate = keyframes[fallbackIdx];
+  // 仅当旧数据未携带稳定 index 时才按数组下标兜底，防止删帧后 [#1, #3] 将 #2 误映射到 #3
+  if (candidate && candidate.index === undefined) {
+    return { kf: candidate, displayNum: num };
+  }
+  return null;
+}
+
 export function formatKeyframesForSummaryPrompt(keyframes?: SessionKeyframe[]): string {
   if (!keyframes || keyframes.length === 0) return '';
   const lines = [
@@ -12,7 +35,7 @@ export function formatKeyframesForSummaryPrompt(keyframes?: SessionKeyframe[]): 
     '以下是会议/演示过程中捕获的关键帧截图及其即时视觉分析。请在最相关的排查步骤、问题现象或结论段落处，单独占一行插入对应占位符（例如 `[[KEYFRAME:#1]]`）以嵌入该截图；不要编造不存在的编号。',
   ];
   keyframes.forEach((kf, idx) => {
-    const num = idx + 1;
+    const num = getKeyframeDisplayNumber(kf, idx);
     const ts = formatTimestamp(kf.timestamp);
     const analysisCompact = kf.aiAnalysis.replace(/\s+/g, ' ').trim();
     lines.push(
@@ -34,14 +57,15 @@ export function ensureKeyframesReferencedInMarkdown(
   let m: RegExpExecArray | null;
   const re = new RegExp(KEYFRAME_MARKER_RE.source, 'gi');
   while ((m = re.exec(markdown)) !== null) {
-    const idx = Number.parseInt(m[1], 10);
-    if (Number.isFinite(idx)) referenced.add(idx);
+    const num = Number.parseInt(m[1], 10);
+    if (Number.isFinite(num)) referenced.add(num);
   }
 
   const missing: number[] = [];
-  for (let i = 1; i <= keyframes.length; i++) {
-    if (!referenced.has(i)) missing.push(i);
-  }
+  keyframes.forEach((kf, idx) => {
+    const num = getKeyframeDisplayNumber(kf, idx);
+    if (!referenced.has(num)) missing.push(num);
+  });
   if (missing.length === 0) return markdown;
 
   const extraLines = ['', '## 关键画面佐证', ''];
@@ -61,16 +85,18 @@ export function resolveKeyframePlaceholdersInMarkdown(
 ): string {
   if (!markdown || !keyframes || keyframes.length === 0) return markdown;
   return markdown.replace(KEYFRAME_MARKER_RE, (_full, rawNum: string) => {
-    const idx = Number.parseInt(rawNum, 10) - 1;
-    const kf = keyframes[idx];
-    if (!kf) return '';
+    const num = Number.parseInt(rawNum, 10);
+    if (!Number.isFinite(num)) return '';
+    const found = findKeyframeByNumber(keyframes, num);
+    if (!found) return '';
+    const { kf, displayNum } = found;
     const src = imageDataUrlById[kf.id];
     const ts = formatTimestamp(kf.timestamp);
-    const safeCaption = kf.caption.replace(/[[\]()]/g, ' ').trim() || `关键帧 #${idx + 1}`;
+    const safeCaption = kf.caption.replace(/[[\]()]/g, ' ').trim() || `关键帧 #${displayNum}`;
     if (!src) {
-      return `> 📌 **关键帧 #${idx + 1}**（${ts}）· ${safeCaption}`;
+      return `> 📌 **关键帧 #${displayNum}**（${ts}）· ${safeCaption}`;
     }
-    return `\n\n![关键帧 #${idx + 1} · ${ts} · ${safeCaption}](${src})\n*📌 关键帧 #${idx + 1}（${ts}）· ${safeCaption}*\n\n`;
+    return `\n\n![关键帧 #${displayNum} · ${ts} · ${safeCaption}](${src})\n*📌 关键帧 #${displayNum}（${ts}）· ${safeCaption}*\n\n`;
   });
 }
 

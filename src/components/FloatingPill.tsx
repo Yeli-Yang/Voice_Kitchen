@@ -21,6 +21,7 @@ import {
   type ScreenAssistantState,
 } from '../store/runtime-store';
 import { formatTimestamp } from '../utils/time';
+import { computeVisionOverlayHeight } from '../utils/overlay-layout';
 import {
   RECORDING_LIMIT_WARNING_MS,
   pauseRecordingSession,
@@ -270,6 +271,7 @@ export function FloatingPill({
       | 'capture-screen'
       | 'dismiss-assistant'
       | 'toggle-assistant-collapse'
+      | 'expand-overlay'
       | 'collapse-overlay',
   ) => {
     if (isRemoteOverlay) {
@@ -309,38 +311,45 @@ export function FloatingPill({
       case 'toggle-assistant-collapse':
         useRuntimeStore.getState().toggleScreenAssistantCollapsed();
         break;
-      case 'collapse-overlay':
-        useRuntimeStore.getState().setScreenAssistant({ collapsed: true });
-        setExpanded(false);
+      case 'expand-overlay': {
+        const rt = useRuntimeStore.getState();
+        rt.setOverlayExpanded(true);
+        setExpanded(true);
+        if (isStandaloneWindow) {
+          const targetHeight = computeVisionOverlayHeight(
+            true,
+            rt.screenAssistant.visible,
+            rt.screenAssistant.collapsed,
+          );
+          await getPlatformBridge().setOverlayVisible(true, true, targetHeight).catch(() => {});
+        }
         break;
+      }
+      case 'collapse-overlay': {
+        const rt = useRuntimeStore.getState();
+        rt.setOverlayExpanded(false);
+        if (rt.screenAssistant.visible) {
+          rt.setScreenAssistant({ collapsed: true });
+        }
+        setExpanded(false);
+        if (isStandaloneWindow) {
+          const targetHeight = computeVisionOverlayHeight(
+            false,
+            rt.screenAssistant.visible,
+            true,
+          );
+          await getPlatformBridge().setOverlayVisible(true, false, targetHeight).catch(() => {});
+        }
+        break;
+      }
     }
-  };
-
-  const computeOverlayHeight = (
-    nextExpanded: boolean,
-    assistantVisible: boolean,
-    assistantCollapsed: boolean,
-  ): number => {
-    const base = nextExpanded ? 360 : 96;
-    if (!assistantVisible) return base;
-    return base + (assistantCollapsed ? 58 : 250);
   };
 
   const handleToggleExpand = async () => {
     const next = !expanded;
     setExpanded(next);
     if (isStandaloneWindow) {
-      if (!next && screenAssistant.visible && !screenAssistant.collapsed) {
-        // 缩小整个悬浮窗时联动收起关键帧卡片，避免大卡片撑爆缩小态窗口
-        await dispatchAction('collapse-overlay');
-        return;
-      }
-      const targetHeight = computeOverlayHeight(
-        next,
-        screenAssistant.visible,
-        screenAssistant.collapsed,
-      );
-      await getPlatformBridge().setOverlayVisible(true, next, targetHeight).catch(() => {});
+      await dispatchAction(next ? 'expand-overlay' : 'collapse-overlay');
     }
   };
 
@@ -398,7 +407,7 @@ export function FloatingPill({
       {/* 顶部栏：放大态显示波形与控制，缩小态呈现多行可滚动动态双语/原文字幕条 */}
       <div
         onPointerDown={handleDragPointerDown}
-        className={`flex items-center justify-between gap-2.5 px-3.5 ${
+        className={`shrink-0 flex items-center justify-between gap-2.5 px-3.5 ${
           expanded ? 'py-2.5' : 'py-2 min-h-[88px]'
         } ${isStandaloneWindow ? 'cursor-grab active:cursor-grabbing' : ''}`}
       >
@@ -604,7 +613,7 @@ export function FloatingPill({
 
       {/* Windows 专版 Beta：悬浮窗实时视觉分析卡片与轻提示 */}
       {(screenToast || screenAssistant.visible) && (
-        <div className="px-3 pb-2.5" data-no-drag="true">
+        <div className="shrink-0 px-3 pb-2.5" data-no-drag="true">
           {screenToast && !screenAssistant.visible && (
             <div
               className="px-2.5 py-1.5 rounded-xl text-[11px] font-medium border"
@@ -632,14 +641,14 @@ export function FloatingPill({
         {expanded && (
           <motion.div
             key="pill-expanded"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
+            initial={isStandaloneWindow ? { opacity: 0 } : { opacity: 0, height: 0 }}
+            animate={isStandaloneWindow ? { opacity: 1 } : { opacity: 1, height: 'auto' }}
+            exit={isStandaloneWindow ? { opacity: 0 } : { opacity: 0, height: 0 }}
             transition={APPLE_SPRING_CRISP}
-            className="px-3.5 pb-3.5 pt-1 border-t"
+            className="px-3.5 pb-3.5 pt-1 border-t flex-1 min-h-0 flex flex-col"
             style={{ borderColor: 'var(--vk-border)' }}
           >
-            <div className="flex items-center gap-2 mb-2.5">
+            <div className="shrink-0 flex items-center gap-2 mb-2.5">
               <button
                 type="button"
                 aria-pressed={liveSttEnabled}
@@ -688,7 +697,7 @@ export function FloatingPill({
               </div>
             )}
 
-            <div className="relative">
+            <div className="relative flex-1 min-h-0 flex flex-col">
               <div
                 ref={pillListRef}
                 onScroll={handlePillListScroll}
@@ -698,7 +707,7 @@ export function FloatingPill({
                 onTouchMove={() => {
                   if (!pillStickBottomRef.current) schedulePillAutoReturn();
                 }}
-                className={`${isPipWindow ? 'max-h-56' : 'max-h-52'} overflow-y-auto space-y-2 pr-1 text-[13.5px] leading-[1.48]`}
+                className={`${isStandaloneWindow ? 'flex-1 min-h-0' : isPipWindow ? 'max-h-56' : 'max-h-52'} overflow-y-auto space-y-2 pr-1 text-[13.5px] leading-[1.48]`}
               >
                 {recentSegments.length === 0 && interimSegments.length === 0 ? (
                   <div className="py-4 text-center" style={{ color: 'var(--vk-text-tertiary)' }}>

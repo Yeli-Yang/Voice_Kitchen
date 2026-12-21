@@ -35,6 +35,7 @@ export function SystemSettingsPanel() {
   const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
   const providerSlice = useProviderSlice();
   const isWindowsDesktop = bridge.isDesktop && bridge.platformName === 'windows';
+  const effectiveCaptureShortcut = settings.screenCaptureShortcut ?? 'Alt+A';
   const eligibleVisionModels = listAllAiProviders(providerSlice, bridge.isDesktop).filter(
     (entry) => entry.baseId !== 'claude-code-mcp' && isAiEntryFailoverEligible(entry, bridge.isDesktop),
   );
@@ -78,6 +79,8 @@ export function SystemSettingsPanel() {
           autoStart: false,
           glossaryGroups: [],
           translationAiProviderKey: '',
+          visionAiProviderKey: '',
+          screenCaptureShortcut: 'Alt+A',
           webSearch: { ...DEFAULT_WEB_SEARCH_SETTINGS },
         },
       }));
@@ -311,8 +314,8 @@ export function SystemSettingsPanel() {
               defaultValue="CommandOrControl+Shift+R"
               placeholder="未设置（点击录入组合键）"
               conflictShortcuts={
-                isWindowsDesktop && settings.screenCaptureShortcut
-                  ? [{ shortcut: settings.screenCaptureShortcut, label: '一键抓屏分析' }]
+                isWindowsDesktop && effectiveCaptureShortcut
+                  ? [{ shortcut: effectiveCaptureShortcut, label: '一键抓屏分析' }]
                   : []
               }
               onCommit={commitGlobalShortcut}
@@ -322,7 +325,7 @@ export function SystemSettingsPanel() {
               <>
                 <ShortcutRecorder
                   label="一键抓屏分析快捷键"
-                  value={settings.screenCaptureShortcut ?? 'Alt+A'}
+                  value={effectiveCaptureShortcut}
                   defaultValue="Alt+A"
                   placeholder="已关闭（点击录入组合键）"
                   conflictShortcuts={

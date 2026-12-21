@@ -44,6 +44,9 @@ export type OnRefinedRetranslate = (
 interface SessionRefineState {
   timer: ReturnType<typeof setTimeout> | null;
   inFlight: boolean;
+  inFlightPromise: Promise<void> | null;
+  flushing: boolean;
+  closed: boolean;
   oldestUnrefinedAt: number;
   rerunRequested: boolean;
   /** 本次会话中已多次失败或被模型漏掉/校验拒掉的切片 ID，跳过以避免队头死锁卡死后续整场精修 */
@@ -70,6 +73,9 @@ function getOrCreateState(sessionId: string): SessionRefineState {
     st = {
       timer: null,
       inFlight: false,
+      inFlightPromise: null,
+      flushing: false,
+      closed: false,
       oldestUnrefinedAt: 0,
       rerunRequested: false,
       skippedIds: new Set<string>(),
@@ -214,31 +220,36 @@ export function shouldTriggerRefinementNow(
   return TERMINAL_PUNCTUATION_RE.test(last.text.trim());
 }
 
-async function runRefinementPass(
+function runRefinementPass(
   sessionId: string,
   flushAll: boolean,
   onPersist?: (sessionId: string) => void,
   onRetranslate?: OnRefinedRetranslate,
 ): Promise<void> {
   const st = getOrCreateState(sessionId);
+  if (st.closed || (!flushAll && st.flushing)) {
+    return Promise.resolve();
+  }
   if (st.inFlight) {
-    st.rerunRequested = true;
-    return;
+    if (!flushAll && !st.flushing && !st.closed) {
+      st.rerunRequested = true;
+    }
+    return st.inFlightPromise ?? Promise.resolve();
   }
 
   const state = useAppStore.getState();
   if (!(state.settings.liveRefinementEnabled ?? true)) {
-    return;
+    return Promise.resolve();
   }
 
   const bridge = getPlatformBridge();
   const aiChain = getRefinementAiChain(state, bridge.isDesktop);
   if (aiChain.length === 0) {
-    return;
+    return Promise.resolve();
   }
 
   const session = state.sessions.find((s) => s.id === sessionId);
-  if (!session) return;
+  if (!session) return Promise.resolve();
 
   const { contextSegments, targetSegments } = selectRefinementWindow(
     session.segments,
@@ -246,11 +257,15 @@ async function runRefinementPass(
   );
   if (targetSegments.length === 0) {
     st.oldestUnrefinedAt = 0;
-    return;
+    return Promise.resolve();
   }
   if (!flushAll && targetSegments.length === 1 && Date.now() - st.oldestUnrefinedAt < SLOW_SPEAKER_MAX_WAIT_MS) {
-    return;
+    return Promise.resolve();
   }
+
+  const expectedTexts: Record<string, string> = Object.fromEntries(
+    targetSegments.map((s) => [s.id, s.text]),
+  );
 
   st.inFlight = true;
   st.rerunRequested = false;
@@ -259,159 +274,177 @@ async function runRefinementPass(
     st.attemptsById.set(seg.id, (st.attemptsById.get(seg.id) ?? 0) + 1);
   }
 
-  try {
-    const glossaryEntries = resolveActiveGlossaryEntries({
-      glossaryGroups: state.settings.glossaryGroups,
-    });
-    const liveTranslateEnabled = state.settings.liveTranslateEnabled;
+  const task = (async () => {
+    try {
+      const glossaryEntries = resolveActiveGlossaryEntries({
+        glossaryGroups: state.settings.glossaryGroups,
+      });
+      const liveTranslateEnabled = state.settings.liveTranslateEnabled;
 
-    const audioEnabled = state.settings.liveRefinementAudioEnabled ?? true;
-    const totalTargetChars = targetSegments.reduce(
-      (sum, s) => sum + s.text.replace(/[\s，。！？,.!?、；;：:]/g, '').length,
-      0,
-    );
-    let encodedAudio: { bytes: Uint8Array; format: 'mp3'; trackLabel: string } | undefined;
-    if (
-      audioEnabled &&
-      totalTargetChars >= MIN_AUDIO_REFINE_CHARS &&
-      aiChain.some((entry) => entry.aiMultimodal)
-    ) {
-      const windowStartMs = Math.min(...targetSegments.map((s) => s.startMs));
-      const windowEndMs = Math.max(...targetSegments.map((s) => s.endMs));
-      const { track, label } = selectRefinementAudioTrack(targetSegments);
-      try {
-        const sliced = await sliceRefinementMp3(sessionId, windowStartMs, windowEndMs, track);
-        if (sliced && sliced.bytes.byteLength > 0) {
-          encodedAudio = {
-            bytes: sliced.bytes,
-            format: 'mp3',
-            trackLabel: label,
-          };
+      const audioEnabled = state.settings.liveRefinementAudioEnabled ?? true;
+      const totalTargetChars = targetSegments.reduce(
+        (sum, s) => sum + s.text.replace(/[\s，。！？,.!?、；;：:]/g, '').length,
+        0,
+      );
+      let encodedAudio: { bytes: Uint8Array; format: 'mp3'; trackLabel: string } | undefined;
+      if (
+        audioEnabled &&
+        totalTargetChars >= MIN_AUDIO_REFINE_CHARS &&
+        aiChain.some((entry) => entry.aiMultimodal)
+      ) {
+        const windowStartMs = Math.min(...targetSegments.map((s) => s.startMs));
+        const windowEndMs = Math.max(...targetSegments.map((s) => s.endMs));
+        const { track, label } = selectRefinementAudioTrack(targetSegments);
+        try {
+          const sliced = await sliceRefinementMp3(sessionId, windowStartMs, windowEndMs, track);
+          if (sliced && sliced.bytes.byteLength > 0) {
+            encodedAudio = {
+              bytes: sliced.bytes,
+              format: 'mp3',
+              trackLabel: label,
+            };
+          }
+        } catch (err) {
+          logWarn(
+            'summary',
+            `Live refinement audio slice skipped, falling back to text-only: ${err instanceof Error ? err.message : String(err)}`,
+            { event: 'stt.refine_audio_slice_skipped', sessionId },
+          );
         }
-      } catch (err) {
-        logWarn(
-          'summary',
-          `Live refinement audio slice skipped, falling back to text-only: ${err instanceof Error ? err.message : String(err)}`,
-          { event: 'stt.refine_audio_slice_skipped', sessionId },
-        );
       }
-    }
 
-    const { result: items } = await withTimeout(
-      executeFailoverChain({
-        items: aiChain,
-        getLabel: (item) => item.name,
-        run: (item) =>
-          refineTranscriptWindow(
-            {
-              providerId: item.baseId,
-              config: item.config,
-              bridge,
-              allowThinking: false,
-            },
-            {
-              contextSegments,
-              targetSegments,
-              // 慢轨专注原声合句纠错，不输出 translation（输出 Token 减半、速度翻倍）；仅改动/合句条目异步交给快译队列重翻
-              targetLanguage: undefined,
-              glossaryEntries,
-              flushAll,
-              audio: audioEnabled && item.aiMultimodal ? encodedAudio : undefined,
-            },
-          ),
-      }),
-      REFINE_REQUEST_TIMEOUT_MS,
-      '慢轨精修请求超时',
-    );
+      const { result: items } = await withTimeout(
+        executeFailoverChain({
+          items: aiChain,
+          getLabel: (item) => item.name,
+          run: (item) =>
+            refineTranscriptWindow(
+              {
+                providerId: item.baseId,
+                config: item.config,
+                bridge,
+                allowThinking: false,
+              },
+              {
+                contextSegments,
+                targetSegments,
+                // 慢轨专注原声合句纠错，不输出 translation（输出 Token 减半、速度翻倍）；仅改动/合句条目异步交给快译队列重翻
+                targetLanguage: undefined,
+                glossaryEntries,
+                flushAll,
+                audio: audioEnabled && item.aiMultimodal ? encodedAudio : undefined,
+              },
+            ),
+        }),
+        REFINE_REQUEST_TIMEOUT_MS,
+        '慢轨精修请求超时',
+      );
 
-    const prevById = new Map(targetSegments.map((s) => [s.id, s]));
-    const operations = items.map((item) => ({
-      replaceIds: item.sourceIds,
-      text: item.text,
-      markRefined: flushAll ? true : !item.pendingTail,
-    }));
+      const prevById = new Map(targetSegments.map((s) => [s.id, s]));
+      const operations = items.map((item) => ({
+        replaceIds: item.sourceIds,
+        text: item.text,
+        markRefined: flushAll ? true : !item.pendingTail,
+      }));
 
-    if (operations.length > 0) {
-      useAppStore.getState().applySegmentRefinement(sessionId, operations);
-      onPersist?.(sessionId);
+      if (operations.length > 0) {
+        useAppStore.getState().applySegmentRefinement(sessionId, operations, expectedTexts);
+        onPersist?.(sessionId);
 
-      if (liveTranslateEnabled && onRetranslate) {
-        const changedForRetranslate: RefinedRetranslateItem[] = [];
-        for (const op of operations) {
-          const anchor = prevById.get(op.replaceIds[0]);
-          if (!anchor) continue;
-          const merged = op.replaceIds.length > 1;
-          const textChanged = op.text.trim() !== anchor.text.trim();
-          if (merged || textChanged) {
-            changedForRetranslate.push({
-              segmentId: anchor.id,
-              text: op.text.trim(),
-              startMs: anchor.startMs,
-            });
+        if (liveTranslateEnabled && onRetranslate) {
+          const latestAfter = useAppStore.getState().sessions.find((s) => s.id === sessionId);
+          const latestById = new Map((latestAfter?.segments ?? []).map((s) => [s.id, s]));
+          const changedForRetranslate: RefinedRetranslateItem[] = [];
+          for (const op of operations) {
+            const anchor = prevById.get(op.replaceIds[0]);
+            if (!anchor) continue;
+            const applied = latestById.get(anchor.id);
+            if (!applied || applied.text.trim() !== op.text.trim()) continue;
+            const merged = op.replaceIds.length > 1;
+            const textChanged = op.text.trim() !== anchor.text.trim();
+            if (merged || textChanged) {
+              changedForRetranslate.push({
+                segmentId: anchor.id,
+                text: op.text.trim(),
+                startMs: anchor.startMs,
+              });
+            }
+          }
+          if (changedForRetranslate.length > 0) {
+            onRetranslate(sessionId, changedForRetranslate);
           }
         }
-        if (changedForRetranslate.length > 0) {
-          onRetranslate(sessionId, changedForRetranslate);
-        }
       }
-    }
 
-    // 防队头死锁：被模型漏掉、被防跨人/防乱序拦截、或多次仍未定稿的切片超过重试上限后自动跳过，确保后续字幕持续精修
-    const pendingTailIds = new Set<string>(
-      !flushAll
-        ? items.filter((item) => item.pendingTail).flatMap((item) => item.sourceIds)
-        : [],
-    );
-    const afterSession = useAppStore.getState().sessions.find((s) => s.id === sessionId);
-    const afterById = new Map((afterSession?.segments ?? []).map((s) => [s.id, s]));
-    for (const seg of targetSegments) {
-      const updated = afterById.get(seg.id);
-      if (!updated || updated.refined) {
-        st.attemptsById.delete(seg.id);
-        continue;
-      }
-      if (pendingTailIds.has(seg.id)) {
-        // 合法的未说完句尾留到下一批合并，但仍受最大尝试次数兜底防永久滞留
-        if ((st.attemptsById.get(seg.id) ?? 0) >= MAX_SEGMENT_ATTEMPTS + 1) {
+      // 防队头死锁：被模型漏掉、被防跨人/防乱序拦截、或多次仍未定稿的切片超过重试上限后自动跳过，确保后续字幕持续精修
+      const pendingTailIds = new Set<string>(
+        !flushAll
+          ? items.filter((item) => item.pendingTail).flatMap((item) => item.sourceIds)
+          : [],
+      );
+      const afterSession = useAppStore.getState().sessions.find((s) => s.id === sessionId);
+      const afterById = new Map((afterSession?.segments ?? []).map((s) => [s.id, s]));
+      for (const seg of targetSegments) {
+        const updated = afterById.get(seg.id);
+        if (!updated || updated.refined) {
+          st.attemptsById.delete(seg.id);
+          continue;
+        }
+        // 若在途期间被新语音拼接改写了原文（expectedTexts 拦截），不算毒切片，重置重试次数留待下一轮精修
+        if (updated.text !== expectedTexts[seg.id]) {
+          st.attemptsById.delete(seg.id);
+          continue;
+        }
+        if (pendingTailIds.has(seg.id)) {
+          // 合法的未说完句尾留到下一批合并，但仍受最大尝试次数兜底防永久滞留
+          if ((st.attemptsById.get(seg.id) ?? 0) >= MAX_SEGMENT_ATTEMPTS + 1) {
+            st.skippedIds.add(seg.id);
+            st.attemptsById.delete(seg.id);
+          }
+          continue;
+        }
+        if ((st.attemptsById.get(seg.id) ?? 0) >= MAX_SEGMENT_ATTEMPTS) {
           st.skippedIds.add(seg.id);
           st.attemptsById.delete(seg.id);
         }
-        continue;
       }
-      if ((st.attemptsById.get(seg.id) ?? 0) >= MAX_SEGMENT_ATTEMPTS) {
-        st.skippedIds.add(seg.id);
-        st.attemptsById.delete(seg.id);
-      }
-    }
 
-    // 重置未精修计时起点；若后方仍有完整批次积压则立刻继续推进
-    const remaining = afterSession
-      ? selectRefinementWindow(afterSession.segments, st.skippedIds).targetSegments
-      : [];
-    st.oldestUnrefinedAt = remaining.length > 0 ? Date.now() : 0;
-    if (!flushAll && remaining.length >= MAX_BATCH_SEGMENTS) {
-      st.rerunRequested = true;
-    }
-  } catch (err) {
-    // 单批连续失败达上限后跳过该批队头，绝不因单点失败锁死后续整场精修
-    for (const seg of targetSegments) {
-      if ((st.attemptsById.get(seg.id) ?? 0) >= MAX_SEGMENT_ATTEMPTS) {
-        st.skippedIds.add(seg.id);
-        st.attemptsById.delete(seg.id);
+      // 重置未精修计时起点；若后方仍有完整批次积压则立刻继续推进
+      const remaining = afterSession
+        ? selectRefinementWindow(afterSession.segments, st.skippedIds).targetSegments
+        : [];
+      st.oldestUnrefinedAt = remaining.length > 0 ? Date.now() : 0;
+      if (!flushAll && !st.flushing && !st.closed && remaining.length >= MAX_BATCH_SEGMENTS) {
+        st.rerunRequested = true;
+      }
+    } catch (err) {
+      // 单批连续失败达上限后跳过该批队头，绝不因单点失败锁死后续整场精修
+      for (const seg of targetSegments) {
+        if ((st.attemptsById.get(seg.id) ?? 0) >= MAX_SEGMENT_ATTEMPTS) {
+          st.skippedIds.add(seg.id);
+          st.attemptsById.delete(seg.id);
+        }
+      }
+      // 精修失败绝不影响原始 STT 草稿与快译
+      logWarn('summary', `Live transcript refinement skipped: ${err instanceof Error ? err.message : String(err)}`, {
+        event: 'stt.refine_skipped',
+        sessionId,
+      });
+    } finally {
+      st.inFlight = false;
+      st.inFlightPromise = null;
+      const isCurrent = sessionStates.get(sessionId) === st;
+      if (isCurrent && !st.flushing && !st.closed && st.rerunRequested) {
+        st.rerunRequested = false;
+        scheduleLiveRefinement(sessionId, onPersist, onRetranslate);
+      } else {
+        st.rerunRequested = false;
       }
     }
-    // 精修失败绝不影响原始 STT 草稿与快译
-    logWarn('summary', `Live transcript refinement skipped: ${err instanceof Error ? err.message : String(err)}`, {
-      event: 'stt.refine_skipped',
-      sessionId,
-    });
-  } finally {
-    st.inFlight = false;
-    if (st.rerunRequested) {
-      st.rerunRequested = false;
-      scheduleLiveRefinement(sessionId, onPersist, onRetranslate);
-    }
-  }
+  })();
+
+  st.inFlightPromise = task;
+  return task;
 }
 
 export function scheduleLiveRefinement(
@@ -428,6 +461,7 @@ export function scheduleLiveRefinement(
   if (!session) return;
 
   const st = getOrCreateState(sessionId);
+  if (st.flushing || st.closed) return;
   const { targetSegments } = selectRefinementWindow(session.segments, st.skippedIds);
   if (targetSegments.length === 0) {
     clearTimer(st);
@@ -461,19 +495,44 @@ export async function flushLiveRefinement(
   onPersist?: (sessionId: string) => void,
   onRetranslate?: OnRefinedRetranslate,
 ): Promise<void> {
-  const st = sessionStates.get(sessionId);
-  if (st) {
-    clearTimer(st);
+  const existing = sessionStates.get(sessionId);
+  if (existing) {
+    clearTimer(existing);
+    existing.flushing = true;
+    existing.rerunRequested = false;
+    if (existing.inFlightPromise) {
+      await existing.inFlightPromise.catch(() => {});
+    }
+    if (existing.closed || sessionStates.get(sessionId) !== existing) {
+      return;
+    }
+    await runRefinementPass(sessionId, true, onPersist, onRetranslate).catch(() => {});
+    if (sessionStates.get(sessionId) === existing) {
+      sessionStates.delete(sessionId);
+    }
+    clearRefinementPcmBuffer(sessionId);
+    return;
   }
-  await runRefinementPass(sessionId, true, onPersist, onRetranslate);
-  sessionStates.delete(sessionId);
-  clearRefinementPcmBuffer(sessionId);
+
+  const flushSt = getOrCreateState(sessionId);
+  flushSt.flushing = true;
+  try {
+    await runRefinementPass(sessionId, true, onPersist, onRetranslate).catch(() => {});
+  } finally {
+    if (sessionStates.get(sessionId) === flushSt) {
+      sessionStates.delete(sessionId);
+    }
+    clearRefinementPcmBuffer(sessionId);
+  }
 }
 
 export function clearLiveRefinement(sessionId: string): void {
   const st = sessionStates.get(sessionId);
   if (st) {
     clearTimer(st);
+    st.closed = true;
+    st.flushing = true;
+    st.rerunRequested = false;
     sessionStates.delete(sessionId);
   }
   clearRefinementPcmBuffer(sessionId);

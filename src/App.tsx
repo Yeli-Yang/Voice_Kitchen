@@ -22,6 +22,7 @@ import {
   stopRecordingSession,
 } from './services/recording-controller';
 import { triggerScreenCaptureAnalysis } from './services/screen-assistant';
+import { computeVisionOverlayHeight } from './utils/overlay-layout';
 import { getCurrentAppVersion, runSharedUpdateCheck } from './services/updater';
 import { useAppStore, type ActiveNavTab } from './store/app-store';
 import { useRuntimeStore } from './store/runtime-store';
@@ -495,24 +496,53 @@ export function App() {
             useRuntimeStore.getState().dismissScreenAssistant();
             const rt = useRuntimeStore.getState();
             const shouldKeepOverlay = rt.recordingStatus !== 'idle' && s.settings.showFloatingPill;
-            void getPlatformBridge().setOverlayVisible(shouldKeepOverlay, false).catch(() => {});
+            if (shouldKeepOverlay) {
+              const keepExpanded = rt.overlayExpanded;
+              void getPlatformBridge()
+                .setOverlayVisible(
+                  true,
+                  keepExpanded,
+                  computeVisionOverlayHeight(keepExpanded, false, false),
+                )
+                .catch(() => {});
+            } else {
+              rt.setOverlayExpanded(false);
+              void getPlatformBridge().setOverlayVisible(false, false).catch(() => {});
+            }
             break;
           }
           case 'toggle-assistant-collapse': {
             useRuntimeStore.getState().toggleScreenAssistantCollapsed();
-            const collapsedNow = useRuntimeStore.getState().screenAssistant.collapsed;
-            // 收起关键帧卡片时同步收起悬浮窗为紧凑态（96 + 58 = 154px），展开时恢复完整视图（430px）
+            const rt = useRuntimeStore.getState();
+            const collapsedNow = rt.screenAssistant.collapsed;
+            const keepExpanded = rt.overlayExpanded;
             void getPlatformBridge()
-              .setOverlayVisible(true, !collapsedNow, collapsedNow ? 154 : 430)
+              .setOverlayVisible(
+                true,
+                keepExpanded,
+                computeVisionOverlayHeight(keepExpanded, true, collapsedNow),
+              )
               .catch(() => {});
+            break;
+          }
+          case 'expand-overlay': {
+            const rt = useRuntimeStore.getState();
+            rt.setOverlayExpanded(true);
+            const height = computeVisionOverlayHeight(
+              true,
+              rt.screenAssistant.visible,
+              rt.screenAssistant.collapsed,
+            );
+            void getPlatformBridge().setOverlayVisible(true, true, height).catch(() => {});
             break;
           }
           case 'collapse-overlay': {
             const rt = useRuntimeStore.getState();
+            rt.setOverlayExpanded(false);
             if (rt.screenAssistant.visible) {
               rt.setScreenAssistant({ collapsed: true });
             }
-            const height = rt.screenAssistant.visible ? 154 : 96;
+            const height = computeVisionOverlayHeight(false, rt.screenAssistant.visible, true);
             void getPlatformBridge().setOverlayVisible(true, false, height).catch(() => {});
             break;
           }
