@@ -8,7 +8,6 @@ import {
   History,
   Settings,
   SlidersHorizontal,
-  AudioWaveform,
   Sun,
   Moon,
   Monitor,
@@ -124,11 +123,26 @@ function DesktopOverlaySync() {
       }
     };
 
+    let unlistenReady: (() => void) | undefined;
+    let cancelled = false;
+    void import('@tauri-apps/api/event').then(async ({ listen }) => {
+      const fn = await listen('vk-overlay-ready', () => {
+        emitNow();
+      });
+      if (cancelled) {
+        fn();
+      } else {
+        unlistenReady = fn;
+      }
+    });
+
     emitNow();
     const unsubRuntime = useRuntimeStore.subscribe(scheduleEmit);
     const unsubApp = useAppStore.subscribe(scheduleEmit);
 
     return () => {
+      cancelled = true;
+      unlistenReady?.();
       unsubRuntime();
       unsubApp();
       if (timer) clearTimeout(timer);
@@ -228,6 +242,21 @@ export function App() {
       }
     })();
   }, [isDesktop, setSessions]);
+
+  // 桌面端首帧渲染就绪后再显示主窗口，避免 Win11 WebView2 冷启动暴露未绘制黑帧
+  useEffect(() => {
+    if (!isDesktop) return;
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        void getPlatformBridge().showMainWindow?.().catch(() => {});
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [isDesktop]);
 
   // 同步浅色/深色主题（含置顶 PiP 窗口）
   useEffect(() => {
@@ -472,9 +501,19 @@ export function App() {
           case 'toggle-assistant-collapse': {
             useRuntimeStore.getState().toggleScreenAssistantCollapsed();
             const collapsedNow = useRuntimeStore.getState().screenAssistant.collapsed;
+            // 收起关键帧卡片时同步收起悬浮窗为紧凑态（96 + 58 = 154px），展开时恢复完整视图（430px）
             void getPlatformBridge()
-              .setOverlayVisible(true, !collapsedNow, collapsedNow ? 132 : 430)
+              .setOverlayVisible(true, !collapsedNow, collapsedNow ? 154 : 430)
               .catch(() => {});
+            break;
+          }
+          case 'collapse-overlay': {
+            const rt = useRuntimeStore.getState();
+            if (rt.screenAssistant.visible) {
+              rt.setScreenAssistant({ collapsed: true });
+            }
+            const height = rt.screenAssistant.visible ? 154 : 96;
+            void getPlatformBridge().setOverlayVisible(true, false, height).catch(() => {});
             break;
           }
         }
@@ -495,12 +534,11 @@ export function App() {
           <div className="space-y-3 md:space-y-6">
             <div className="flex items-center justify-between md:justify-start gap-2.5 px-2 pt-1">
               <div className="flex items-center gap-2.5">
-                <div
-                  className="w-9 h-9 rounded-2xl flex items-center justify-center text-white shadow-sm shrink-0"
-                  style={{ background: 'linear-gradient(135deg, var(--vk-accent), var(--vk-indigo))' }}
-                >
-                  <AudioWaveform className="w-5 h-5" />
-                </div>
+                <img
+                  src="/icons/vision-kitchen.svg"
+                  alt="Vision Kitchen"
+                  className="w-9 h-9 rounded-2xl shadow-sm shrink-0"
+                />
                 <div>
                   <h1 className="vk-display-title text-base">Vision Kitchen</h1>
                   <div className="vk-caption" style={{ color: 'var(--vk-text-tertiary)' }}>

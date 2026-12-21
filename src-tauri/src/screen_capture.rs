@@ -9,7 +9,7 @@ use tauri::AppHandle;
 const MAX_LONG_EDGE_PX: u32 = 1280;
 const MAX_JPEG_BYTES: usize = 300 * 1024;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapturedKeyframeResult {
     pub image_path: String,
@@ -17,6 +17,47 @@ pub struct CapturedKeyframeResult {
     pub width: u32,
     pub height: u32,
     pub size_bytes: usize,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedWindowRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub pixel_width: u32,
+    pub pixel_height: u32,
+    pub title: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractiveSnipPayload {
+    pub session_id: String,
+    pub screenshot_data_url: String,
+    pub monitor_width: u32,
+    pub monitor_height: u32,
+    pub rects: Vec<DetectedWindowRect>,
+}
+
+#[cfg(target_os = "windows")]
+struct PendingSnipSession {
+    session_id: String,
+    rgba: xcap::image::RgbaImage,
+    monitor_width: u32,
+    monitor_height: u32,
+    was_overlay_visible: bool,
+    payload: InteractiveSnipPayload,
+}
+
+#[cfg(target_os = "windows")]
+static PENDING_SNIP: std::sync::OnceLock<std::sync::Mutex<Option<PendingSnipSession>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "windows")]
+fn pending_snip_slot() -> &'static std::sync::Mutex<Option<PendingSnipSession>> {
+    PENDING_SNIP.get_or_init(|| std::sync::Mutex::new(None))
 }
 
 #[cfg(target_os = "windows")]
@@ -57,9 +98,20 @@ fn encode_jpeg_within_budget(rgb: &xcap::image::RgbImage) -> Result<Vec<u8>, Str
 }
 
 #[cfg(target_os = "windows")]
-fn capture_windows_monitor_jpeg() -> Result<(Vec<u8>, u32, u32), String> {
-    use xcap::image::imageops::FilterType;
-    use xcap::image::DynamicImage;
+fn encode_preview_jpeg(rgb: &xcap::image::RgbImage) -> Result<Vec<u8>, String> {
+    use std::io::Cursor;
+    use xcap::image::codecs::jpeg::JpegEncoder;
+
+    let mut buf = Vec::with_capacity(256 * 1024);
+    let mut encoder = JpegEncoder::new_with_quality(Cursor::new(&mut buf), 84);
+    encoder
+        .encode_image(rgb)
+        .map_err(|e| format!("预览图编码失败: {e}"))?;
+    Ok(buf)
+}
+
+#[cfg(target_os = "windows")]
+fn select_target_monitor() -> Result<xcap::Monitor, String> {
     use xcap::Monitor;
 
     let monitor = if let Some((cx, cy)) = get_cursor_screen_point() {
@@ -68,36 +120,385 @@ fn capture_windows_monitor_jpeg() -> Result<(Vec<u8>, u32, u32), String> {
         None
     };
 
-    let target_monitor = match monitor {
-        Some(m) => m,
+    match monitor {
+        Some(m) => Ok(m),
         None => {
             let all = Monitor::all().map_err(|e| format!("枚举显示器失败: {e}"))?;
             all.into_iter()
                 .find(|m| m.is_primary().unwrap_or(false))
                 .or_else(|| Monitor::all().ok().and_then(|v| v.into_iter().next()))
-                .ok_or_else(|| "未检测到可用显示器".to_string())?
+                .ok_or_else(|| "未检测到可用显示器".to_string())
         }
-    };
+    }
+}
 
-    let rgba = target_monitor
-        .capture_image()
-        .map_err(|e| format!("捕获屏幕画面失败: {e}"))?;
+#[cfg(target_os = "windows")]
+fn enumerate_monitor_window_rects(
+    mon_x: i32,
+    mon_y: i32,
+    mon_w: u32,
+    mon_h: u32,
+) -> Vec<DetectedWindowRect> {
+    let mut rects: Vec<DetectedWindowRect> = Vec::new();
+    let mw = mon_w as f64;
+    let mh = mon_h as f64;
+    let mon_right = mon_x + mon_w as i32;
+    let mon_bottom = mon_y + mon_h as i32;
 
-    let (orig_w, orig_h) = rgba.dimensions();
-    if orig_w == 0 || orig_h == 0 {
-        return Err("捕获到的屏幕图像为空".into());
+    if let Ok(windows) = xcap::Window::all() {
+        for win in windows {
+            if win.is_minimized().unwrap_or(true) {
+                continue;
+            }
+            let title = win.title().unwrap_or_default();
+            let app_name = win.app_name().unwrap_or_default();
+            if title.contains("Vision Kitchen 悬浮窗") || title.contains("Vision Kitchen 截屏") {
+                continue;
+            }
+            let wx = match win.x() {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let wy = match win.y() {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let ww = match win.width() {
+                Ok(v) if v >= 32 => v as i32,
+                _ => continue,
+            };
+            let wh = match win.height() {
+                Ok(v) if v >= 32 => v as i32,
+                _ => continue,
+            };
+
+            let left = wx.max(mon_x);
+            let top = wy.max(mon_y);
+            let right = (wx + ww).min(mon_right);
+            let bottom = (wy + wh).min(mon_bottom);
+            let cw = right - left;
+            let ch = bottom - top;
+            if cw < 32 || ch < 32 {
+                continue;
+            }
+            let label = if !title.trim().is_empty() {
+                title.trim().to_string()
+            } else if !app_name.trim().is_empty() {
+                app_name.trim().to_string()
+            } else {
+                "窗口".to_string()
+            };
+
+            rects.push(DetectedWindowRect {
+                x: ((left - mon_x) as f64 / mw).clamp(0.0, 1.0),
+                y: ((top - mon_y) as f64 / mh).clamp(0.0, 1.0),
+                width: (cw as f64 / mw).clamp(0.0, 1.0),
+                height: (ch as f64 / mh).clamp(0.0, 1.0),
+                pixel_width: cw as u32,
+                pixel_height: ch as u32,
+                title: label,
+            });
+            if rects.len() >= 48 {
+                break;
+            }
+        }
     }
 
-    let dyn_img = DynamicImage::ImageRgba8(rgba);
+    // 兜底：整块屏幕作为最底层选区
+    rects.push(DetectedWindowRect {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+        pixel_width: mon_w,
+        pixel_height: mon_h,
+        title: "整个屏幕".to_string(),
+    });
+    rects
+}
+
+#[cfg(target_os = "windows")]
+fn encode_and_save_keyframe(
+    session_id: &str,
+    dyn_img: xcap::image::DynamicImage,
+) -> Result<CapturedKeyframeResult, String> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use xcap::image::imageops::FilterType;
+
+    let session_dir = session_dir_checked(session_id)?;
+    let keyframes_dir = session_dir.join("keyframes");
+    fs::create_dir_all(&keyframes_dir).map_err(|e| format!("创建关键帧目录失败: {e}"))?;
+
+    let (orig_w, orig_h) = (dyn_img.width(), dyn_img.height());
     let resized = if orig_w > MAX_LONG_EDGE_PX || orig_h > MAX_LONG_EDGE_PX {
         dyn_img.resize(MAX_LONG_EDGE_PX, MAX_LONG_EDGE_PX, FilterType::Triangle)
     } else {
         dyn_img
     };
     let rgb = resized.to_rgb8();
-    let (w, h) = rgb.dimensions();
+    let (width, height) = rgb.dimensions();
     let jpeg_bytes = encode_jpeg_within_budget(&rgb)?;
-    Ok((jpeg_bytes, w, h))
+
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let file_path = keyframes_dir.join(format!("kf-{ts}.jpg"));
+    fs::write(&file_path, &jpeg_bytes).map_err(|e| format!("保存关键帧截图失败: {e}"))?;
+
+    let b64 = STANDARD.encode(&jpeg_bytes);
+    let base64_data_url = format!("data:image/jpeg;base64,{b64}");
+
+    Ok(CapturedKeyframeResult {
+        image_path: file_path.to_string_lossy().to_string(),
+        base64_data_url,
+        width,
+        height,
+        size_bytes: jpeg_bytes.len(),
+    })
+}
+
+#[tauri::command]
+pub async fn start_interactive_snip(
+    app: AppHandle,
+    session_id: String,
+) -> Result<(), String> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, session_id);
+        return Err("交互式框选截屏仅支持 Windows 桌面端".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::time::Duration;
+        use tauri::{
+            Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WebviewUrl,
+            WebviewWindowBuilder,
+        };
+        use xcap::image::DynamicImage;
+
+        let overlay = app.get_webview_window("overlay");
+        let was_overlay_visible = overlay
+            .as_ref()
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false);
+        if was_overlay_visible {
+            if let Some(ref w) = overlay {
+                let _ = w.hide();
+            }
+            tokio::time::sleep(Duration::from_millis(65)).await;
+        }
+
+        let sid_clone = session_id.clone();
+        let captured = tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let monitor = select_target_monitor()?;
+            let mon_x = monitor.x().unwrap_or(0);
+            let mon_y = monitor.y().unwrap_or(0);
+            let rgba = monitor
+                .capture_image()
+                .map_err(|e| format!("捕获屏幕画面失败: {e}"))?;
+            let (mon_w, mon_h) = rgba.dimensions();
+            if mon_w == 0 || mon_h == 0 {
+                return Err("捕获到的屏幕图像为空".into());
+            }
+            let rects = enumerate_monitor_window_rects(mon_x, mon_y, mon_w, mon_h);
+            let preview_rgb = DynamicImage::ImageRgba8(rgba.clone()).to_rgb8();
+            let preview_jpeg = encode_preview_jpeg(&preview_rgb)?;
+            let screenshot_data_url =
+                format!("data:image/jpeg;base64,{}", STANDARD.encode(&preview_jpeg));
+            let payload = InteractiveSnipPayload {
+                session_id: sid_clone,
+                screenshot_data_url,
+                monitor_width: mon_w,
+                monitor_height: mon_h,
+                rects,
+            };
+            Ok((mon_x, mon_y, mon_w, mon_h, rgba, payload))
+        })
+        .await
+        .map_err(|e| format!("抓屏线程异常: {e}"))?;
+
+        let (mon_x, mon_y, mon_w, mon_h, rgba, payload) = match captured {
+            Ok(v) => v,
+            Err(err) => {
+                if was_overlay_visible {
+                    if let Some(ref w) = overlay {
+                        let _ = w.show();
+                    }
+                }
+                return Err(err);
+            }
+        };
+
+        {
+            let mut guard = pending_snip_slot()
+                .lock()
+                .map_err(|_| "截屏状态锁异常".to_string())?;
+            *guard = Some(PendingSnipSession {
+                session_id,
+                rgba,
+                monitor_width: mon_w,
+                monitor_height: mon_h,
+                was_overlay_visible,
+                payload,
+            });
+        }
+
+        let snipper = if let Some(existing) = app.get_webview_window("snipper") {
+            let _ = existing.set_position(Position::Physical(PhysicalPosition {
+                x: mon_x,
+                y: mon_y,
+            }));
+            let _ = existing.set_size(Size::Physical(PhysicalSize {
+                width: mon_w,
+                height: mon_h,
+            }));
+            let _ = existing.set_always_on_top(true);
+            let _ = existing.emit("vk-snip-start", ());
+            let _ = existing.show();
+            let _ = existing.set_focus();
+            existing
+        } else {
+            let win = WebviewWindowBuilder::new(&app, "snipper", WebviewUrl::App("snipper.html".into()))
+                .title("Vision Kitchen 截屏")
+                .decorations(false)
+                .resizable(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .shadow(false)
+                .visible(false)
+                .build()
+                .map_err(|e| format!("创建截屏覆盖层失败: {e}"))?;
+            let _ = win.set_position(Position::Physical(PhysicalPosition {
+                x: mon_x,
+                y: mon_y,
+            }));
+            let _ = win.set_size(Size::Physical(PhysicalSize {
+                width: mon_w,
+                height: mon_h,
+            }));
+            let _ = win.show();
+            let _ = win.set_focus();
+            win
+        };
+        let _ = snipper;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn get_pending_snip_payload() -> Option<InteractiveSnipPayload> {
+    #[cfg(target_os = "windows")]
+    {
+        pending_snip_slot()
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.payload.clone()))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+#[tauri::command]
+pub async fn confirm_interactive_snip(
+    app: AppHandle,
+    norm_x: f64,
+    norm_y: f64,
+    norm_w: f64,
+    norm_h: f64,
+) -> Result<(), String> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, norm_x, norm_y, norm_w, norm_h);
+        return Err("仅支持 Windows 桌面端".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::{Emitter, Manager};
+        use xcap::image::DynamicImage;
+
+        if let Some(snipper) = app.get_webview_window("snipper") {
+            let _ = snipper.hide();
+        }
+
+        let pending = pending_snip_slot()
+            .lock()
+            .map_err(|_| "截屏状态锁异常".to_string())?
+            .take();
+
+        let Some(state) = pending else {
+            return Err("没有进行中的截屏会话".into());
+        };
+
+        let was_overlay_visible = state.was_overlay_visible;
+        let crop_res = tokio::task::spawn_blocking(move || -> Result<CapturedKeyframeResult, String> {
+            let mw = state.monitor_width;
+            let mh = state.monitor_height;
+            let x = ((norm_x.clamp(0.0, 1.0)) * mw as f64).round() as u32;
+            let y = ((norm_y.clamp(0.0, 1.0)) * mh as f64).round() as u32;
+            let w = ((norm_w.clamp(0.0, 1.0)) * mw as f64).round() as u32;
+            let h = ((norm_h.clamp(0.0, 1.0)) * mh as f64).round() as u32;
+
+            let safe_x = x.min(mw.saturating_sub(1));
+            let safe_y = y.min(mh.saturating_sub(1));
+            let safe_w = w.max(16).min(mw.saturating_sub(safe_x));
+            let safe_h = h.max(16).min(mh.saturating_sub(safe_y));
+
+            let cropped = DynamicImage::ImageRgba8(state.rgba).crop_imm(safe_x, safe_y, safe_w, safe_h);
+            encode_and_save_keyframe(&state.session_id, cropped)
+        })
+        .await
+        .map_err(|e| format!("裁剪截图线程异常: {e}"))?;
+
+        if was_overlay_visible {
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                let _ = overlay.show();
+            }
+        }
+
+        match crop_res {
+            Ok(result) => {
+                let _ = app.emit("vk-snip-captured", result);
+                Ok(())
+            }
+            Err(err) => {
+                let _ = app.emit("vk-snip-cancelled", ());
+                Err(err)
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn cancel_interactive_snip(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::{Emitter, Manager};
+        if let Some(snipper) = app.get_webview_window("snipper") {
+            let _ = snipper.hide();
+        }
+        let was_overlay_visible = pending_snip_slot()
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .map(|s| s.was_overlay_visible)
+            .unwrap_or(false);
+        if was_overlay_visible {
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                let _ = overlay.show();
+            }
+        }
+        let _ = app.emit("vk-snip-cancelled", ());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -108,19 +509,15 @@ pub async fn capture_screen_keyframe(
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (app, session_id);
-        return Err("当前抓屏分析 Beta 功能仅支持 Windows 桌面端".into());
+        return Err("当前抓屏分析仅支持 Windows 桌面端".into());
     }
 
     #[cfg(target_os = "windows")]
     {
-        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        use std::time::Duration;
         use tauri::Manager;
+        use xcap::image::DynamicImage;
 
-        let session_dir = session_dir_checked(&session_id)?;
-        let keyframes_dir = session_dir.join("keyframes");
-        fs::create_dir_all(&keyframes_dir).map_err(|e| format!("创建关键帧目录失败: {e}"))?;
-
-        // 截屏前瞬间隐藏自身 overlay 悬浮窗，避免把悬浮胶囊截进画面
         let overlay = app.get_webview_window("overlay");
         let was_overlay_visible = overlay
             .as_ref()
@@ -133,35 +530,27 @@ pub async fn capture_screen_keyframe(
             tokio::time::sleep(Duration::from_millis(75)).await;
         }
 
-        let capture_res = tokio::task::spawn_blocking(capture_windows_monitor_jpeg)
-            .await
-            .map_err(|e| format!("抓屏线程异常: {e}"))?;
+        let sid = session_id.clone();
+        let capture_res = tokio::task::spawn_blocking(move || -> Result<CapturedKeyframeResult, String> {
+            let monitor = select_target_monitor()?;
+            let rgba = monitor
+                .capture_image()
+                .map_err(|e| format!("捕获屏幕画面失败: {e}"))?;
+            if rgba.width() == 0 || rgba.height() == 0 {
+                return Err("捕获到的屏幕图像为空".into());
+            }
+            encode_and_save_keyframe(&sid, DynamicImage::ImageRgba8(rgba))
+        })
+        .await
+        .map_err(|e| format!("抓屏线程异常: {e}"))?;
 
-        // 无论抓屏成功与否，立刻恢复悬浮窗显示（不抢焦点）
         if was_overlay_visible {
             if let Some(ref w) = overlay {
                 let _ = w.show();
             }
         }
 
-        let (jpeg_bytes, width, height) = capture_res?;
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        let file_path = keyframes_dir.join(format!("kf-{ts}.jpg"));
-        fs::write(&file_path, &jpeg_bytes).map_err(|e| format!("保存关键帧截图失败: {e}"))?;
-
-        let b64 = STANDARD.encode(&jpeg_bytes);
-        let base64_data_url = format!("data:image/jpeg;base64,{b64}");
-
-        Ok(CapturedKeyframeResult {
-            image_path: file_path.to_string_lossy().to_string(),
-            base64_data_url,
-            width,
-            height,
-            size_bytes: jpeg_bytes.len(),
-        })
+        capture_res
     }
 }
 

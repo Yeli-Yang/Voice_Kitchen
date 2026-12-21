@@ -312,6 +312,14 @@ export function createTauriBridge(): PlatformBridge {
       await invoke('set_minimize_to_tray', { enabled });
     },
 
+    async showMainWindow() {
+      await invoke('show_main_window');
+    },
+
+    async minimizeMainWindow() {
+      await invoke('minimize_main_window');
+    },
+
     async updateGlobalShortcut(shortcut) {
       await invoke('update_global_shortcut', { shortcut });
     },
@@ -330,6 +338,45 @@ export function createTauriBridge(): PlatformBridge {
 
     async captureScreenKeyframe(sessionId) {
       return await invoke<CapturedKeyframeResult>('capture_screen_keyframe', { sessionId });
+    },
+
+    async startInteractiveSnip(sessionId) {
+      return await new Promise<CapturedKeyframeResult | null>((resolve, reject) => {
+        let settled = false;
+        let unlistenCaptured: (() => void) | undefined;
+        let unlistenCancelled: (() => void) | undefined;
+
+        const cleanup = () => {
+          unlistenCaptured?.();
+          unlistenCancelled?.();
+        };
+
+        void Promise.all([
+          listen<CapturedKeyframeResult>('vk-snip-captured', (ev) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(ev.payload);
+          }),
+          listen('vk-snip-cancelled', () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(null);
+          }),
+        ])
+          .then(([fnCap, fnCancel]) => {
+            unlistenCaptured = fnCap;
+            unlistenCancelled = fnCancel;
+            return invoke('start_interactive_snip', { sessionId });
+          })
+          .catch((err) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err);
+          });
+      });
     },
 
     async readKeyframeBase64(imagePath) {

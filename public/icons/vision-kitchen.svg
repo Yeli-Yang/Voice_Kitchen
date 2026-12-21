@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="vk-vision-bg" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="56%" stop-color="#DB2777"/>
+      <stop offset="100%" stop-color="#F97316"/>
+    </linearGradient>
+    <linearGradient id="vk-vision-shine" x1="64" y1="0" x2="64" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="52%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#vk-vision-bg)"/>
+  <rect width="128" height="128" rx="30" fill="url(#vk-vision-shine)"/>
+  <!-- Viewfinder corners -->
+  <path d="M26 44V34C26 29.58 29.58 26 34 26H44" stroke="#FFFFFF" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.92"/>
+  <path d="M84 26H94C98.42 26 102 29.58 102 34V44" stroke="#FFFFFF" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.92"/>
+  <path d="M102 84V94C102 98.42 98.42 102 94 102H84" stroke="#FFFFFF" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.92"/>
+  <path d="M44 102H34C29.58 102 26 98.42 26 94V84" stroke="#FFFFFF" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.92"/>
+  <!-- Optical eye / vision lens -->
+  <path d="M28 64C37.5 47.5 50 40 64 40C78 40 90.5 47.5 100 64C90.5 80.5 78 88 64 88C50 88 37.5 80.5 28 64Z" stroke="#FFFFFF" stroke-width="7" stroke-linejoin="round" fill="#FFFFFF" fill-opacity="0.14"/>
+  <circle cx="64" cy="64" r="13.5" fill="#FFFFFF"/>
+  <circle cx="69" cy="59" r="4" fill="#7C3AED"/>
+</svg>

@@ -138,7 +138,7 @@ export function FloatingPill({
     let cancelled = false;
     let unlistenState: (() => void) | undefined;
     let unlistenExpanded: (() => void) | undefined;
-    void import('@tauri-apps/api/event').then(async ({ listen }) => {
+    void import('@tauri-apps/api/event').then(async ({ listen, emit }) => {
       const fnState = await listen<OverlaySyncedState>('vk-overlay-state', (ev) => {
         setSyncedState(ev.payload);
         if (ev.payload.theme) {
@@ -154,6 +154,7 @@ export function FloatingPill({
       } else {
         unlistenState = fnState;
         unlistenExpanded = fnExpanded;
+        await emit('vk-overlay-ready');
       }
     });
     return () => {
@@ -268,7 +269,8 @@ export function FloatingPill({
       | 'toggle-translate'
       | 'capture-screen'
       | 'dismiss-assistant'
-      | 'toggle-assistant-collapse',
+      | 'toggle-assistant-collapse'
+      | 'collapse-overlay',
   ) => {
     if (isRemoteOverlay) {
       const { emit } = await import('@tauri-apps/api/event');
@@ -307,14 +309,38 @@ export function FloatingPill({
       case 'toggle-assistant-collapse':
         useRuntimeStore.getState().toggleScreenAssistantCollapsed();
         break;
+      case 'collapse-overlay':
+        useRuntimeStore.getState().setScreenAssistant({ collapsed: true });
+        setExpanded(false);
+        break;
     }
+  };
+
+  const computeOverlayHeight = (
+    nextExpanded: boolean,
+    assistantVisible: boolean,
+    assistantCollapsed: boolean,
+  ): number => {
+    const base = nextExpanded ? 360 : 96;
+    if (!assistantVisible) return base;
+    return base + (assistantCollapsed ? 58 : 250);
   };
 
   const handleToggleExpand = async () => {
     const next = !expanded;
     setExpanded(next);
     if (isStandaloneWindow) {
-      await getPlatformBridge().setOverlayVisible(true, next).catch(() => {});
+      if (!next && screenAssistant.visible && !screenAssistant.collapsed) {
+        // 缩小整个悬浮窗时联动收起关键帧卡片，避免大卡片撑爆缩小态窗口
+        await dispatchAction('collapse-overlay');
+        return;
+      }
+      const targetHeight = computeOverlayHeight(
+        next,
+        screenAssistant.visible,
+        screenAssistant.collapsed,
+      );
+      await getPlatformBridge().setOverlayVisible(true, next, targetHeight).catch(() => {});
     }
   };
 

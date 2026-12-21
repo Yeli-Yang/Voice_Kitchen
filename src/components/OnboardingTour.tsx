@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
   ArrowRight,
+  Camera,
   Check,
   Cpu,
   Download,
@@ -58,57 +59,83 @@ export function OnboardingTour() {
     return [
       {
         id: 'decoupled',
-        badge: '核心概念 · 1 分钟上手',
-        title: '录音、STT、Model 三者完全解耦',
+        badge: 'Vision Kitchen · 1 分钟上手',
+        title: '双轨听写 + 实时视觉解读 + 图文战报',
         targetSelector: '[data-tour="studio-top-bar"]',
         navTab: 'studio',
         icon: Layers,
         summary:
-          '欢迎使用 Vision Kitchen！只需记住一件事：这里的三个能力互相独立，互不卡脖子。',
+          '欢迎使用 Vision Kitchen！它在双轨录音、STT、Model 解耦架构之上，新增 Windows 一键静默抓屏与图文战报沉淀能力。',
         bullets: [
           {
             label: '1. 录音（独立可用）',
-            text: '无需配置任何账号或 API Key，现在就能直接录制 16kHz 双声道 WAV 音频。',
+            text: '无需配置任何 API Key，即可原生录制系统音 + 麦克风 16kHz 双声道 WAV 音频，自动区分「我方」与「对方」。',
           },
           {
-            label: '2. STT',
+            label: '2. 实时视觉助手（Alt+A）',
+            text: '会议或演示中随时按 Alt+A 静默抓屏，自动结合最近 30 秒语音转写，在置顶悬浮窗实时流式解读画面核心内容。',
+          },
+          {
+            label: '3. STT 与 Model 解耦',
             text: isDesktop
-              ? '把语音转成文字。桌面端支持按需一键下载离线 Whisper，也可接入云端 STT。'
-              : '把语音转成文字。填入云端 API Key 即可开启实时字幕或录后重新转写。',
-          },
-          {
-            label: '3. Model',
-            text: '负责实时翻译与会后总结，可随时对历史录音更换模型重新总结。',
+              ? 'STT 负责语音转文字（支持离线 Whisper 与云端引擎），Model 负责翻译、视觉解读与图文总结，互不卡脖子。'
+              : 'STT 负责语音转文字，Model 负责实时翻译、视觉解读与会后总结，随时可更换模型重跑。',
           },
         ],
-        tip: '不用担心一开始配错：先录下来，随时都能重新转写和重新总结。',
+        tip: 'Vision Kitchen 拥有独立的数据目录与更新渠道，可与主线 Voice Kitchen 并存互不干扰。',
       },
       {
         id: 'recording',
-        badge: '录音室 · 核心工作台',
-        title: '双轨分离录音、实时字幕与悬浮窗',
+        badge: '录音室 · 专注不挡画面',
+        title: '开录自动最小化 + 置顶悬浮窗',
         targetSelector: '[data-tour="studio-bottom-bar"]',
         navTab: 'studio',
         icon: Mic,
-        summary: '在「录音室」点击底部红色按钮即可开录，无固定时长上限并自动防丢失保存。',
+        summary: '点击底部红色按钮（或按 Ctrl+Shift+R）开始录音，无固定时长上限并自动防丢失保存。',
         bullets: [
           {
-            label: '声道自由切换',
-            text: isMac
-              ? 'macOS 14.2+ 原生支持系统音频 + 麦克风双轨分离，无需虚拟声卡，自动区分「我方」与「对方」。'
-              : isWin
-                ? 'Windows 原生内置 WASAPI 系统音频 + 麦克风双轨分离，无需虚拟声卡，自动区分「我方」与「对方」。'
-                : '支持「双轨」「仅麦克风」「仅系统音」；录系统音时在浏览器弹窗中勾选分享系统音频即可。',
+            label: '自动让出屏幕空间',
+            text: isDesktop
+              ? '开启悬浮窗时，点击开始录音会自动最小化主窗口并置顶悬浮窗，演示 PPT 或共享屏幕时不再遮挡视线（可在设置中关闭）。'
+              : '支持「双轨」「仅麦克风」「仅系统音」；录系统音时在浏览器弹窗中勾选分享系统音频即可。',
           },
           {
-            label: '自动识别语种 + 同语种跳过翻译',
-            text: '支持中 / 英 / 意 / 日及多语混说，默认自动识别源语言，与目标语言一致时自动跳过翻译；可独立开关「实时字幕」「实时翻译」与「悬浮窗」。',
+            label: '原生双轨与实时字幕',
+            text: isWin
+              ? 'Windows 内置 WASAPI 系统音 + 麦克风物理分离，无需虚拟声卡；支持中/英/意/日自动识别与同语种跳过翻译。'
+              : isMac
+                ? 'macOS 14.2+ 原生支持系统音频 + 麦克风双轨分离，自动识别多语种并实时翻译。'
+                : '支持多语种自动识别与实时字幕，可独立开关「实时字幕」「实时翻译」与「悬浮窗」。',
           },
           {
-            label: '录后随时编辑与重新转写',
-            text: '停止录音后可直接修改错别字、重命名发言人，或点击「重新转写」补全更精准的转写稿。',
+            label: '录后编辑与重新转写',
+            text: '停录后可直接修改错别字、重命名发言人，或点击「重新转写」补全高精度转写稿。',
           },
         ],
+      },
+      {
+        id: 'vision-assistant',
+        badge: '核心亮点 · 一键抓屏解读',
+        title: 'Alt+A 静默抓屏：听画结合实时解读',
+        targetSelector: '[data-tour="studio-bottom-bar"]',
+        navTab: 'studio',
+        icon: Camera,
+        summary: '看到关键报错、架构图或 PPT 时，无需切窗口、不抢焦点，一键捕获并实时提炼重点。',
+        bullets: [
+          {
+            label: '快捷键 + 悬浮窗兜底按钮',
+            text: '默认按 Alt+A 触发（可在设置自定义）；若当前焦点在管理员窗口导致热键失效，直接点悬浮窗或底部栏的「抓屏」图标即可。',
+          },
+          {
+            label: '融合近 30 秒语音上下文',
+            text: '抓屏时自动截取最近 30 秒实时字幕与草稿（未录音也可纯看图），聚焦「💡 内容解读 + 🎯 关注要点」，避免流水账复述画面元素。',
+          },
+          {
+            label: '自动沉淀关键帧列表',
+            text: '每次抓屏都会保存到当前会话的「已标记关键帧」区，可随时预览大图或删除不需要的截图。',
+          },
+        ],
+        tip: '在悬浮卡片底部悬停「已结合近 30 秒语音上下文」，可直接核对本次传给视觉模型的对话内容。',
       },
       {
         id: 'stt',
@@ -121,44 +148,38 @@ export function OnboardingTour() {
         summary: '管理语音识别引擎，支持本地离线与云端服务商。',
         bullets: [
           {
-            label: isDesktop ? '按需下载本地 Whisper' : '一键获取 API Key',
+            label: isDesktop ? '离线 Whisper / 云端 STT' : '一键获取 API Key',
             text: isDesktop
-              ? '桌面端支持按需一键下载离线 Whisper，无需联网与费用；也可配置 Azure / Groq 等云端 STT。'
+              ? '桌面端支持一键下载离线 Whisper（免费免联网）；也支持 Azure（区域下拉即选）、Qwen3-ASR、Groq 等云端 STT。'
               : '选中云端服务商后，点击右上角「获取 API Key」即可直达控制台。',
           },
           {
-            label: '自动检测与拉取模型',
-            text: '填好 API Key 后自动校验连通性并拉取可用模型。',
-          },
-          {
-            label: '清空配置',
-            text: '点击右上角「清空配置」即可重置并移出 Fallback 链。',
+            label: '自动校验与拉取模型',
+            text: '填好配置后自动检测连通性并拉取可用模型，右上角「清空配置」可随时重置并移出 Fallback 链。',
           },
         ],
       },
       {
         id: 'ai',
-        badge: '服务配置 · 大模型',
-        title: '配置大模型',
+        badge: '服务配置 · 大模型与视觉模型',
+        title: '配置主模型与专属视觉分析模型',
         targetSelector: '[data-tour="settings-tab-ai"]',
         navTab: 'settings',
         settingsSubTab: 'ai',
         icon: Sparkles,
-        summary: '配好任意模型即可开启实时翻译与会后总结，每个服务商均可分别指定翻译模型、总结模型与思考模式。',
+        summary: '配好任意支持视觉的模型即可同时驱动实时翻译、抓屏解读与图文总结。',
         bullets: [
           {
-            label: '主流服务商 + 自定义 Endpoint',
-            text: '内置 OpenAI、Claude、Gemini、DeepSeek、通义、Ollama 等，并支持任意 OpenAI / Claude 兼容网关。',
+            label: '支持主流多模态模型',
+            text: '内置 OpenAI、Gemini、Claude、通义、DeepSeek、Ollama 及自定义兼容网关，兼容 OpenAI Vision / Gemini / Claude 图像协议。',
           },
           {
-            label: '能力标签',
-            text: '「联网搜索」支持原生联网；「音频多模态」支持慢轨原声校准与实时音频翻译，靠真实发音救回听岔生僻词。',
+            label: '可选「专属视觉分析模型」',
+            text: '默认复用主用 Model；如需用更快或更强的视觉模型单独处理截图，可在左下角「设置」中指定专属视觉模型。',
           },
           {
-            label: '本地保存 API Key',
-            text: isDesktop
-              ? '所有 API Key 仅保存在本机。'
-              : 'Web 版可在左下角「设置」中开启「仅本次会话保存 API Key」。',
+            label: '慢轨原声校准 + 本地密钥',
+            text: '带「音频多模态」标签的模型还会自动开启慢轨原声校准，靠真实发音救回听岔生僻词；所有 API Key 仅保存在本机。',
           },
         ],
       },
@@ -170,15 +191,15 @@ export function OnboardingTour() {
         navTab: 'settings',
         settingsSubTab: 'search',
         icon: Globe,
-        summary: '总结时自动核查专有名词与最新事实并附上参考来源。',
+        summary: '生成战报总结时自动核查官方文档、专有名词与最新事实，并附上参考来源。',
         bullets: [
           {
             label: 'Model 原生联网',
-            text: '配好带「联网搜索」标签的 Model 后，自动加入可用 Fallback 链，零额外配置。',
+            text: '配好带「联网搜索」标签的 Model 后自动启用，技术支持模板还会按提示优先检索 Azure China / Microsoft Learn 等官方文档。',
           },
           {
-            label: '外置搜索引擎',
-            text: '可补充博查、Tavily、Brave Search 或自建 SearXNG，与原生联网互补。',
+            label: '外置搜索引擎互补',
+            text: '可补充博查、Tavily、Brave Search 或自建 SearXNG，与原生联网组成 Fallback 链。',
           },
         ],
       },
@@ -190,58 +211,54 @@ export function OnboardingTour() {
         navTab: 'settings',
         settingsSubTab: 'routing',
         icon: Route,
-        summary: '已配置的服务商会自动组成 Fallback 链，主用异常时无缝切换。',
+        summary: '已配置的服务商会自动组成 Fallback 链，主用限流或异常时自动无缝切换。',
         bullets: [
           {
             label: '自动入链与排序',
-            text: '第 1 位为主用，其余依次为 Fallback 1 / 2…，支持随时调整优先级或开关总开关。',
+            text: '第 1 位为主用，其余依次为 Fallback 1 / 2…，支持随时调整优先级或单独开关总开关。',
           },
           {
-            label: '流式 STT',
+            label: '流式 STT 实时字幕',
             text: isDesktop
-              ? '开启「流式 STT」后，Azure、Qwen-ASR 与本地 Whisper 均支持实时字幕。'
+              ? '开启「流式 STT」后，Azure、Qwen-ASR 与本地 Whisper 均支持毫秒级实时字幕。'
               : '开启「流式 STT」后，Azure 与 Qwen-ASR 支持实时字幕。',
-          },
-          {
-            label: '双轨清晰区分',
-            text: '麦克风与系统音频物理分离，稳定标记「我方」与「对方」，点击发言人名称即可重命名。',
           },
         ],
       },
       {
         id: 'templates',
-        badge: '模板与词库 · 定制纪要结构',
-        title: '用模板与词库控制总结质量',
+        badge: '模板与词库 · 定制图文结构',
+        title: '模板智能插图与专业词库',
         targetSelector: '[data-tour="nav-templates"]',
         navTab: 'templates',
         icon: LayoutTemplate,
-        summary: '在「模板与词库」中可以定制总结模板与专业术语词库。',
+        summary: '在「模板与词库」中定制总结结构与专有名词，控制截图嵌入位置与术语准确度。',
         bullets: [
           {
-            label: '开箱即用的内置模板',
-            text: '内置「通用会议」「技术支持」「ELI5」三套常用模板。',
+            label: '内置图文适配模板',
+            text: '内置「通用会议」「技术支持」「ELI5」模板，会在相关段落自动插入 [[KEYFRAME:#N]] 对应截图。',
           },
           {
-            label: '自由新建与编辑',
-            text: '可以增删章节、调整语气或创建专属模板，让 Model 按您的要求输出。',
+            label: '专业词库纠错',
+            text: '导入或编写常见缩写、产品名与对照译法，同时提升 STT 识别、慢轨精修与视觉解读的术语一致性。',
           },
         ],
       },
       {
         id: 'export',
-        badge: 'AI总结 & 历史记录 · 成品导出',
-        title: '一键生成总结并导出 3 种文件',
+        badge: 'AI总结 & 历史记录 · 图文战报导出',
+        title: '一键生成图文战报并导出 4 种文件',
         targetSelector: '[data-tour="nav-summary"]',
         navTab: 'summary',
         icon: Download,
-        summary: '停止录音后进入「AI总结」生成纪要，或在「历史记录」统一管理全部录音。',
+        summary: '停录后进入「AI总结」，自动将已捕获的关键帧截图与图注内联嵌入对应段落，生成可视化战报。',
         bullets: [
           {
-            label: '支持 3 种成品导出',
-            text: '可导出 16kHz 双声道 WAV 音频、Markdown 转写稿与排版精美的总结 PDF。',
+            label: '支持 4 种成品导出',
+            text: '可导出 16kHz 双声道 WAV 音频、Markdown 转写稿、排版精美的总结 PDF，以及 Base64 内嵌图片的独立 HTML（方便直接演示或粘贴邮件）。',
           },
           {
-            label: '专属目录留存',
+            label: '独立导出目录',
             text: isDesktop
               ? '桌面端导出文件默认保存在「文档 / VisionKitchen Exports」独立文件夹，卸载时不受影响。'
               : 'Web 版点击导出后直接下载到浏览器默认下载目录。',
@@ -250,26 +267,26 @@ export function OnboardingTour() {
       },
       {
         id: 'update-uninstall',
-        badge: isDesktop ? '关于与更新 · 更新与纯净卸载' : '关于与更新 · 版本与隐私',
-        title: isDesktop ? '自动校验更新与纯净卸载' : '版本检查与本地数据管理',
+        badge: isDesktop ? '关于与更新 · 独立渠道升级' : '关于与更新 · 版本与隐私',
+        title: isDesktop ? 'Vision 独立渠道自动更新与纯净卸载' : '版本检查与本地数据管理',
         targetSelector: '[data-tour="nav-about"]',
         navTab: 'about',
         icon: ShieldCheck,
-        summary: '点击左下角「关于」图标可查看版本与更新，也能随时重看这份新手指引。',
+        summary: '点击左下角「关于」图标可检查 Vision Kitchen 专属版本更新，也能随时重看这份新手指引。',
         bullets: [
           {
-            label: isDesktop ? 'SHA-256 安全更新' : '自动检测新版',
+            label: isDesktop ? '独立渠道 + 自动拉起' : '自动检测新版',
             text: isDesktop
-              ? '支持定时或手动检查 GitHub 新版本；桌面端下载安装包时自动校验 SHA-256 指纹，安全升级。'
+              ? '自动追踪 Vision Kitchen 专属更新通道，下载时校验 SHA-256 指纹，静默升级完成后自动重新拉起并提示新版本。'
               : '支持定时或手动检查 Web 版新部署，一键刷新加载最新版本。',
           },
           {
             label: isDesktop ? '纯净卸载（零残留）' : '零安装即用即走',
             text: isWin
-              ? 'Windows 卸载时可一键清除应用缓存、配置与开机自启项，完整保留已导出的 WAV / Markdown / PDF。'
+              ? 'Windows 卸载时可选择清理应用配置与缓存，同时完整保留「VisionKitchen Exports」已导出文件及主线 Voice Kitchen 数据。'
               : isMac
-                ? 'macOS 可点击左下角「设置」图标进入「一键纯净卸载」，清理应用数据并将 App 移入废纸篓，完整保留导出文件夹。'
-                : 'Web 版无需安装；可在左下角「设置」图标中开启「仅本次会话保存 API Key」，或通过浏览器站点设置清理本地数据。',
+                ? 'macOS 可在「设置」中一键纯净卸载，保留导出文件夹。'
+                : 'Web 版无需安装，可在「设置」中开启「仅本次会话保存 API Key」。',
           },
         ],
         tip: '以后想再看一遍？随时点击左下角「关于」图标中的「重新查看新手指引」即可。',

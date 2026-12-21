@@ -273,6 +273,8 @@ export interface SystemSettings {
   minimizeToTray: boolean;
   globalShortcut: string;
   showFloatingPill: boolean;
+  /** 开始录音时自动最小化主窗口（仅桌面端且开启悬浮窗时生效，默认开启） */
+  minimizeMainOnRecord?: boolean;
   captureSystemAudio: boolean;
   captureMicAudio: boolean;
   liveSttEnabled: boolean;

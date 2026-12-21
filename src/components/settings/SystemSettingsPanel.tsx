@@ -22,6 +22,7 @@ import {
   AppleSelect,
   AppleSwitch,
 } from '../SpringPrimitives';
+import { ShortcutRecorder } from '../ShortcutRecorder';
 
 export function SystemSettingsPanel() {
   const bridge = getPlatformBridge();
@@ -32,10 +33,6 @@ export function SystemSettingsPanel() {
   const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
   const importingAudio = useRuntimeStore((s) => s.importingAudio);
   const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
-  const [shortcutInput, setShortcutInput] = useState(settings.globalShortcut);
-  const [captureShortcutInput, setCaptureShortcutInput] = useState(
-    settings.screenCaptureShortcut || 'Alt+A',
-  );
   const providerSlice = useProviderSlice();
   const isWindowsDesktop = bridge.isDesktop && bridge.platformName === 'windows';
   const eligibleVisionModels = listAllAiProviders(providerSlice, bridge.isDesktop).filter(
@@ -113,18 +110,18 @@ export function SystemSettingsPanel() {
     });
   };
 
-  const applyShortcut = async () => {
-    const trimmed = shortcutInput.trim();
-    if (!trimmed || trimmed === settings.globalShortcut) return;
+  const commitGlobalShortcut = async (next: string) => {
     setErrMsg(null);
     setStatusMsg(null);
-    try {
-      await bridge.updateGlobalShortcut(trimmed);
-      updateSettings({ globalShortcut: trimmed });
-      setStatusMsg('快捷键已更新');
-    } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : String(err));
-    }
+    await bridge.updateGlobalShortcut(next);
+    updateSettings({ globalShortcut: next });
+  };
+
+  const commitCaptureShortcut = async (next: string) => {
+    setErrMsg(null);
+    setStatusMsg(null);
+    await bridge.updateCaptureShortcut?.(next);
+    updateSettings({ screenCaptureShortcut: next });
   };
 
   return (
@@ -286,77 +283,55 @@ export function SystemSettingsPanel() {
               />
             </div>
 
-            <label
-              className="block p-3.5 rounded-xl border space-y-1.5"
-              style={{ borderColor: 'var(--vk-border)' }}
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-semibold">全局开始/停止录音快捷键</span>
-                {shortcutInput.trim() !== settings.globalShortcut && (
-                  <button
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => void applyShortcut()}
-                    className="text-[11px] font-semibold"
-                    style={{ color: 'var(--vk-accent)' }}
-                  >
-                    应用
-                  </button>
-                )}
+            {bridge.isDesktop && (
+              <div
+                onClick={() => {
+                  if (!settings.showFloatingPill) return;
+                  updateSettings({ minimizeMainOnRecord: settings.minimizeMainOnRecord === false });
+                }}
+                className={`flex items-center justify-between p-3.5 rounded-xl border select-none ${
+                  settings.showFloatingPill ? 'cursor-pointer' : 'opacity-55 cursor-not-allowed'
+                }`}
+                style={{ borderColor: 'var(--vk-border)' }}
+                title="开启悬浮窗时，点击开始录音后自动最小化主窗口，避免遮挡演示或会议画面"
+              >
+                <span className="font-semibold">录音时自动最小化主窗口</span>
+                <AppleSwitch
+                  ariaLabel="录音时自动最小化主窗口"
+                  checked={settings.showFloatingPill && settings.minimizeMainOnRecord !== false}
+                  disabled={!settings.showFloatingPill}
+                  onChange={(val) => updateSettings({ minimizeMainOnRecord: val })}
+                />
               </div>
-              <input
-                type="text"
-                value={shortcutInput}
-                onChange={(e) => setShortcutInput(e.target.value)}
-                onBlur={() => {
-                  if (shortcutInput !== settings.globalShortcut) void applyShortcut();
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void applyShortcut();
-                }}
-                className="vk-input w-full px-2.5 py-1.5 rounded-lg font-mono"
-              />
-            </label>
+            )}
+
+            <ShortcutRecorder
+              label="全局开始/停止录音快捷键"
+              value={settings.globalShortcut}
+              defaultValue="CommandOrControl+Shift+R"
+              placeholder="未设置（点击录入组合键）"
+              conflictShortcuts={
+                isWindowsDesktop && settings.screenCaptureShortcut
+                  ? [{ shortcut: settings.screenCaptureShortcut, label: '一键抓屏分析' }]
+                  : []
+              }
+              onCommit={commitGlobalShortcut}
+            />
 
             {isWindowsDesktop && (
               <>
-                <label
-                  className="block p-3.5 rounded-xl border space-y-1.5"
-                  style={{ borderColor: 'var(--vk-border)' }}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold">一键抓屏分析快捷键（Beta）</span>
-                    {captureShortcutInput.trim() !== (settings.screenCaptureShortcut || 'Alt+A') && (
-                      <button
-                        type="button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={async () => {
-                          const next = captureShortcutInput.trim();
-                          setErrMsg(null);
-                          try {
-                            await bridge.updateCaptureShortcut?.(next);
-                            updateSettings({ screenCaptureShortcut: next });
-                            setStatusMsg(next ? `抓屏快捷键已更新为 ${next}` : '已关闭抓屏全局快捷键');
-                          } catch (err) {
-                            setErrMsg(err instanceof Error ? err.message : '抓屏快捷键注册失败');
-                            setCaptureShortcutInput(settings.screenCaptureShortcut || 'Alt+A');
-                          }
-                        }}
-                        className="text-[11px] font-semibold"
-                        style={{ color: 'var(--vk-accent)' }}
-                      >
-                        应用
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    type="text"
-                    value={captureShortcutInput}
-                    onChange={(e) => setCaptureShortcutInput(e.target.value)}
-                    placeholder="默认 Alt+A（留空关闭）"
-                    className="vk-input w-full px-2.5 py-1.5 rounded-lg font-mono"
-                  />
-                </label>
+                <ShortcutRecorder
+                  label="一键抓屏分析快捷键"
+                  value={settings.screenCaptureShortcut ?? 'Alt+A'}
+                  defaultValue="Alt+A"
+                  placeholder="已关闭（点击录入组合键）"
+                  conflictShortcuts={
+                    settings.globalShortcut
+                      ? [{ shortcut: settings.globalShortcut, label: '开始/停止录音' }]
+                      : []
+                  }
+                  onCommit={commitCaptureShortcut}
+                />
 
                 <div
                   className="p-3.5 rounded-xl border space-y-1.5"

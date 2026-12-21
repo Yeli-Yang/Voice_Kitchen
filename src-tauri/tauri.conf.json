@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "VisionKitchen",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "identifier": "com.visionkitchen.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -20,21 +20,8 @@
         "minWidth": 880,
         "minHeight": 620,
         "resizable": true,
-        "center": true
-      },
-      {
-        "label": "overlay",
-        "title": "Vision Kitchen 悬浮窗",
-        "url": "overlay.html",
-        "width": 520,
-        "height": 96,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "visible": false,
-        "shadow": false
+        "center": true,
+        "visible": false
       }
     ],
     "security": {

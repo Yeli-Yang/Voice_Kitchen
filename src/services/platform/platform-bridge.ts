@@ -99,10 +99,13 @@ export interface PlatformBridge {
   exportTextFile: (filename: string, content: string, filters: Array<{ name: string; extensions: string[] }>) => Promise<boolean>;
   setAutoStart: (enabled: boolean) => Promise<void>;
   setMinimizeToTray: (enabled: boolean) => Promise<void>;
+  showMainWindow?: () => Promise<void>;
+  minimizeMainWindow?: () => Promise<void>;
   updateGlobalShortcut: (shortcut: string) => Promise<void>;
   updateCaptureShortcut?: (shortcut: string) => Promise<void>;
   setOverlayVisible: (visible: boolean, expanded?: boolean, heightOverride?: number) => Promise<void>;
   captureScreenKeyframe?: (sessionId: string) => Promise<CapturedKeyframeResult>;
+  startInteractiveSnip?: (sessionId: string) => Promise<CapturedKeyframeResult | null>;
   readKeyframeBase64?: (imagePath: string) => Promise<string>;
   deleteKeyframeFile?: (imagePath: string) => Promise<void>;
   getLocalAssetUrl?: (filePath: string) => string;

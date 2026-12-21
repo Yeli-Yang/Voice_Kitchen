@@ -434,11 +434,22 @@ pub async fn check_github_release_update(
     })
 }
 
+#[cfg(target_os = "windows")]
+fn encode_powershell_utf16le_base64(script: &str) -> String {
+    use base64::Engine as _;
+    let utf16_bytes: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect();
+    base64::engine::general_purpose::STANDARD.encode(utf16_bytes)
+}
+
 /// 生成 Windows 静默更新完成后的非提权自动拉起脚本：
-/// 轮询等待提权安装进程退出后，以当前普通用户身份重新打开 Voice Kitchen。
+/// 轮询等待提权安装进程与卸载子进程全部退出、且新主程序落盘后，以当前普通用户身份重新打开 Vision Kitchen。
 pub fn build_windows_relaunch_watcher_script(
     installer_pid: u32,
     current_exe: Option<&Path>,
+    pre_update_mtime_secs: Option<u64>,
 ) -> String {
     let mut candidates: Vec<String> = Vec::new();
     if let Some(exe) = current_exe {
@@ -449,21 +460,39 @@ pub fn build_windows_relaunch_watcher_script(
     }
     candidates.push("(Join-Path $env:ProgramFiles 'VisionKitchen\\vision-kitchen.exe')".to_string());
     candidates.push("(Join-Path $env:ProgramFiles 'VisionKitchen\\VisionKitchen.exe')".to_string());
+    let pre_mtime = pre_update_mtime_secs.unwrap_or(0);
 
     format!(
         "$pidToWait = {installer_pid}; \
-$deadline = (Get-Date).AddSeconds(300); \
+$preMtimeSec = {pre_mtime}; \
+$deadline = (Get-Date).AddSeconds(240); \
 while ($pidToWait -gt 0 -and (Get-Date) -lt $deadline) {{ \
   if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}; \
   Start-Sleep -Milliseconds 500 \
 }}; \
-Start-Sleep -Milliseconds 1000; \
+$postWaitAt = Get-Date; \
 $candidates = @({candidates}); \
-foreach ($exe in $candidates) {{ \
-  if ($exe -and (Test-Path -LiteralPath $exe)) {{ \
-    Start-Process -FilePath $exe; \
-    break \
-  }} \
+$launched = $false; \
+while ((Get-Date) -lt $deadline) {{ \
+  $busy = Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.ProcessName -match '(?i)(VisionKitchen.*setup|uninstall|Au_)' }}; \
+  if (-not $busy) {{ \
+    foreach ($exe in $candidates) {{ \
+      if ($exe -and (Test-Path -LiteralPath $exe)) {{ \
+        $mtimeSec = [int64]([DateTimeOffset](Get-Item -LiteralPath $exe).LastWriteTimeUtc).ToUnixTimeSeconds(); \
+        $elapsed = ((Get-Date) - $postWaitAt).TotalSeconds; \
+        if ($preMtimeSec -eq 0 -or $mtimeSec -gt $preMtimeSec -or $elapsed -ge 6) {{ \
+          Start-Sleep -Milliseconds 800; \
+          if (-not (Get-Process -Name 'vision-kitchen' -ErrorAction SilentlyContinue)) {{ \
+            Start-Process -FilePath $exe \
+          }}; \
+          $launched = $true; \
+          break \
+        }} \
+      }} \
+    }}; \
+    if ($launched) {{ break }} \
+  }}; \
+  Start-Sleep -Milliseconds 500 \
 }}",
         candidates = candidates.join(", ")
     )
@@ -640,6 +669,14 @@ pub async fn download_and_install_update(
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         const DETACHED_PROCESS: u32 = 0x00000008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+        let current_exe = std::env::current_exe().ok();
+        let pre_update_mtime_secs = current_exe
+            .as_deref()
+            .and_then(|p| fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
         // Windows perMachine 安装包要求 UAC 管理员提权，直接 Command::new 会报 os error 740；
         // 使用 Start-Process -Verb RunAs -PassThru 传入 /S /UPDATE 静默更新并获取安装进程 PID：
         // /S 静默无弹窗覆盖安装，/UPDATE 激活 Tauri NSIS 的 $UpdateMode=1 保留全部 API Key/配置/录音。
@@ -669,18 +706,21 @@ pub async fn download_and_install_update(
             .lines()
             .find_map(|line| line.trim().parse::<u32>().ok())
             .unwrap_or(0);
-        let current_exe = std::env::current_exe().ok();
-        let watcher_script =
-            build_windows_relaunch_watcher_script(installer_pid, current_exe.as_deref());
+        let watcher_script = build_windows_relaunch_watcher_script(
+            installer_pid,
+            current_exe.as_deref(),
+            pre_update_mtime_secs,
+        );
+        let encoded_watcher = encode_powershell_utf16le_base64(&watcher_script);
         if let Err(err) = std::process::Command::new("powershell")
             .args([
                 "-NoProfile",
                 "-WindowStyle",
                 "Hidden",
-                "-Command",
-                &watcher_script,
+                "-EncodedCommand",
+                &encoded_watcher,
             ])
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
             .spawn()
         {
             logger::warn(
@@ -806,9 +846,12 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  VoiceKitchen_1
         let script = build_windows_relaunch_watcher_script(
             4242,
             Some(Path::new("C:\\Users\\O'Neil\\VisionKitchen\\vision-kitchen.exe")),
+            Some(1_700_000_000),
         );
         assert!(script.contains("$pidToWait = 4242;"));
+        assert!(script.contains("$preMtimeSec = 1700000000;"));
         assert!(script.contains("Get-Process -Id $pidToWait"));
+        assert!(script.contains("VisionKitchen.*setup|uninstall|Au_"));
         assert!(script.contains("C:\\Users\\O''Neil\\VisionKitchen\\vision-kitchen.exe"));
         assert!(script.contains("VisionKitchen\\vision-kitchen.exe"));
         assert!(script.contains("Start-Process -FilePath $exe"));

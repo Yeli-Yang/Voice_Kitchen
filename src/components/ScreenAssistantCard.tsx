@@ -71,11 +71,12 @@ export function ScreenAssistantCard({
         background: compact ? 'var(--vk-surface-solid)' : 'var(--vk-bg-elevated)',
       }}
     >
-      {/* 卡片头部 */}
+      {/* 卡片头部（点击标题区也可快捷展开/收起） */}
       <div
-        className="px-3 py-2 flex items-center justify-between gap-2 border-b"
+        onClick={onToggleCollapse}
+        className="px-3 py-2 flex items-center justify-between gap-2 border-b cursor-pointer select-none"
         style={{
-          borderColor: 'var(--vk-border)',
+          borderColor: state.collapsed ? 'transparent' : 'var(--vk-border)',
           background:
             state.status === 'error'
               ? 'var(--vk-red-soft)'
@@ -126,7 +127,10 @@ export function ScreenAssistantCard({
           )}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div
+          className="flex items-center gap-1 shrink-0"
+          onClick={(e) => e.stopPropagation()}
+        >
           {state.analysisText && (
             <button
               type="button"

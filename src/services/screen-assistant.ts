@@ -246,19 +246,14 @@ export async function triggerScreenCaptureAnalysis(): Promise<void> {
       : session.durationMs;
 
   try {
-    runtime.setScreenAssistant({
-      visible: true,
-      collapsed: false,
-      status: 'capturing',
-      keyframeIndex: nextIndex,
-      sessionId: session.id,
-      timestampMs,
-      error: null,
-      analysisText: '',
-      caption: '',
-    });
+    const captured = bridge.startInteractiveSnip
+      ? await bridge.startInteractiveSnip(session.id)
+      : await bridge.captureScreenKeyframe(session.id);
+    if (!captured) {
+      // 用户按 Esc 或右键取消了本次框选截屏，静默退出
+      return;
+    }
 
-    const captured = await bridge.captureScreenKeyframe(session.id);
     const latestSession =
       useAppStore.getState().sessions.find((s) => s.id === session.id) ?? session;
     const transcriptSnippet = extractRecentTranscriptSnippet(latestSession);

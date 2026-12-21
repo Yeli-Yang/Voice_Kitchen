@@ -1,14 +1,14 @@
 {
   "name": "Vision Kitchen",
   "short_name": "Vision Kitchen",
-  "description": "双轨录音、实时 STT 转写、实时翻译与 AI 总结工作台",
+  "description": "Windows 实时会议视觉助手、双轨录音、实时 STT 转写、实时翻译与图文战报工作台",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f5f5f7",
-  "theme_color": "#007aff",
+  "theme_color": "#7c3aed",
   "icons": [
     {
-      "src": "/icons/voice-kitchen.svg",
+      "src": "/icons/vision-kitchen.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
