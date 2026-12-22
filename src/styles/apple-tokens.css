@@ -194,6 +194,31 @@ body.overlay-body #overlay-root {
   border-right: 1px solid var(--vk-border);
 }
 
+.vk-topbar-mobile {
+  background: var(--vk-surface-sidebar);
+  backdrop-filter: blur(18px) saturate(170%);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  border-bottom: 1px solid var(--vk-border);
+  padding-top: max(0.45rem, env(safe-area-inset-top));
+}
+
+.vk-bottom-tabbar {
+  background: var(--vk-surface-sidebar);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border-top: 1px solid var(--vk-border);
+  box-shadow: inset 0 1px 0 var(--vk-border-highlight);
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+}
+
+.vk-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.vk-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 body,
 .vk-card,
 .vk-sidebar-material,
@@ -285,6 +310,13 @@ button:focus-visible {
   border-collapse: collapse;
   margin: 0.75rem 0;
   font-size: 0.85rem;
+}
+@media (max-width: 639px) {
+  .vk-prose table {
+    display: block;
+    overflow-x: auto;
+    max-width: 100%;
+  }
 }
 .vk-prose th,
 .vk-prose td {
@@ -450,7 +482,9 @@ button:focus-visible {
   .vk-glass-pill,
   .vk-overlay-surface,
   .vk-glass-popover,
-  .vk-sidebar-material {
+  .vk-sidebar-material,
+  .vk-topbar-mobile,
+  .vk-bottom-tabbar {
     background: var(--vk-surface-solid) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;

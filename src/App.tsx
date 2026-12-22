@@ -54,12 +54,12 @@ const AboutView = lazy(() =>
   import('./components/AboutView').then((m) => ({ default: m.AboutView })),
 );
 
-const NAV_ITEMS: Array<{ id: ActiveNavTab; label: string; icon: typeof Mic }> = [
-  { id: 'studio', label: '录音', icon: Mic },
-  { id: 'summary', label: 'AI总结', icon: Sparkles },
-  { id: 'history', label: '历史记录', icon: History },
-  { id: 'templates', label: '模板与词库', icon: LayoutTemplate },
-  { id: 'settings', label: '服务配置', icon: SlidersHorizontal },
+const NAV_ITEMS: Array<{ id: ActiveNavTab; label: string; shortLabel: string; icon: typeof Mic }> = [
+  { id: 'studio', label: '录音', shortLabel: '录音', icon: Mic },
+  { id: 'summary', label: 'AI总结', shortLabel: '总结', icon: Sparkles },
+  { id: 'history', label: '历史记录', shortLabel: '历史', icon: History },
+  { id: 'templates', label: '模板与词库', shortLabel: '模板', icon: LayoutTemplate },
+  { id: 'settings', label: '服务配置', shortLabel: '配置', icon: SlidersHorizontal },
 ];
 
 function resolveThemeName(settingTheme: 'system' | 'light' | 'dark'): 'light' | 'dark' {
@@ -485,89 +485,110 @@ export function App() {
     <MotionConfig reducedMotion="user">
       {isDesktop && <DesktopOverlaySync />}
       <div className="h-dvh w-dvw flex flex-col md:flex-row overflow-hidden" style={{ background: 'var(--vk-bg)' }}>
-        {/* 左侧/移动端顶部 导航栏 */}
-        <aside className="vk-sidebar-material w-full md:w-56 shrink-0 flex flex-col justify-between p-3 md:p-4 border-b md:border-b-0">
-          <div className="space-y-3 md:space-y-6">
-            <div className="flex items-center justify-between md:justify-start gap-2.5 px-2 pt-1">
-              <div className="flex items-center gap-2.5">
-                <div
-                  className="w-9 h-9 rounded-2xl flex items-center justify-center text-white shadow-sm shrink-0"
-                  style={{ background: 'linear-gradient(135deg, var(--vk-accent), var(--vk-indigo))' }}
-                >
-                  <AudioWaveform className="w-5 h-5" />
-                </div>
-                <div>
-                  <h1 className="vk-display-title text-base">Voice Kitchen</h1>
-                  <div className="vk-caption" style={{ color: 'var(--vk-text-tertiary)' }}>
-                    {isDesktop ? '桌面端' : 'Web 版'}
-                  </div>
-                </div>
+        {/* 移动端精简顶栏（单行高度，释放主画布纵向空间） */}
+        <header className="md:hidden vk-topbar-mobile w-full shrink-0 px-3 pb-2 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div
+              className="w-7 h-7 rounded-xl flex items-center justify-center text-white shadow-sm shrink-0"
+              style={{ background: 'linear-gradient(135deg, var(--vk-accent), var(--vk-indigo))' }}
+            >
+              <AudioWaveform className="w-4 h-4" />
+            </div>
+            <div className="flex items-baseline gap-1.5 min-w-0">
+              <h1 className="vk-display-title text-[15px] truncate">Voice Kitchen</h1>
+              <span
+                className="text-[10px] font-medium px-1.5 py-0.5 rounded-md shrink-0"
+                style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-tertiary)' }}
+              >
+                {isDesktop ? '桌面端' : 'Web'}
+              </span>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const next =
+                  theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system';
+                updateSettings({ theme: next });
+              }}
+              aria-label="切换外观主题"
+              title={`当前主题：${theme === 'system' ? '自动' : theme === 'light' ? '浅色' : '深色'}（点击切换）`}
+              className="vk-pressable w-8 h-8 flex items-center justify-center rounded-xl border"
+              style={{
+                background: 'var(--vk-surface-subtle)',
+                borderColor: 'var(--vk-border)',
+                color: 'var(--vk-text-secondary)',
+              }}
+            >
+              {theme === 'light' ? (
+                <Sun className="w-3.5 h-3.5" />
+              ) : theme === 'dark' ? (
+                <Moon className="w-3.5 h-3.5" />
+              ) : (
+                <Monitor className="w-3.5 h-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              data-tour="nav-system"
+              onClick={() => setActiveTab('system')}
+              aria-label="设置"
+              title="设置"
+              aria-current={activeTab === 'system' ? 'page' : undefined}
+              className="vk-pressable w-8 h-8 flex items-center justify-center rounded-xl border"
+              style={{
+                background: activeTab === 'system' ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
+                borderColor: activeTab === 'system' ? 'var(--vk-accent)' : 'var(--vk-border)',
+                color: activeTab === 'system' ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
+              }}
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              data-tour="nav-about"
+              onClick={() => setActiveTab('about')}
+              aria-label={`关于（v${currentVersion}）`}
+              title={hasAppUpdate ? '关于（有新版本可用）' : `关于（v${currentVersion}）`}
+              aria-current={activeTab === 'about' ? 'page' : undefined}
+              className="vk-pressable relative w-8 h-8 flex items-center justify-center rounded-xl border"
+              style={{
+                background: activeTab === 'about' ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
+                borderColor: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-border)',
+                color: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
+              }}
+            >
+              <Info className="w-3.5 h-3.5" />
+              {hasAppUpdate && (
+                <span
+                  className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
+                  style={{ background: 'var(--vk-accent)' }}
+                />
+              )}
+            </button>
+          </div>
+        </header>
+
+        {/* 平板与桌面端左侧导航栏 */}
+        <aside className="hidden md:flex vk-sidebar-material md:w-48 lg:w-56 shrink-0 flex-col justify-between md:p-3 lg:p-4">
+          <div className="space-y-5 lg:space-y-6">
+            <div className="flex items-center gap-2.5 px-2 pt-1">
+              <div
+                className="w-9 h-9 rounded-2xl flex items-center justify-center text-white shadow-sm shrink-0"
+                style={{ background: 'linear-gradient(135deg, var(--vk-accent), var(--vk-indigo))' }}
+              >
+                <AudioWaveform className="w-5 h-5" />
               </div>
-              <div className="md:hidden flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next =
-                      theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system';
-                    updateSettings({ theme: next });
-                  }}
-                  aria-label="切换外观主题"
-                  title={`当前主题：${theme === 'system' ? '自动' : theme === 'light' ? '浅色' : '深色'}（点击切换）`}
-                  className="vk-pressable p-1.5 rounded-xl border"
-                  style={{
-                    background: 'var(--vk-surface-subtle)',
-                    borderColor: 'var(--vk-border)',
-                    color: 'var(--vk-text-secondary)',
-                  }}
-                >
-                  {theme === 'light' ? (
-                    <Sun className="w-3.5 h-3.5" />
-                  ) : theme === 'dark' ? (
-                    <Moon className="w-3.5 h-3.5" />
-                  ) : (
-                    <Monitor className="w-3.5 h-3.5" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  data-tour="nav-system"
-                  onClick={() => setActiveTab('system')}
-                  aria-label="设置"
-                  title="设置"
-                  className="vk-pressable p-1.5 rounded-xl border"
-                  style={{
-                    background: activeTab === 'system' ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
-                    borderColor: activeTab === 'system' ? 'var(--vk-accent)' : 'var(--vk-border)',
-                    color: activeTab === 'system' ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
-                  }}
-                >
-                  <Settings className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  data-tour="nav-about"
-                  onClick={() => setActiveTab('about')}
-                  aria-label={`关于（v${currentVersion}）`}
-                  title={hasAppUpdate ? '关于（有新版本可用）' : `关于（v${currentVersion}）`}
-                  className="vk-pressable relative p-1.5 rounded-xl border"
-                  style={{
-                    background: activeTab === 'about' ? 'var(--vk-accent-soft)' : 'var(--vk-surface-subtle)',
-                    borderColor: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-border)',
-                    color: activeTab === 'about' ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
-                  }}
-                >
-                  <Info className="w-3.5 h-3.5" />
-                  {hasAppUpdate && (
-                    <span
-                      className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full"
-                      style={{ background: 'var(--vk-accent)' }}
-                    />
-                  )}
-                </button>
+              <div className="min-w-0">
+                <h1 className="vk-display-title text-base truncate">Voice Kitchen</h1>
+                <div className="vk-caption" style={{ color: 'var(--vk-text-tertiary)' }}>
+                  {isDesktop ? '桌面端' : 'Web 版'}
+                </div>
               </div>
             </div>
 
-            <nav className="flex md:flex-col gap-1 overflow-x-auto pb-1 md:pb-0" aria-label="主导航">
+            <nav className="flex flex-col gap-1" aria-label="主导航">
               {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -578,21 +599,21 @@ export function App() {
                     data-tour={`nav-${item.id}`}
                     aria-current={active ? 'page' : undefined}
                     onClick={() => setActiveTab(item.id)}
-                    className="vk-pressable shrink-0 md:w-full flex items-center gap-2 px-3 py-2 md:py-2.5 rounded-xl text-sm font-medium text-left"
+                    className="vk-pressable w-full flex items-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium text-left"
                     style={{
                       background: active ? 'var(--vk-accent-soft)' : 'transparent',
                       color: active ? 'var(--vk-accent)' : 'var(--vk-text-primary)',
                     }}
                   >
                     <Icon className="w-4 h-4 shrink-0" />
-                    <span>{item.label}</span>
+                    <span className="truncate">{item.label}</span>
                   </button>
                 );
               })}
             </nav>
           </div>
 
-          <div className="hidden md:block space-y-2">
+          <div className="space-y-2">
             <div
               className="flex items-center justify-between gap-1 p-1 rounded-xl border"
               style={{ background: 'var(--vk-surface-subtle)', borderColor: 'var(--vk-border)' }}
@@ -667,7 +688,7 @@ export function App() {
         </aside>
 
         {/* 主工作区 */}
-        <main className="flex-1 min-w-0 p-3 md:p-5 overflow-hidden relative flex flex-col">
+        <main className="flex-1 min-w-0 min-h-0 p-2.5 sm:p-3.5 lg:p-5 overflow-hidden relative flex flex-col">
           <UpdateBanner />
           {activeTab !== 'studio' && <NonStudioPipelineAlert />}
           <div className="flex-1 min-h-0">
@@ -699,7 +720,7 @@ export function App() {
 
           {/* Web 端录音时若未弹出系统 PiP 窗，自动显示页内可拖拽悬浮胶囊 */}
           {!isDesktop && showFloatingPill && recordingStatus !== 'idle' && !pipContainer && (
-            <div className="fixed bottom-28 right-5 sm:right-8 z-50">
+            <div className="fixed bottom-36 md:bottom-28 right-3 sm:right-6 z-50">
               <DraggablePillShell>
                 <FloatingPill />
               </DraggablePillShell>
@@ -709,6 +730,34 @@ export function App() {
           {/* 浏览器 Document Picture-in-Picture 真实 React 置顶窗 */}
           {pipContainer && createPortal(<FloatingPill isPipWindow defaultExpanded />, pipContainer)}
         </main>
+
+        {/* 移动端原生 iOS 风格底部半透明 Tab Bar（5 宫格免横向滚动，拇指直达） */}
+        <nav
+          className="md:hidden vk-bottom-tabbar w-full shrink-0 px-1.5 pt-1.5 grid grid-cols-5 gap-1"
+          aria-label="主导航"
+        >
+          {visibleNavItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-tour={`nav-${item.id}`}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => setActiveTab(item.id)}
+                className="vk-pressable flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl text-[10px] font-medium"
+                style={{
+                  background: active ? 'var(--vk-accent-soft)' : 'transparent',
+                  color: active ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
+                }}
+              >
+                <Icon className="w-[18px] h-[18px] shrink-0" />
+                <span className="leading-none truncate max-w-full">{item.shortLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
       </div>
       <OnboardingTour />
       <AppleTooltipHost />

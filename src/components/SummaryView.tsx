@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Check,
+  ChevronDown,
   Clock,
   Copy,
   FileDown,
@@ -74,6 +75,7 @@ export function SummaryView() {
   );
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
@@ -234,29 +236,55 @@ export function SummaryView() {
                   : undefined;
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full min-h-0 overflow-y-auto lg:overflow-hidden">
-      {/* 左侧会话框：当前正在执行总结的录音 + 全部历史会话 */}
-      <div className="lg:col-span-4 vk-card p-4 flex flex-col min-h-0 max-h-[42vh] lg:max-h-none">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <h2 className="vk-section-title text-base">录音会话</h2>
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 h-full min-h-0 overflow-y-auto lg:overflow-hidden">
+      {/* 左侧会话框：宽屏常驻，窄屏/手机默认折叠为单行切换条以释放总结阅读区 */}
+      <div className="lg:col-span-4 vk-card p-3 sm:p-4 flex flex-col min-h-0 lg:max-h-none">
+        <div className="flex items-center justify-between gap-2 lg:mb-3">
+          <button
+            type="button"
+            onClick={() => setMobileSessionsOpen((v) => !v)}
+            className="lg:pointer-events-none flex items-center gap-2 min-w-0 text-left flex-1"
+            aria-expanded={mobileSessionsOpen}
+          >
+            <h2 className="vk-section-title text-sm sm:text-base shrink-0">录音会话</h2>
             <span
-              className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+              className="px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0"
               style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-secondary)' }}
             >
               {sessions.length} 条
             </span>
-          </div>
+            {activeSession && (
+              <span
+                className="lg:hidden text-xs truncate min-w-0"
+                style={{ color: 'var(--vk-text-secondary)' }}
+              >
+                · {activeSession.title}
+              </span>
+            )}
+            <ChevronDown
+              className={`lg:hidden w-4 h-4 shrink-0 ml-auto transition-transform ${
+                mobileSessionsOpen ? 'rotate-180' : ''
+              }`}
+              style={{ color: 'var(--vk-text-tertiary)' }}
+            />
+          </button>
           <button
             type="button"
             onClick={() => setActiveTab('templates')}
-            className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border"
+            className="vk-pressable inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border shrink-0"
             style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
           >
             <LayoutTemplate className="w-3.5 h-3.5" />
-            模板管理
+            <span className="hidden sm:inline">模板管理</span>
+            <span className="sm:hidden">模板</span>
           </button>
         </div>
+
+        <div
+          className={`${
+            mobileSessionsOpen || sessions.length === 0 ? 'flex mt-3' : 'hidden'
+          } lg:flex lg:mt-0 flex-col flex-1 min-h-0 max-h-[34vh] lg:max-h-none`}
+        >
 
         {/* 正在执行总结的实时状态条 */}
         {summarizingSessionId && (
@@ -334,7 +362,10 @@ export function SummaryView() {
                 <button
                   key={session.id}
                   type="button"
-                  onClick={() => setActiveSessionId(session.id)}
+                  onClick={() => {
+                    setActiveSessionId(session.id);
+                    setMobileSessionsOpen(false);
+                  }}
                   className="vk-pressable w-full text-left p-3 rounded-xl border transition-colors"
                   style={{
                     borderColor: selected ? 'var(--vk-accent)' : 'var(--vk-border)',
@@ -393,10 +424,11 @@ export function SummaryView() {
             })
           )}
         </div>
+        </div>
       </div>
 
       {/* 右侧总结操作与预览区 */}
-      <div className="lg:col-span-8 vk-card p-5 flex flex-col min-h-0">
+      <div className="lg:col-span-8 vk-card p-3.5 sm:p-5 flex flex-col min-h-0">
         <div
           className="flex flex-col gap-3 pb-4 mb-4 border-b"
           style={{ borderColor: 'var(--vk-border)' }}
@@ -480,7 +512,7 @@ export function SummaryView() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto shrink-0">
               <button
                 type="button"
                 disabled={!activeSession?.summaryMarkdown}
@@ -494,7 +526,7 @@ export function SummaryView() {
                     })
                     .catch(() => {});
                 }}
-                className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center gap-1.5 disabled:opacity-40"
+                className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center justify-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
                 style={{ borderColor: 'var(--vk-border)' }}
               >
                 {copiedSummary ? (
@@ -509,7 +541,7 @@ export function SummaryView() {
                 type="button"
                 disabled={!activeSession?.summaryMarkdown}
                 onClick={() => activeSession && exportSessionSummaryPdf(activeSession)}
-                className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 disabled:opacity-40"
+                className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
                 style={{ borderColor: 'var(--vk-border)' }}
               >
                 <FileDown className="w-4 h-4" />
@@ -519,20 +551,25 @@ export function SummaryView() {
           </div>
 
           {/* 控制栏：目标语言选择框 + 模板选择框 + 生成 / 重新总结按钮 */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 sm:gap-2.5">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 sm:gap-2.5 w-full sm:w-auto">
               <label
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs"
+                className="inline-flex items-center justify-between sm:justify-start gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs min-w-0"
                 style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
               >
-                <Languages className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-accent)' }} />
-                <span className="shrink-0" style={{ color: 'var(--vk-text-secondary)' }}>目标语言</span>
+                <span className="inline-flex items-center gap-1 shrink-0">
+                  <Languages className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-accent)' }} />
+                  <span className="shrink-0" style={{ color: 'var(--vk-text-secondary)' }}>
+                    <span className="sm:hidden">语言</span>
+                    <span className="hidden sm:inline">目标语言</span>
+                  </span>
+                </span>
                 <AppleSelect
                   ariaLabel="总结目标语言"
                   variant="embedded"
                   disabled={isBusyAny}
                   value={targetLanguage}
-                  className="w-[92px]"
+                  className="min-w-0 flex-1 sm:flex-none sm:w-[92px]"
                   options={SUPPORTED_LANGUAGES.map((lang) => ({
                     value: lang.code,
                     label: lang.name,
@@ -550,7 +587,7 @@ export function SummaryView() {
                 onClick={() => {
                   if (!isBusyAny) setEnableWebSearch(!enableWebSearch);
                 }}
-                className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs select-none transition-colors ${
+                className={`inline-flex items-center justify-center sm:justify-start gap-2 px-2.5 py-1.5 rounded-xl border text-xs select-none transition-colors ${
                   isBusyAny ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
                 }`}
                 style={{
@@ -570,15 +607,15 @@ export function SummaryView() {
                   checked={enableWebSearch}
                   onChange={setEnableWebSearch}
                 />
-                <Globe className="w-3.5 h-3.5" style={{ color: 'var(--vk-accent)' }} />
-                <span>联网搜索</span>
+                <Globe className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-accent)' }} />
+                <span className="whitespace-nowrap">联网搜索</span>
               </div>
             </div>
 
             {/* 重新总结 / 生成 AI 总结按钮及紧邻模板选择框 */}
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2 w-full sm:w-auto">
               <div
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs flex-1 min-w-0 sm:flex-none"
                 style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
               >
                 <LayoutTemplate className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-text-secondary)' }} />
@@ -591,7 +628,7 @@ export function SummaryView() {
                   placeholder="暂无模板"
                   options={templates.map((tpl) => ({ value: tpl.id, label: tpl.name }))}
                   onChange={setSelectedTemplateId}
-                  className="w-[152px]"
+                  className="flex-1 min-w-0 sm:flex-none sm:w-[152px]"
                 />
               </div>
 
@@ -602,7 +639,7 @@ export function SummaryView() {
                     setSettingsSubTab('mcp');
                     setActiveTab('settings');
                   }}
-                  className="vk-pressable px-4 py-2 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5"
+                  className="vk-pressable px-3.5 sm:px-4 py-2 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   style={{ background: 'var(--vk-indigo)' }}
                 >
                   <Sparkles className="w-4 h-4" />
@@ -622,7 +659,7 @@ export function SummaryView() {
                   }
                   title={generateDisabledReason}
                   onClick={() => void handleGenerate()}
-                  className="vk-pressable px-4 py-2 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-45"
+                  className="vk-pressable px-3.5 sm:px-4 py-2 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-45 whitespace-nowrap shrink-0"
                   style={{ background: 'var(--vk-accent)' }}
                 >
                   {isCurrentSummarizing ? (

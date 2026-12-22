@@ -78,14 +78,14 @@ export function ProviderListItem(props: {
     <button
       type="button"
       onClick={onClick}
-      className="vk-pressable w-full text-left px-3 py-2.5 rounded-xl border transition-colors"
+      className="vk-pressable w-full text-left px-2.5 py-2 sm:px-3 sm:py-2.5 rounded-xl border transition-colors"
       style={{
         background: selected ? softBg : 'transparent',
         borderColor: selected ? accentColor : 'transparent',
       }}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-center justify-between gap-1.5 sm:gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <span
             className="w-2 h-2 rounded-full shrink-0"
             style={{
@@ -97,7 +97,9 @@ export function ProviderListItem(props: {
                     : 'var(--vk-border)',
             }}
           />
-          <span className="text-xs font-semibold truncate">{name}</span>
+          <span className="text-xs font-semibold line-clamp-2 sm:line-clamp-none sm:truncate leading-snug">
+            {name}
+          </span>
         </div>
         <div
           className={`flex items-center gap-1 shrink-0 ${wrapBadges ? 'flex-wrap justify-end' : ''}`}
@@ -106,7 +108,7 @@ export function ProviderListItem(props: {
           {chainIdx >= 0 && <FallbackRoleBadge index={chainIdx} />}
         </div>
       </div>
-      <div className="vk-text-tertiary text-[11px] truncate pl-4 mt-0.5">{subtitle}</div>
+      <div className="hidden sm:block vk-text-tertiary text-[11px] truncate pl-4 mt-0.5">{subtitle}</div>
     </button>
   );
 }

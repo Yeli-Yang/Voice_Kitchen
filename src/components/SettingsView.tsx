@@ -41,11 +41,11 @@ export function SettingsView() {
   return (
     <div className="flex flex-col h-full gap-4 min-h-0">
       {/* Apple 半透明分段标签栏 */}
-      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1.5 shrink-0">
         <div
           role="tablist"
           aria-label="服务配置分页"
-          className="inline-flex flex-wrap items-center p-1 rounded-2xl border gap-1"
+          className="flex sm:inline-flex items-center w-full sm:w-auto overflow-x-auto vk-no-scrollbar p-1 rounded-2xl border gap-0.5 sm:gap-1"
           style={{
             background: 'var(--vk-surface-subtle)',
             borderColor: 'var(--vk-border)',
@@ -62,7 +62,7 @@ export function SettingsView() {
                 aria-selected={active}
                 data-tour={`settings-tab-${tab.id}`}
                 onClick={() => setSettingsSubTab(tab.id)}
-                className="relative vk-pressable px-3.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                className="relative vk-pressable flex-1 sm:flex-none justify-center px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 sm:gap-1.5 transition-colors whitespace-nowrap shrink-0"
                 style={{
                   color: active ? 'var(--vk-text-primary)' : 'var(--vk-text-secondary)',
                 }}

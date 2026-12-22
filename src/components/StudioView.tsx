@@ -71,10 +71,10 @@ function StudioLiveMeter({ fallbackDurationMs }: { fallbackDurationMs: number })
     recordingStatus === 'recording' && displayDurationMs >= 5000 && !peakSeen;
 
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-end gap-2 sm:gap-3 w-full sm:w-auto min-w-0">
       {showLimitWarning && (
         <span
-          className="text-[11px] px-2 py-1 rounded-lg font-medium"
+          className="text-[11px] px-2 py-0.5 sm:py-1 rounded-lg font-medium"
           style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
           title="已连续录音超 2 小时，请留意磁盘剩余空间"
         >
@@ -83,26 +83,33 @@ function StudioLiveMeter({ fallbackDurationMs }: { fallbackDurationMs: number })
       )}
       {showSilentWarning && (
         <span
-          className="text-[11px] px-2 py-1 rounded-lg font-medium"
+          className="text-[11px] px-2 py-0.5 sm:py-1 rounded-lg font-medium"
           style={{ background: 'var(--vk-orange-soft)', color: 'var(--vk-orange)' }}
         >
-          未检测到输入电平，请检查麦克风/系统音权限
+          未检测到输入电平，请检查权限
         </span>
       )}
-      <WaveformVisualizer subscribeRuntime active={recordingStatus === 'recording'} />
-      <div className="text-right min-w-[84px]">
-        <div
-          className="font-mono text-lg font-bold tabular-nums"
-          style={showLimitWarning ? { color: 'var(--vk-orange)' } : undefined}
-        >
-          {formatTimestamp(displayDurationMs)}
+      <div className="flex items-center justify-between sm:justify-end gap-2.5 sm:gap-3 w-full sm:w-auto min-w-0">
+        <div className="sm:hidden flex items-center shrink-0">
+          <WaveformVisualizer compact subscribeRuntime active={recordingStatus === 'recording'} />
         </div>
-        <div className="vk-caption" style={{ color: 'var(--vk-text-tertiary)' }}>
-          {recordingStatus === 'recording'
-            ? '录音中'
-            : recordingStatus === 'paused'
-              ? '已暂停'
-              : '准备就绪'}
+        <div className="hidden sm:flex items-center shrink-0">
+          <WaveformVisualizer subscribeRuntime active={recordingStatus === 'recording'} />
+        </div>
+        <div className="flex items-baseline sm:block gap-2 text-right sm:min-w-[84px] shrink-0">
+          <div
+            className="font-mono text-base sm:text-lg font-bold tabular-nums"
+            style={showLimitWarning ? { color: 'var(--vk-orange)' } : undefined}
+          >
+            {formatTimestamp(displayDurationMs)}
+          </div>
+          <div className="vk-caption" style={{ color: 'var(--vk-text-tertiary)' }}>
+            {recordingStatus === 'recording'
+              ? '录音中'
+              : recordingStatus === 'paused'
+                ? '已暂停'
+                : '准备就绪'}
+          </div>
         </div>
       </div>
     </div>
@@ -469,7 +476,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   };
 
   return (
-    <div className="flex flex-col h-full gap-3.5">
+    <div className="flex flex-col h-full gap-2.5 sm:gap-3.5">
       {/* 顶部：三子系统状态胶囊 + 4 语言快速选择 + 协作模式提示 */}
       <StudioTopBar
         caps={caps}
@@ -619,11 +626,11 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           </div>
         )}
         <div
-          className="px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-4"
+          className="px-3 py-2.5 sm:px-5 sm:py-3.5 border-b flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 sm:gap-4"
           style={{ borderColor: 'var(--vk-border)' }}
         >
           <div
-            className="inline-flex items-center p-0.5 rounded-xl border text-xs"
+            className="grid grid-cols-3 sm:inline-flex items-center p-0.5 rounded-xl border text-xs w-full sm:w-auto"
             style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
           >
             {(
@@ -649,7 +656,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                       : undefined
                   }
                   onClick={() => void handleSwitchCaptureMode(mode.mic, mode.sys)}
-                  className="vk-pressable px-2.5 py-1 rounded-lg font-medium transition-colors disabled:opacity-60"
+                  className="vk-pressable px-2 sm:px-2.5 py-1.5 sm:py-1 rounded-lg font-medium text-center whitespace-nowrap transition-colors disabled:opacity-60"
                   style={{
                     background: active ? 'var(--vk-surface-solid)' : 'transparent',
                     color: active ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
@@ -667,25 +674,25 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
 
         {segmentCount > 0 && (
           <div
-            className="px-5 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs"
+            className="px-3 py-2 sm:px-5 border-b flex items-center justify-between gap-2 text-xs"
             style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-subtle)' }}
           >
-            <label className="vk-search-box flex items-center gap-2 px-3 py-1.5 text-xs w-full sm:w-60">
+            <label className="vk-search-box flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 text-xs flex-1 min-w-0 sm:flex-none sm:w-60">
               <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-text-tertiary)' }} />
               <input
                 type="search"
                 value={segmentQuery}
                 onChange={(e) => setSegmentQuery(e.target.value)}
-                placeholder="筛选本场字幕或译文关键词…"
-                className="w-full bg-transparent outline-none"
+                placeholder="筛选字幕或译文…"
+                className="w-full bg-transparent outline-none min-w-0"
               />
             </label>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               {(
                 [
-                  { id: 'all', label: '全部发言人' },
-                  { id: 'me', label: '我方' },
-                  { id: 'remote', label: '对方' },
+                  { id: 'all', shortLabel: '全部', fullLabel: '全部发言人' },
+                  { id: 'me', shortLabel: '我方', fullLabel: '我方' },
+                  { id: 'remote', shortLabel: '对方', fullLabel: '对方' },
                 ] as const
               ).map((f) => (
                 <button
@@ -693,7 +700,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                   type="button"
                   aria-pressed={speakerFilter === f.id}
                   onClick={() => setSpeakerFilter(f.id)}
-                  className="vk-pressable px-2.5 py-1 rounded-xl font-medium border"
+                  className="vk-pressable px-2 sm:px-2.5 py-1 rounded-xl font-medium border whitespace-nowrap"
                   style={{
                     borderColor: speakerFilter === f.id ? 'var(--vk-accent)' : 'var(--vk-border)',
                     background:
@@ -702,7 +709,8 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                       speakerFilter === f.id ? 'var(--vk-accent)' : 'var(--vk-text-secondary)',
                   }}
                 >
-                  {f.label}
+                  <span className="sm:hidden">{f.shortLabel}</span>
+                  <span className="hidden sm:inline">{f.fullLabel}</span>
                 </button>
               ))}
             </div>
@@ -719,10 +727,10 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           onTouchMove={() => {
             if (!stickBottomRef.current && !editingRef.current) scheduleAutoReturn();
           }}
-          className="flex-1 overflow-y-auto p-5 space-y-2.5 vk-scroll-fade"
+          className="flex-1 overflow-y-auto p-3 sm:p-5 space-y-2 sm:space-y-2.5 vk-scroll-fade"
         >
           {!activeSession || (activeSession.segments.length === 0 && activeInterims.length === 0) ? (
-            <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto py-12">
+            <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto py-6 sm:py-12 px-2">
               <div
                 className="w-12 h-12 rounded-2xl flex items-center justify-center mb-3"
                 style={{ background: 'var(--vk-accent-soft)', color: 'var(--vk-accent)' }}

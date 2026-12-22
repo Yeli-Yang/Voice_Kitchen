@@ -282,16 +282,16 @@ export function HistoryView() {
   };
 
   return (
-    <div className="flex flex-col h-full gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex flex-col h-full gap-3 sm:gap-4">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 sm:gap-3">
         <div>
-          <h2 className="vk-section-title text-lg">历史录音与导出</h2>
-          <p className="text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
+          <h2 className="vk-section-title text-base sm:text-lg">历史录音与导出</h2>
+          <p className="text-xs hidden sm:block" style={{ color: 'var(--vk-text-secondary)' }}>
             音频导出为 WAV；转写稿导出为 Markdown；总结导出为 PDF。
           </p>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
           <input
             ref={importInputRef}
             type="file"
@@ -303,56 +303,58 @@ export function HistoryView() {
               if (file) void handleImportAudio(file);
             }}
           />
-          <label className="vk-search-box flex items-center gap-2 px-3 py-1.5 text-xs flex-1 sm:w-64">
+          <label className="vk-search-box flex items-center gap-2 px-3 py-1.5 text-xs w-full sm:w-60">
             <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-text-tertiary)' }} />
             <input
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="搜索标题、模板或字幕关键词…"
-              className="w-full bg-transparent outline-none"
+              className="w-full bg-transparent outline-none min-w-0"
             />
           </label>
-          <button
-            type="button"
-            disabled={isImportBusy}
-            onClick={() => {
-              if (bridge.isDesktop) {
-                void handleImportAudio();
-              } else {
-                importInputRef.current?.click();
+          <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={isImportBusy}
+              onClick={() => {
+                if (bridge.isDesktop) {
+                  void handleImportAudio();
+                } else {
+                  importInputRef.current?.click();
+                }
+              }}
+              className="vk-pressable px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1 shrink-0 disabled:opacity-40 whitespace-nowrap"
+              style={{
+                borderColor: 'var(--vk-accent)',
+                color: 'var(--vk-accent)',
+                background: 'var(--vk-accent-soft)',
+              }}
+              title={
+                isImportBusy
+                  ? '录音、导入、转写或总结进行中，暂不可导入'
+                  : '导入本地 WAV / MP3 录音文件（已配 STT 时自动转写）'
               }
-            }}
-            className="vk-pressable px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-40"
-            style={{
-              borderColor: 'var(--vk-accent)',
-              color: 'var(--vk-accent)',
-              background: 'var(--vk-accent-soft)',
-            }}
-            title={
-              isImportBusy
-                ? '录音、导入、转写或总结进行中，暂不可导入'
-                : '导入本地 WAV / MP3 录音文件（已配 STT 时自动转写）'
-            }
-          >
-            <Upload className="w-3.5 h-3.5" />
-            {importingAudio ? '导入中…' : '导入音频'}
-          </button>
-          <button
-            type="button"
-            disabled={clearableSessions.length === 0 || clearingAll}
-            onClick={() => setConfirmClearAll((prev) => !prev)}
-            className="vk-pressable px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1 shrink-0 disabled:opacity-40"
-            style={{
-              borderColor: 'var(--vk-red)',
-              color: 'var(--vk-red)',
-              background: 'var(--vk-surface-solid)',
-            }}
-            title={clearableSessions.length === 0 ? '暂无可清空的记录' : undefined}
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            清空历史
-          </button>
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {importingAudio ? '导入中…' : '导入音频'}
+            </button>
+            <button
+              type="button"
+              disabled={clearableSessions.length === 0 || clearingAll}
+              onClick={() => setConfirmClearAll((prev) => !prev)}
+              className="vk-pressable px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1 shrink-0 disabled:opacity-40 whitespace-nowrap"
+              style={{
+                borderColor: 'var(--vk-red)',
+                color: 'var(--vk-red)',
+                background: 'var(--vk-surface-solid)',
+              }}
+              title={clearableSessions.length === 0 ? '暂无可清空的记录' : undefined}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              清空历史
+            </button>
+          </div>
         </div>
       </div>
 
@@ -437,13 +439,28 @@ export function HistoryView() {
       )}
 
       {audioUrl && (
-        <div className="vk-glass-chrome rounded-2xl px-4 py-2.5 flex items-center gap-3">
-          <span
-            className="text-xs font-medium shrink-0 max-w-[180px] truncate"
-            title={sessions.find((s) => s.id === playingId)?.title}
-          >
-            正在回放：{sessions.find((s) => s.id === playingId)?.title}
-          </span>
+        <div className="vk-glass-chrome rounded-2xl px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
+          <div className="flex items-center justify-between gap-2 min-w-0 sm:max-w-[200px]">
+            <span
+              className="text-xs font-medium truncate"
+              title={sessions.find((s) => s.id === playingId)?.title}
+            >
+              正在回放：{sessions.find((s) => s.id === playingId)?.title}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (audioUrl.startsWith('blob:')) URL.revokeObjectURL(audioUrl);
+                setAudioUrl(null);
+                setPlayingId(null);
+              }}
+              className="sm:hidden vk-pressable px-2 py-0.5 rounded-lg text-xs shrink-0 hover:bg-black/5 dark:hover:bg-white/10"
+              style={{ color: 'var(--vk-text-secondary)' }}
+              aria-label="关闭回放栏"
+            >
+              关闭
+            </button>
+          </div>
           <audio controls autoPlay src={audioUrl} className="w-full h-8" />
           <button
             type="button"
@@ -452,7 +469,7 @@ export function HistoryView() {
               setAudioUrl(null);
               setPlayingId(null);
             }}
-            className="vk-pressable px-2 py-1 rounded-lg text-xs shrink-0 hover:bg-black/5 dark:hover:bg-white/10"
+            className="hidden sm:inline-flex vk-pressable px-2 py-1 rounded-lg text-xs shrink-0 hover:bg-black/5 dark:hover:bg-white/10"
             style={{ color: 'var(--vk-text-secondary)' }}
             aria-label="关闭回放栏"
           >
@@ -493,10 +510,10 @@ export function HistoryView() {
             return (
               <div
                 key={session.id}
-                className="vk-card p-4 flex flex-wrap items-center justify-between gap-4"
+                className="vk-card p-3.5 sm:p-4 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 sm:gap-4"
               >
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     {editingId === session.id ? (
                       <form
                         className="flex items-center gap-1.5"

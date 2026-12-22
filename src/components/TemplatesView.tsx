@@ -180,9 +180,9 @@ export function TemplatesView() {
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 h-full min-h-0 overflow-y-auto lg:overflow-hidden">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 h-full min-h-0 overflow-y-auto lg:overflow-hidden">
       {/* 左侧模板列表 */}
-      <div className="lg:col-span-4 vk-card p-4 flex flex-col min-h-0 max-h-[42vh] lg:max-h-none">
+      <div className="lg:col-span-4 vk-card p-3 sm:p-4 flex flex-col min-h-0 max-h-[30vh] lg:max-h-none">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-2">
             <h2 className="vk-section-title text-base">模板管理</h2>
@@ -226,7 +226,7 @@ export function TemplatesView() {
           />
         </label>
 
-        <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+        <div className="flex-1 overflow-y-auto grid grid-cols-2 lg:grid-cols-1 gap-2 pr-1 content-start">
           {filteredTemplates.length === 0 ? (
             <div className="text-center py-8 text-xs space-y-2" style={{ color: 'var(--vk-text-tertiary)' }}>
               <p>{templates.length === 0 ? '暂无模板，可新建或恢复内置模板。' : '未找到匹配的模板'}</p>
@@ -290,7 +290,7 @@ export function TemplatesView() {
       </div>
 
       {/* 右侧模板详情编辑区 */}
-      <div className="lg:col-span-8 vk-card p-5 flex flex-col min-h-0">
+      <div className="lg:col-span-8 vk-card p-3.5 sm:p-5 flex flex-col min-h-0">
         {!creatingNew && !activeTemplate ? (
           <div className="h-full flex flex-col items-center justify-center text-center gap-3">
             <LayoutTemplate className="w-10 h-10 opacity-30" />

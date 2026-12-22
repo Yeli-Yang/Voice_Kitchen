@@ -112,7 +112,7 @@ export function SystemSettingsPanel() {
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       transition={APPLE_SPRING_CRISP}
-      className="vk-card p-5 space-y-4 text-xs"
+      className="vk-card p-3.5 sm:p-5 space-y-4 text-xs"
     >
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="block p-3.5 rounded-xl border space-y-1.5" style={{ borderColor: 'var(--vk-border)' }}>

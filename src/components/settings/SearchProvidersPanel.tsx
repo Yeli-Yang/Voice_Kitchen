@@ -164,7 +164,7 @@ export function SearchProvidersPanel() {
           </button>
         </div>
 
-        <div className="space-y-1 max-h-[540px] overflow-y-auto pr-0.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-1 gap-1.5 lg:gap-1 max-h-[200px] lg:max-h-[540px] overflow-y-auto pr-0.5">
           {allProviders.map((item) => {
             const isItemNative = item.baseType === LLM_NATIVE_SEARCH_ID;
             const sMeta = getExternalSearchProviderMeta(
@@ -204,7 +204,7 @@ export function SearchProvidersPanel() {
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         transition={APPLE_SPRING_CRISP}
-        className="lg:col-span-8 vk-card p-5 space-y-4"
+        className="lg:col-span-8 vk-card p-3.5 sm:p-5 space-y-4"
       >
         <ProviderDetailHeader
           name={current.name}
