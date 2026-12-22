@@ -291,6 +291,7 @@ describe('MCP Server Single-Writer & Stitched Segment Re-Translation', () => {
 
       const templatesData = parseToolText(templatesRes) as Array<{ id: string }>;
       expect(templatesData.some((t) => t.id === 'eli5-simple')).toBe(true);
+      expect(templatesData.some((t) => t.id === 'unresolved-investigate-prompt')).toBe(true);
 
       // Removing active_recording.json immediately ends active status
       unlinkSync(markerPath);

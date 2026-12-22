@@ -2,15 +2,15 @@
 
 <img src="public/icons/voice-kitchen.svg" alt="Voice Kitchen Logo" width="84" height="84" />
 
-# Voice Kitchen
+# Vision Kitchen
 
-**跨平台双轨录音、实时流式字幕、AI 翻译与会议纪要工具**
+**Windows 实时会议视觉助手、双轨录音、实时流式字幕、AI 翻译与图文战报工具**
 
-桌面端按需一键下载离线 Whisper · Windows & macOS 14.2+ 原生免虚拟声卡内录 · 录音 / STT / Model 三模块完全解耦
+一键定屏抓屏 + Win32/UIA 智能元素框选 · 近 30 秒语音上下文流式视觉解读 · `[[KEYFRAME:#N]]` 自动图文总结与独立 HTML / PDF 战报导出
 
-[![Latest Release](https://img.shields.io/github/v/release/Yeli-Yang/Voice_Kitchen?style=flat-square&color=007aff&label=Release)](https://github.com/Yeli-Yang/Voice_Kitchen/releases/latest)
-[![CI](https://img.shields.io/github/actions/workflow/status/Yeli-Yang/Voice_Kitchen/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/Yeli-Yang/Voice_Kitchen/actions/workflows/ci.yml)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%2014.2%2B%20%7C%20Web-5856d6?style=flat-square)](#平台能力对比)
+[![Releases](https://img.shields.io/github/v/release/Yeli-Yang/Voice_Kitchen?include_prereleases&style=flat-square&color=af52de&label=Vision%20Release)](https://github.com/Yeli-Yang/Voice_Kitchen/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/Yeli-Yang/Voice_Kitchen/ci.yml?branch=vision-kitchen&style=flat-square&label=CI)](https://github.com/Yeli-Yang/Voice_Kitchen/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-af52de?style=flat-square)](#平台能力对比)
 [![License: MIT](https://img.shields.io/github/license/Yeli-Yang/Voice_Kitchen?style=flat-square&color=34c759)](LICENSE)
 
 在线演示：[vk.yeliyang.cn](https://vk.yeliyang.cn)
@@ -40,8 +40,9 @@
 
 ## 核心特性
 
-- **全链路 16kHz 双声道录音、录音中热切换与外部音频导入**：Windows 使用原生 WASAPI Loopback、macOS（14.2+）使用原生 Core Audio Process Tap，**双端均免虚拟声卡**无感同步采集「系统内录（对方）」与「麦克风（我方）」为 16kHz 双声道 WAV（兼容历史 48kHz 回放与重转），自动识别耳机/外放切换回声门限；支持**录音进行中实时切换「双轨 / 仅麦克风 / 仅系统音」**（关闭轨道即时释放系统设备与蓝牙 HFP，WAV 时间轴不断裂）；支持点击或拖拽导入本地 **`WAV / MP3`** 录音文件（自动识别独立双轨 WAV 或混为单声道避免重复转写，已配 STT 时导入后自动转写）。
-- **多语言 STT 语气词过滤、AI 实时精修与智能语种识别**：支持中 / 英 / 意 / 日 4 种语言与自动语种识别；内置多语言 STT 语气词过滤器（默认开启，可在左下角「设置」随时关闭），精准过滤中/英/日/意语及中英混说中的「嗯、额、um、えーと、ehm」等口头填充词而不误伤实词；内置**双阶段 AI 实时精修**（默认开启），在保留 1 秒级实时字幕与同传快译的同时，后台每 4–5 句自动合并机械断句、结合上下文与术语词库修正同音错词与口语数字、原地校准译文，并严格锁定跳过用户手动编辑的句子。
+- **Windows 一键定屏抓屏、Win32/UIA 元素自动识别与实时视觉助手（Vision 专属）**：按全局快捷键（默认 `Alt+A`，支持按键录入自定义）或点击「抓屏」按钮瞬间冻结当前屏幕并呼出自定义 1:1 `➕` 十字准星，基于 Win32 DWM 与 UI Automation 自动识别窗口及内部控件/元素边界（滚轮可逐层切换父子区域，拖拽可自由框选）；裁剪后自动携带最近 30 秒双轨实时字幕流式调用视觉多模态模型，在置顶悬浮窗弹出可折叠解读卡片；所有关键帧自动沉淀进会话，会后 AI 总结按语义在对应段落插入 `[[KEYFRAME:#N]]` 渲染截图，支持导出内嵌 Base64 图片的独立 HTML 图文战报与图文 PDF。
+- **全链路 16kHz 双声道录音、录音中热切换与外部音频导入**：Windows 使用原生 WASAPI Loopback 无感同步采集「系统内录（对方）」与「麦克风（我方）」为 16kHz 双声道 WAV，支持录中热切双轨/单轨、导入本地 `WAV / MP3` 自动转写、**点击停止录音即时切回空闲态并在后台静默收尾翻译**，以及**录中与录后编辑字幕自动触发重译**。
+- **多语言 STT 语气词过滤、慢轨原声 AI 实时精修与 4 套内置模板**：内置中/英/日/意多语言语气词过滤与双阶段快慢轨原声多模态校准；内置 **通用会议 / 技术支持 / ELI5 / 疑难排查 Prompt** 4 套单提示词模板（其中「疑难排查 Prompt」专门提取会上双方未解决的疑问，直接生成可复制给内部数据库大模型的排查 Prompt，并将联网检索到的公开官方文档网址与关键帧线索贴在对应问题下）；本地数据与导出目录（`%APPDATA%\VisionKitchen`、`文档\VisionKitchen Exports\`）及更新通道与主线 Voice Kitchen 完全隔离，支持同机共存。
 - **三子系统完全解耦与自动 Fallback**：录音、STT、Model 与联网搜索相互独立，零配置也能先录音，录后可随时「重新转写」或更换 Model 重新总结；`*FailoverChain` 作为唯一运行时数据源，验证通过的服务商按顺序加入 Fallback 链（`main` / `fallback：N`）。
 - **轻量主包 + 按需一键安装离线 Whisper & 多云端 STT**：桌面端主包轻量纯净，支持在「服务配置 → 语音转文字 → 本地 Whisper」一键下载引擎与模型实现离线流式字幕；同时支持 Azure 中国/全球（双轨真流式 + `PhraseListGrammar` 热词）、faster-whisper（HTTP Endpoint）、Groq、OpenAI、xAI Grok Voice、ElevenLabs、Mistral、DeepInfra、科大讯飞、豆包、腾讯云、Qwen-Audio、Qwen3-ASR、Wanwu-STT、本地命令行与多自定义端点。
 - **自适应流式 MP3 直传、单提示词模板与合规本地 MCP**：支持 OpenAI / Claude / Gemini / DeepSeek / 通义 Qwen-Omni / Groq / xAI Grok / Mistral / Wanwu / Ollama 本地及自定义 OpenAI/Claude 兼容端点；音频直传采用分块流式自适应单声道 MP3（峰值内存 `<25MB`），常见长会议录音无需分片即可直传多模态 Model（超长录音自动切回转写稿总结）；总结模板采用简洁的单提示词架构（底层自动隔离指令与数据，非中文总结自动本地化章节与引用标题）；内置「Model 原生联网」与博查 / Tavily / Brave / Querit / SearXNG 外置搜索 Fallback 链；提供本地 stdio MCP Server（8 项工具，兼容 Claude Code、Cursor、Codex CLI、Gemini CLI 等），不联网、不触碰 OAuth 或反代。
@@ -66,16 +67,16 @@
 
 ## 用 AI Agent 一键安装与部署
 
-将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.4.9/Install_for_Agent.md) 完成下载、校验与安装：
+将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v0.0.9/Install_for_Agent.md) 完成下载、校验与安装：
 
 - **本地安装**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.9/Install_for_Agent.md> ，帮我本地安装 Voice Kitchen 客户端。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v0.0.9/Install_for_Agent.md> ，帮我本地安装 Voice Kitchen 客户端。
 - **部署 Web 版到任意静态平台（Cloudflare / Vercel / Netlify 等）**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.9/Install_for_Agent.md> ，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v0.0.9/Install_for_Agent.md> ，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
 - **配置本地客户端、MCP & Skills**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.9/Install_for_Agent.md> ，安装本地 Voice Kitchen 客户端并配置本地 MCP 服务和配套 Skills。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v0.0.9/Install_for_Agent.md> ，安装本地 Voice Kitchen 客户端并配置本地 MCP 服务和配套 Skills。
 - **全套一键部署**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.4.9/Install_for_Agent.md> ，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v0.0.9/Install_for_Agent.md> ，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
 
 ---
 

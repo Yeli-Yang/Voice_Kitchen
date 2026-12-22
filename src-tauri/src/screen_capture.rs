@@ -29,6 +29,8 @@ pub struct DetectedWindowRect {
     pub pixel_width: u32,
     pub pixel_height: u32,
     pub title: String,
+    /// 所属顶层窗口从前到后的 Z-Order 层级（0 为最前层，u32::MAX 为整屏兜底）
+    pub window_z: u32,
 }
 
 #[derive(Clone, Serialize)]
@@ -38,6 +40,8 @@ pub struct InteractiveSnipPayload {
     pub screenshot_data_url: String,
     pub monitor_width: u32,
     pub monitor_height: u32,
+    pub initial_cursor_x: f64,
+    pub initial_cursor_y: f64,
     pub rects: Vec<DetectedWindowRect>,
 }
 
@@ -133,74 +137,458 @@ fn select_target_monitor() -> Result<xcap::Monitor, String> {
 }
 
 #[cfg(target_os = "windows")]
+fn read_hwnd_title(hwnd: windows::Win32::Foundation::HWND) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowTextLengthW, GetWindowTextW};
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; (len as usize) + 1];
+        let copied = GetWindowTextW(hwnd, &mut buf);
+        if copied <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..copied as usize]).trim().to_string()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_hwnd_class_name(hwnd: windows::Win32::Foundation::HWND) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+    unsafe {
+        let mut buf = [0u16; 128];
+        let copied = GetClassNameW(hwnd, &mut buf);
+        if copied <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..copied as usize]).trim().to_string()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn get_visual_window_rect(hwnd: windows::Win32::Foundation::HWND) -> Option<(i32, i32, i32, i32)> {
+    use std::mem::size_of;
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+    let mut rect = RECT::default();
+    let dwm_ok = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut rect as *mut RECT).cast(),
+            size_of::<RECT>() as u32,
+        )
+    }
+    .is_ok();
+
+    if !dwm_ok && unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return None;
+    }
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return None;
+    }
+    Some((rect.left, rect.top, rect.right, rect.bottom))
+}
+
+#[cfg(target_os = "windows")]
+fn is_window_cloaked(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use std::mem::size_of;
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    let mut cloaked: u32 = 0;
+    let ok = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        )
+    }
+    .is_ok();
+    ok && cloaked != 0
+}
+
+#[cfg(target_os = "windows")]
+fn push_dedup_rect(
+    rects: &mut Vec<DetectedWindowRect>,
+    seen_px: &mut Vec<(u32, i32, i32, i32, i32)>,
+    window_z: u32,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    mon_x: i32,
+    mon_y: i32,
+    mw: f64,
+    mh: f64,
+    title: String,
+) {
+    let cw = right - left;
+    let ch = bottom - top;
+    if cw < 20 || ch < 20 {
+        return;
+    }
+    let dup = seen_px.iter().any(|&(z, l, t, r, b)| {
+        z == window_z
+            && (l - left).abs() <= 4
+            && (t - top).abs() <= 4
+            && (r - right).abs() <= 4
+            && (b - bottom).abs() <= 4
+    });
+    if dup {
+        return;
+    }
+    seen_px.push((window_z, left, top, right, bottom));
+    rects.push(DetectedWindowRect {
+        x: ((left - mon_x) as f64 / mw).clamp(0.0, 1.0),
+        y: ((top - mon_y) as f64 / mh).clamp(0.0, 1.0),
+        width: (cw as f64 / mw).clamp(0.0, 1.0),
+        height: (ch as f64 / mh).clamp(0.0, 1.0),
+        pixel_width: cw as u32,
+        pixel_height: ch as u32,
+        title,
+        window_z,
+    });
+}
+
+#[cfg(target_os = "windows")]
 fn enumerate_monitor_window_rects(
     mon_x: i32,
     mon_y: i32,
     mon_w: u32,
     mon_h: u32,
 ) -> Vec<DetectedWindowRect> {
-    let mut rects: Vec<DetectedWindowRect> = Vec::new();
+    use std::collections::VecDeque;
+    use std::time::{Duration, Instant};
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT, TRUE};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationElement};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, EnumWindows, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible,
+        GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
+
+    struct TopWin {
+        hwnd: HWND,
+        z: u32,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        title: String,
+    }
+
+    struct EnumCtx {
+        mon_x: i32,
+        mon_y: i32,
+        mon_right: i32,
+        mon_bottom: i32,
+        out: Vec<TopWin>,
+    }
+
+    unsafe extern "system" fn enum_top_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut EnumCtx);
+        if ctx.out.len() >= 32 {
+            return BOOL(0);
+        }
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return TRUE;
+        }
+        if is_window_cloaked(hwnd) {
+            return TRUE;
+        }
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TRANSPARENT.0) != 0 {
+            return TRUE;
+        }
+
+        let class_name = read_hwnd_class_name(hwnd);
+        if matches!(
+            class_name.as_str(),
+            "Progman"
+                | "WorkerW"
+                | "EdgeUiInputTopWndClass"
+                | "ApplicationManager_DesktopShellWindow"
+                | "ForegroundStaging"
+                | "MultitaskingViewFrame"
+                | "Shell_Dim"
+                | "Windows.UI.Core.CoreWindow"
+        ) {
+            return TRUE;
+        }
+
+        let title = read_hwnd_title(hwnd);
+        if title.contains("Vision Kitchen 悬浮窗") || title.contains("Vision Kitchen 截屏") {
+            return TRUE;
+        }
+        let is_taskbar = class_name == "Shell_TrayWnd" || class_name == "Shell_SecondaryTrayWnd";
+        if (ex_style & WS_EX_TOOLWINDOW.0) != 0 && title.is_empty() && !is_taskbar {
+            return TRUE;
+        }
+        if title.is_empty() && !is_taskbar {
+            return TRUE;
+        }
+
+        let Some((wx1, wy1, wx2, wy2)) = get_visual_window_rect(hwnd) else {
+            return TRUE;
+        };
+        let left = wx1.max(ctx.mon_x);
+        let top = wy1.max(ctx.mon_y);
+        let right = wx2.min(ctx.mon_right);
+        let bottom = wy2.min(ctx.mon_bottom);
+        if right - left < 24 || bottom - top < 24 {
+            return TRUE;
+        }
+
+        let z = ctx.out.len() as u32;
+        let label = if is_taskbar {
+            "任务栏".to_string()
+        } else {
+            title
+        };
+        ctx.out.push(TopWin {
+            hwnd,
+            z,
+            left,
+            top,
+            right,
+            bottom,
+            title: label,
+        });
+        TRUE
+    }
+
     let mw = mon_w as f64;
     let mh = mon_h as f64;
     let mon_right = mon_x + mon_w as i32;
     let mon_bottom = mon_y + mon_h as i32;
 
-    if let Ok(windows) = xcap::Window::all() {
-        for win in windows {
-            if win.is_minimized().unwrap_or(true) {
-                continue;
-            }
-            let title = win.title().unwrap_or_default();
-            let app_name = win.app_name().unwrap_or_default();
-            if title.contains("Vision Kitchen 悬浮窗") || title.contains("Vision Kitchen 截屏") {
-                continue;
-            }
-            let wx = match win.x() {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            let wy = match win.y() {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            let ww = match win.width() {
-                Ok(v) if v >= 32 => v as i32,
-                _ => continue,
-            };
-            let wh = match win.height() {
-                Ok(v) if v >= 32 => v as i32,
-                _ => continue,
-            };
+    let mut ctx = EnumCtx {
+        mon_x,
+        mon_y,
+        mon_right,
+        mon_bottom,
+        out: Vec::new(),
+    };
+    let _ = unsafe { EnumWindows(Some(enum_top_cb), LPARAM((&mut ctx as *mut EnumCtx) as isize)) };
 
-            let left = wx.max(mon_x);
-            let top = wy.max(mon_y);
-            let right = (wx + ww).min(mon_right);
-            let bottom = (wy + wh).min(mon_bottom);
-            let cw = right - left;
-            let ch = bottom - top;
-            if cw < 32 || ch < 32 {
-                continue;
-            }
-            let label = if !title.trim().is_empty() {
-                title.trim().to_string()
-            } else if !app_name.trim().is_empty() {
-                app_name.trim().to_string()
-            } else {
-                "窗口".to_string()
-            };
+    let mut rects: Vec<DetectedWindowRect> = Vec::with_capacity(256);
+    let mut seen_px: Vec<(u32, i32, i32, i32, i32)> = Vec::with_capacity(256);
 
-            rects.push(DetectedWindowRect {
-                x: ((left - mon_x) as f64 / mw).clamp(0.0, 1.0),
-                y: ((top - mon_y) as f64 / mh).clamp(0.0, 1.0),
-                width: (cw as f64 / mw).clamp(0.0, 1.0),
-                height: (ch as f64 / mh).clamp(0.0, 1.0),
-                pixel_width: cw as u32,
-                pixel_height: ch as u32,
-                title: label,
-            });
-            if rects.len() >= 48 {
+    for win in &ctx.out {
+        push_dedup_rect(
+            &mut rects,
+            &mut seen_px,
+            win.z,
+            win.left,
+            win.top,
+            win.right,
+            win.bottom,
+            mon_x,
+            mon_y,
+            mw,
+            mh,
+            win.title.clone(),
+        );
+    }
+
+    // 筛选未被前层窗口完全遮挡的前 5 个顶层窗口，采集其子控件（EnumChildWindows + UI Automation）
+    let mut inspect_indices: Vec<usize> = Vec::new();
+    for (idx, win) in ctx.out.iter().enumerate() {
+        let fully_covered = ctx.out[..idx].iter().any(|prev| {
+            prev.left <= win.left
+                && prev.top <= win.top
+                && prev.right >= win.right
+                && prev.bottom >= win.bottom
+        });
+        if !fully_covered {
+            inspect_indices.push(idx);
+            if inspect_indices.len() >= 5 {
                 break;
             }
+        }
+    }
+
+    // 1. 快速采集 Win32 子窗口句柄（对传统应用/任务栏/对话框极快）
+    struct ChildCtx {
+        parent_left: i32,
+        parent_top: i32,
+        parent_right: i32,
+        parent_bottom: i32,
+        collected: Vec<(i32, i32, i32, i32, String)>,
+    }
+    unsafe extern "system" fn enum_child_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let c = &mut *(lparam.0 as *mut ChildCtx);
+        if c.collected.len() >= 48 {
+            return BOOL(0);
+        }
+        if !IsWindowVisible(hwnd).as_bool() {
+            return TRUE;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return TRUE;
+        }
+        let left = r.left.max(c.parent_left);
+        let top = r.top.max(c.parent_top);
+        let right = r.right.min(c.parent_right);
+        let bottom = r.bottom.min(c.parent_bottom);
+        if right - left < 20 || bottom - top < 20 {
+            return TRUE;
+        }
+        let title = read_hwnd_title(hwnd);
+        c.collected.push((left, top, right, bottom, title));
+        TRUE
+    }
+
+    for &idx in &inspect_indices {
+        let win = &ctx.out[idx];
+        let mut child_ctx = ChildCtx {
+            parent_left: win.left,
+            parent_top: win.top,
+            parent_right: win.right,
+            parent_bottom: win.bottom,
+            collected: Vec::new(),
+        };
+        let _ = unsafe {
+            EnumChildWindows(
+                Some(win.hwnd),
+                Some(enum_child_cb),
+                LPARAM((&mut child_ctx as *mut ChildCtx) as isize),
+            )
+        };
+        for (l, t, r, b, title) in child_ctx.collected {
+            let label = if title.is_empty() {
+                win.title.clone()
+            } else {
+                format!("{} · {}", win.title, title)
+            };
+            push_dedup_rect(
+                &mut rects,
+                &mut seen_px,
+                win.z,
+                l,
+                t,
+                r,
+                b,
+                mon_x,
+                mon_y,
+                mw,
+                mh,
+                label,
+            );
+        }
+    }
+
+    // 2. 通过 Windows UI Automation 采集浏览器 / Electron / Office / WinUI 内部面板与控件元素（限 140ms 预算防卡顿）
+    let uia_deadline = Instant::now() + Duration::from_millis(140);
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let should_uninit_com = com_hr.is_ok();
+    if let Ok(automation) =
+        unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
+    {
+        if let Ok(walker) = unsafe { automation.ControlViewWalker() } {
+            let mut total_uia_added = 0usize;
+            for &idx in &inspect_indices {
+                if Instant::now() >= uia_deadline || total_uia_added >= 240 {
+                    break;
+                }
+                let win = &ctx.out[idx];
+                let Ok(root) = (unsafe { automation.ElementFromHandle(win.hwnd) }) else {
+                    continue;
+                };
+                let mut queue: VecDeque<(IUIAutomationElement, u8)> = VecDeque::new();
+                queue.push_back((root, 0));
+                let mut per_win_visited = 0usize;
+
+                while let Some((el, depth)) = queue.pop_front() {
+                    if Instant::now() >= uia_deadline
+                        || total_uia_added >= 240
+                        || per_win_visited >= 120
+                    {
+                        break;
+                    }
+                    per_win_visited += 1;
+
+                    if depth > 0 {
+                        let offscreen = unsafe { el.CurrentIsOffscreen() }
+                            .map(|b| b.as_bool())
+                            .unwrap_or(false);
+                        if offscreen {
+                            continue;
+                        }
+                        if let Ok(br) = unsafe { el.CurrentBoundingRectangle() } {
+                            let left = br.left.max(win.left);
+                            let top = br.top.max(win.top);
+                            let right = br.right.min(win.right);
+                            let bottom = br.bottom.min(win.bottom);
+                            if right - left >= 20 && bottom - top >= 20 {
+                                let el_name = unsafe { el.CurrentName() }
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_default();
+                                let trimmed_name = el_name.trim();
+                                let label = if trimmed_name.is_empty() {
+                                    win.title.clone()
+                                } else {
+                                    let short_name: String =
+                                        trimmed_name.chars().take(36).collect();
+                                    format!("{} · {}", win.title, short_name)
+                                };
+                                let before = rects.len();
+                                push_dedup_rect(
+                                    &mut rects,
+                                    &mut seen_px,
+                                    win.z,
+                                    left,
+                                    top,
+                                    right,
+                                    bottom,
+                                    mon_x,
+                                    mon_y,
+                                    mw,
+                                    mh,
+                                    label,
+                                );
+                                if rects.len() > before {
+                                    total_uia_added += 1;
+                                }
+                            } else {
+                                // 容器本身不可见或过小，不再下钻其子节点
+                                continue;
+                            }
+                        }
+                    }
+
+                    if depth < 5 {
+                        if let Ok(mut child) = unsafe { walker.GetFirstChildElement(&el) } {
+                            let mut sibling_count = 0usize;
+                            loop {
+                                if Instant::now() >= uia_deadline || sibling_count >= 28 {
+                                    break;
+                                }
+                                sibling_count += 1;
+                                let next_res = unsafe { walker.GetNextSiblingElement(&child) };
+                                queue.push_back((child, depth + 1));
+                                match next_res {
+                                    Ok(next) => child = next,
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if should_uninit_com {
+        unsafe {
+            CoUninitialize();
         }
     }
 
@@ -213,8 +601,49 @@ fn enumerate_monitor_window_rects(
         pixel_width: mon_w,
         pixel_height: mon_h,
         title: "整个屏幕".to_string(),
+        window_z: u32::MAX,
     });
     rects
+}
+
+#[cfg(target_os = "windows")]
+fn activate_snipper_foreground(win: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos,
+        HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    };
+
+    let Ok(raw_hwnd) = win.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(raw_hwnd.0 as *mut core::ffi::c_void);
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let fg = GetForegroundWindow();
+        let fg_tid = if !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let cur_tid = GetCurrentThreadId();
+        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(fg_tid, cur_tid, true).as_bool();
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetFocus(Some(hwnd));
+        if attached {
+            let _ = AttachThreadInput(fg_tid, cur_tid, false);
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -376,6 +805,7 @@ pub async fn start_interactive_snip(
 
         let sid_clone = session_id.clone();
         let captured = tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let cursor_pt = get_cursor_screen_point();
             let monitor = select_target_monitor()?;
             let mon_x = monitor.x().unwrap_or(0);
             let mon_y = monitor.y().unwrap_or(0);
@@ -386,6 +816,14 @@ pub async fn start_interactive_snip(
             if mon_w == 0 || mon_h == 0 {
                 return Err("捕获到的屏幕图像为空".into());
             }
+            let (initial_cursor_x, initial_cursor_y) = cursor_pt
+                .map(|(cx, cy)| {
+                    (
+                        ((cx - mon_x) as f64 / mon_w as f64).clamp(0.0, 1.0),
+                        ((cy - mon_y) as f64 / mon_h as f64).clamp(0.0, 1.0),
+                    )
+                })
+                .unwrap_or((0.5, 0.5));
             let rects = enumerate_monitor_window_rects(mon_x, mon_y, mon_w, mon_h);
             let preview_rgb = DynamicImage::ImageRgba8(rgba.clone()).to_rgb8();
             let preview_jpeg = encode_preview_jpeg(&preview_rgb)?;
@@ -396,6 +834,8 @@ pub async fn start_interactive_snip(
                 screenshot_data_url,
                 monitor_width: mon_w,
                 monitor_height: mon_h,
+                initial_cursor_x,
+                initial_cursor_y,
                 rects,
             };
             Ok((mon_x, mon_y, mon_w, mon_h, rgba, payload))
@@ -446,6 +886,7 @@ pub async fn start_interactive_snip(
             let _ = existing.emit("vk-snip-start", ());
             let _ = existing.show();
             let _ = existing.set_focus();
+            activate_snipper_foreground(&existing);
             existing
         } else {
             let win = match WebviewWindowBuilder::new(&app, "snipper", WebviewUrl::App("snipper.html".into()))
@@ -467,6 +908,7 @@ pub async fn start_interactive_snip(
             position_and_size_snipper_physical(&win, mon_x, mon_y, mon_w, mon_h);
             let _ = win.show();
             let _ = win.set_focus();
+            activate_snipper_foreground(&win);
             win
         };
         let _ = snipper;

@@ -10,6 +10,7 @@ interface DetectedWindowRect {
   pixelWidth: number;
   pixelHeight: number;
   title: string;
+  windowZ?: number;
 }
 
 interface InteractiveSnipPayload {
@@ -17,6 +18,8 @@ interface InteractiveSnipPayload {
   screenshotDataUrl: string;
   monitorWidth: number;
   monitorHeight: number;
+  initialCursorX?: number;
+  initialCursorY?: number;
   rects: DetectedWindowRect[];
 }
 
@@ -31,13 +34,86 @@ interface NormRect {
 const DRAG_THRESHOLD_PX = 6;
 const MIN_DRAG_PX = 12;
 
+function getCandidateRectsAtPoint(
+  rects: DetectedWindowRect[],
+  nx: number,
+  ny: number,
+): DetectedWindowRect[] {
+  let bestZ = Infinity;
+  for (const r of rects) {
+    if (nx >= r.x && nx <= r.x + r.width && ny >= r.y && ny <= r.y + r.height) {
+      const z = r.windowZ ?? 0;
+      if (z < bestZ) bestZ = z;
+    }
+  }
+  if (!Number.isFinite(bestZ)) return [];
+
+  const sameWindowHits = rects
+    .filter(
+      (r) =>
+        (r.windowZ ?? 0) === bestZ &&
+        nx >= r.x &&
+        nx <= r.x + r.width &&
+        ny >= r.y &&
+        ny <= r.y + r.height,
+    )
+    .sort((a, b) => a.width * a.height - b.width * b.height);
+
+  // 追加最底层整屏兜底，支持滚轮向上放大直到整个屏幕
+  const screenFallback = rects[rects.length - 1];
+  if (screenFallback && !sameWindowHits.includes(screenFallback)) {
+    sameWindowHits.push(screenFallback);
+  }
+  return sameWindowHits;
+}
+
+function hitTestElement(
+  rects: DetectedWindowRect[],
+  nx: number,
+  ny: number,
+  depthOffset = 0,
+): { rect: NormRect; totalLevels: number; clampedDepth: number } {
+  const candidates = getCandidateRectsAtPoint(rects, nx, ny);
+  if (candidates.length === 0) {
+    return {
+      rect: { x: 0, y: 0, width: 1, height: 1, title: '整个屏幕' },
+      totalLevels: 1,
+      clampedDepth: 0,
+    };
+  }
+  const clamped = Math.max(0, Math.min(candidates.length - 1, depthOffset));
+  const picked = candidates[clamped];
+  return {
+    rect: {
+      x: picked.x,
+      y: picked.y,
+      width: picked.width,
+      height: picked.height,
+      title: picked.title,
+    },
+    totalLevels: candidates.length,
+    clampedDepth: clamped,
+  };
+}
+
 export function SnipperOverlay() {
   const [payload, setPayload] = useState<InteractiveSnipPayload | null>(null);
   const [hoveredRect, setHoveredRect] = useState<NormRect | null>(null);
   const [dragRect, setDragRect] = useState<NormRect | null>(null);
-  const [submitting, setSubmitting] = useState(false);
 
+  const payloadRef = useRef<InteractiveSnipPayload | null>(null);
+  const submittingRef = useRef(false);
+  const hoveredRectRef = useRef<NormRect | null>(null);
   const dragRectRef = useRef<NormRect | null>(null);
+  const depthOffsetRef = useRef(0);
+  const lastCursorRef = useRef<{ clientX: number; clientY: number } | null>(null);
+
+  // 直接操纵 DOM Transform 实现 120fps 零延迟 1:1 跟随十字准星与全屏引导线
+  const guideHRef = useRef<HTMLDivElement | null>(null);
+  const guideVRef = useRef<HTMLDivElement | null>(null);
+  const reticleRef = useRef<HTMLDivElement | null>(null);
+  const coordHudRef = useRef<HTMLDivElement | null>(null);
+
   const downRef = useRef<{
     nx: number;
     ny: number;
@@ -46,56 +122,117 @@ export function SnipperOverlay() {
     isDragging: boolean;
   } | null>(null);
 
+  const setSubmittingSync = useCallback((next: boolean) => {
+    submittingRef.current = next;
+  }, []);
+
+  const updateHoveredRect = useCallback((next: NormRect | null) => {
+    hoveredRectRef.current = next;
+    setHoveredRect(next);
+  }, []);
+
   const updateDragRect = useCallback((next: NormRect | null) => {
     dragRectRef.current = next;
     setDragRect(next);
   }, []);
 
+  const positionCrosshairAt = useCallback((clientX: number, clientY: number) => {
+    lastCursorRef.current = { clientX, clientY };
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    if (guideHRef.current) {
+      guideHRef.current.style.opacity = '1';
+      guideHRef.current.style.transform = `translate3d(0, ${clientY}px, 0)`;
+    }
+    if (guideVRef.current) {
+      guideVRef.current.style.opacity = '1';
+      guideVRef.current.style.transform = `translate3d(${clientX}px, 0, 0)`;
+    }
+    if (reticleRef.current) {
+      reticleRef.current.style.opacity = '1';
+      reticleRef.current.style.transform = `translate3d(${clientX - 16}px, ${clientY - 16}px, 0)`;
+    }
+    if (coordHudRef.current) {
+      const p = payloadRef.current;
+      const monW = p?.monitorWidth ?? vw;
+      const monH = p?.monitorHeight ?? vh;
+      const px = Math.round((clientX / vw) * monW);
+      const py = Math.round((clientY / vh) * monH);
+      const offsetX = clientX > vw - 110 ? -96 : 16;
+      const offsetY = clientY > vh - 42 ? -30 : 16;
+      coordHudRef.current.style.opacity = '1';
+      coordHudRef.current.style.transform = `translate3d(${clientX + offsetX}px, ${clientY + offsetY}px, 0)`;
+      coordHudRef.current.textContent = `${px}, ${py}`;
+    }
+  }, []);
+
+  const toNorm = useCallback((clientX: number, clientY: number) => {
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    return {
+      nx: Math.max(0, Math.min(1, clientX / vw)),
+      ny: Math.max(0, Math.min(1, clientY / vh)),
+    };
+  }, []);
+
   const loadPayload = useCallback(async () => {
-    setSubmitting(false);
+    setSubmittingSync(false);
     updateDragRect(null);
-    setHoveredRect(null);
+    updateHoveredRect(null);
     downRef.current = null;
+    depthOffsetRef.current = 0;
     try {
       const data = await invoke<InteractiveSnipPayload | null>('get_pending_snip_payload');
       if (!data) {
+        payloadRef.current = null;
         setPayload(null);
         await invoke('cancel_interactive_snip').catch(() => {});
         return;
       }
+      payloadRef.current = data;
       setPayload(data);
+
+      // 首帧即根据真实鼠标坐标定位十字准星并自动高亮鼠标下方的 UI 元素
+      const initNx =
+        typeof data.initialCursorX === 'number' && Number.isFinite(data.initialCursorX)
+          ? Math.max(0, Math.min(1, data.initialCursorX))
+          : 0.5;
+      const initNy =
+        typeof data.initialCursorY === 'number' && Number.isFinite(data.initialCursorY)
+          ? Math.max(0, Math.min(1, data.initialCursorY))
+          : 0.5;
+      const initX = initNx * Math.max(1, window.innerWidth);
+      const initY = initNy * Math.max(1, window.innerHeight);
+      requestAnimationFrame(() => {
+        positionCrosshairAt(initX, initY);
+      });
       if (data.rects.length > 0) {
-        const fallback = data.rects[data.rects.length - 1];
-        setHoveredRect({
-          x: fallback.x,
-          y: fallback.y,
-          width: fallback.width,
-          height: fallback.height,
-          title: fallback.title,
-        });
+        const hit = hitTestElement(data.rects, initNx, initNy, 0);
+        updateHoveredRect(hit.rect);
       }
     } catch {
+      payloadRef.current = null;
       setPayload(null);
       await invoke('cancel_interactive_snip').catch(() => {});
     }
-  }, [updateDragRect]);
+  }, [positionCrosshairAt, setSubmittingSync, updateDragRect, updateHoveredRect]);
 
   const handleCancel = useCallback(async () => {
-    if (submitting) return;
-    setSubmitting(true);
+    if (submittingRef.current) return;
+    setSubmittingSync(true);
     downRef.current = null;
     updateDragRect(null);
     try {
       await invoke('cancel_interactive_snip');
     } catch {
-      setSubmitting(false);
+      setSubmittingSync(false);
     }
-  }, [submitting, updateDragRect]);
+  }, [setSubmittingSync, updateDragRect]);
 
   const handleConfirm = useCallback(
     async (rect: NormRect) => {
-      if (submitting) return;
-      setSubmitting(true);
+      if (submittingRef.current) return;
+      setSubmittingSync(true);
       downRef.current = null;
       try {
         await invoke('confirm_interactive_snip', {
@@ -108,11 +245,11 @@ export function SnipperOverlay() {
         try {
           await invoke('cancel_interactive_snip');
         } catch {
-          setSubmitting(false);
+          setSubmittingSync(false);
         }
       }
     },
-    [submitting],
+    [setSubmittingSync],
   );
 
   useEffect(() => {
@@ -133,44 +270,93 @@ export function SnipperOverlay() {
     };
   }, [loadPayload]);
 
+  // 全局监听 pointermove + mousemove + wheel + Escape，确保无论窗口初始焦点态如何都能 1:1 实时跟随与识别元素
   useEffect(() => {
+    const handleMoveClient = (clientX: number, clientY: number) => {
+      positionCrosshairAt(clientX, clientY);
+      if (submittingRef.current || !payloadRef.current) return;
+
+      const { nx, ny } = toNorm(clientX, clientY);
+      const down = downRef.current;
+      if (down) {
+        const dist = Math.hypot(clientX - down.clientX, clientY - down.clientY);
+        if (down.isDragging || dist >= DRAG_THRESHOLD_PX) {
+          down.isDragging = true;
+          const x = Math.min(down.nx, nx);
+          const y = Math.min(down.ny, ny);
+          const width = Math.abs(nx - down.nx);
+          const height = Math.abs(ny - down.ny);
+          updateDragRect({ x, y, width, height });
+        }
+        return;
+      }
+
+      depthOffsetRef.current = 0;
+      const hit = hitTestElement(payloadRef.current.rects, nx, ny, 0);
+      const prev = hoveredRectRef.current;
+      if (
+        !prev ||
+        Math.abs(prev.x - hit.rect.x) > 0.0005 ||
+        Math.abs(prev.y - hit.rect.y) > 0.0005 ||
+        Math.abs(prev.width - hit.rect.width) > 0.0005 ||
+        Math.abs(prev.height - hit.rect.height) > 0.0005
+      ) {
+        updateHoveredRect(hit.rect);
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      handleMoveClient(e.clientX, e.clientY);
+    };
+    const onMouseMove = (e: MouseEvent) => {
+      const last = lastCursorRef.current;
+      if (last && last.clientX === e.clientX && last.clientY === e.clientY) return;
+      handleMoveClient(e.clientX, e.clientY);
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (submittingRef.current || !payloadRef.current || downRef.current?.isDragging) return;
+      const cur = lastCursorRef.current;
+      if (!cur) return;
+      e.preventDefault();
+      const { nx, ny } = toNorm(cur.clientX, cur.clientY);
+      const delta = e.deltaY < 0 ? 1 : -1;
+      const hit = hitTestElement(
+        payloadRef.current.rects,
+        nx,
+        ny,
+        depthOffsetRef.current + delta,
+      );
+      depthOffsetRef.current = hit.clampedDepth;
+      updateHoveredRect(hit.rect);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         void handleCancel();
       }
     };
+
+    window.addEventListener('pointermove', onPointerMove, true);
+    window.addEventListener('mousemove', onMouseMove, true);
+    window.addEventListener('wheel', onWheel, { passive: false, capture: true });
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [handleCancel]);
-
-  const hitTestWindow = (nx: number, ny: number): NormRect | null => {
-    if (!payload) return null;
-    for (const r of payload.rects) {
-      if (nx >= r.x && nx <= r.x + r.width && ny >= r.y && ny <= r.y + r.height) {
-        return { x: r.x, y: r.y, width: r.width, height: r.height, title: r.title };
-      }
-    }
-    return { x: 0, y: 0, width: 1, height: 1, title: '整个屏幕' };
-  };
-
-  const toNorm = (clientX: number, clientY: number) => {
-    const vw = Math.max(1, window.innerWidth);
-    const vh = Math.max(1, window.innerHeight);
-    return {
-      nx: Math.max(0, Math.min(1, clientX / vw)),
-      ny: Math.max(0, Math.min(1, clientY / vh)),
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove, true);
+      window.removeEventListener('mousemove', onMouseMove, true);
+      window.removeEventListener('wheel', onWheel, true);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
-  };
+  }, [handleCancel, positionCrosshairAt, toNorm, updateDragRect, updateHoveredRect]);
 
   const handlePointerDown = (e: React.PointerEvent) => {
-    if (submitting) return;
+    if (submittingRef.current) return;
     if (e.button === 2) {
       e.preventDefault();
       void handleCancel();
       return;
     }
     if (e.button !== 0) return;
+    positionCrosshairAt(e.clientX, e.clientY);
     e.currentTarget.setPointerCapture(e.pointerId);
     const { nx, ny } = toNorm(e.clientX, e.clientY);
     downRef.current = {
@@ -182,27 +368,8 @@ export function SnipperOverlay() {
     };
   };
 
-  const handlePointerMove = (e: React.PointerEvent) => {
-    if (submitting || !payload) return;
-    const { nx, ny } = toNorm(e.clientX, e.clientY);
-    const down = downRef.current;
-    if (down) {
-      const dist = Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY);
-      if (down.isDragging || dist >= DRAG_THRESHOLD_PX) {
-        down.isDragging = true;
-        const x = Math.min(down.nx, nx);
-        const y = Math.min(down.ny, ny);
-        const width = Math.abs(nx - down.nx);
-        const height = Math.abs(ny - down.ny);
-        updateDragRect({ x, y, width, height });
-      }
-      return;
-    }
-    setHoveredRect(hitTestWindow(nx, ny));
-  };
-
   const handlePointerUp = (e: React.PointerEvent) => {
-    if (submitting || e.button !== 0) return;
+    if (submittingRef.current || e.button !== 0) return;
     const down = downRef.current;
     downRef.current = null;
     if (!down) return;
@@ -221,9 +388,16 @@ export function SnipperOverlay() {
       return;
     }
 
-    // 单击（未拖拽）：直接选定当前自动框选的窗口/元素
+    // 单击（未拖拽）：直接选定当前自动识别高亮的元素或窗口
     const { nx, ny } = toNorm(e.clientX, e.clientY);
-    const picked = hoveredRect ?? hitTestWindow(nx, ny) ?? { x: 0, y: 0, width: 1, height: 1 };
+    const picked =
+      hoveredRectRef.current ??
+      (payloadRef.current ? hitTestElement(payloadRef.current.rects, nx, ny, 0).rect : null) ?? {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+      };
     void handleConfirm(picked);
   };
 
@@ -237,9 +411,8 @@ export function SnipperOverlay() {
   return (
     <div
       className="fixed inset-0 overflow-hidden select-none"
-      style={{ cursor: 'crosshair', background: '#000' }}
+      style={{ cursor: 'none', background: '#000' }}
       onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -271,14 +444,15 @@ export function SnipperOverlay() {
             boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.42)',
             border: '2px solid #0A84FF',
             borderRadius: dragRect ? '2px' : '6px',
+            transition: dragRect ? 'none' : 'left 65ms ease-out, top 65ms ease-out, width 65ms ease-out, height 65ms ease-out',
           }}
         >
           <div
-            className="absolute left-0 px-2 py-0.5 rounded-md text-[11px] font-mono font-medium text-white whitespace-nowrap max-w-[360px] truncate shadow-md"
+            className="absolute left-0 px-2 py-0.5 rounded-md text-[11px] font-mono font-medium text-white whitespace-nowrap max-w-[380px] truncate shadow-md"
             style={{
               top: hudInside ? 8 : -28,
               left: hudInside ? 8 : 0,
-              background: 'rgba(20, 20, 24, 0.84)',
+              background: 'rgba(20, 20, 24, 0.86)',
               backdropFilter: 'blur(12px)',
             }}
           >
@@ -293,16 +467,75 @@ export function SnipperOverlay() {
         />
       )}
 
+      {/* 1:1 实时跟随全屏十字引导线（横向与纵向） */}
+      <div
+        ref={guideHRef}
+        className="fixed left-0 top-0 w-full pointer-events-none"
+        style={{
+          height: '1px',
+          opacity: 0,
+          background: 'rgba(255, 255, 255, 0.55)',
+          boxShadow: '0 0 2px rgba(0, 0, 0, 0.85)',
+          willChange: 'transform',
+        }}
+      />
+      <div
+        ref={guideVRef}
+        className="fixed left-0 top-0 h-full pointer-events-none"
+        style={{
+          width: '1px',
+          opacity: 0,
+          background: 'rgba(255, 255, 255, 0.55)',
+          boxShadow: '0 0 2px rgba(0, 0, 0, 0.85)',
+          willChange: 'transform',
+        }}
+      />
+
+      {/* 高对比度自定义 ➕ 十字准星（黑描边 + 白内芯 + 蓝中心点，黑白屏皆清晰可见） */}
+      <div
+        ref={reticleRef}
+        className="fixed left-0 top-0 w-8 h-8 pointer-events-none z-30"
+        style={{ opacity: 0, willChange: 'transform' }}
+      >
+        <svg viewBox="0 0 32 32" className="w-8 h-8 overflow-visible" aria-hidden="true">
+          <g stroke="rgba(0,0,0,0.88)" strokeWidth="4" strokeLinecap="round">
+            <line x1="16" y1="2" x2="16" y2="11" />
+            <line x1="16" y1="21" x2="16" y2="30" />
+            <line x1="2" y1="16" x2="11" y2="16" />
+            <line x1="21" y1="16" x2="30" y2="16" />
+          </g>
+          <g stroke="#ffffff" strokeWidth="2" strokeLinecap="round">
+            <line x1="16" y1="2" x2="16" y2="11" />
+            <line x1="16" y1="21" x2="16" y2="30" />
+            <line x1="2" y1="16" x2="11" y2="16" />
+            <line x1="21" y1="16" x2="30" y2="16" />
+          </g>
+          <circle cx="16" cy="16" r="2.2" fill="#0A84FF" stroke="#ffffff" strokeWidth="1" />
+        </svg>
+      </div>
+
+      {/* 准星旁轻量物理坐标提示 */}
+      <div
+        ref={coordHudRef}
+        className="fixed left-0 top-0 px-1.5 py-0.5 rounded text-[10px] font-mono text-white pointer-events-none z-30 whitespace-nowrap"
+        style={{
+          opacity: 0,
+          background: 'rgba(18, 18, 22, 0.78)',
+          border: '1px solid rgba(255, 255, 255, 0.16)',
+          willChange: 'transform',
+        }}
+      />
+
       {/* 顶部居中轻量操作提示胶囊 */}
       <div
-        className="fixed top-4 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full text-xs font-medium text-white pointer-events-none shadow-lg"
+        className="fixed top-4 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full text-xs font-medium text-white pointer-events-none shadow-lg z-20"
         style={{
           background: 'rgba(20, 20, 24, 0.78)',
           backdropFilter: 'blur(14px)',
           border: '1px solid rgba(255, 255, 255, 0.16)',
         }}
       >
-        单击选定高亮窗口 · 按住拖拽自由截屏 · 右键 / Esc 取消
+        单击选定高亮元素 · 滚轮切换父子层级 · 按住拖拽自由截屏 · 右键 / Esc 取消
       </div>
     </div>
   );

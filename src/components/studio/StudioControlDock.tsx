@@ -25,6 +25,7 @@ interface StudioControlDockProps {
   liveTranslateEnabled: boolean;
   recordingStatus: 'idle' | 'starting' | 'recording' | 'paused';
   retranscribingSessionId: string | null;
+  isFinalizingActive?: boolean;
   importingAudio: boolean;
   summarizingSessionId: string | null;
   sttReady: boolean;
@@ -48,6 +49,7 @@ export function StudioControlDock({
   liveTranslateEnabled,
   recordingStatus,
   retranscribingSessionId,
+  isFinalizingActive = false,
   importingAudio,
   summarizingSessionId,
   sttReady,
@@ -86,6 +88,7 @@ export function StudioControlDock({
   const retranscribeDisabled =
     !activeSession ||
     recordingStatus !== 'idle' ||
+    isFinalizingActive ||
     importingAudio ||
     isAnyRetranscribing ||
     isSummarizingCurrent ||
@@ -95,7 +98,9 @@ export function StudioControlDock({
     ? '暂无可重新转写的录音'
     : recordingStatus !== 'idle'
       ? '请先停止录音后再重新转写'
-      : importingAudio
+      : isFinalizingActive
+        ? '正在后台完成尾句精修与翻译，稍候即可重新转写'
+        : importingAudio
         ? '正在导入音频文件，请稍候'
         : isAnyRetranscribing
           ? '正在重新转写，请稍候'
@@ -315,13 +320,19 @@ export function StudioControlDock({
         </button>
         <button
           type="button"
-          disabled={!activeSession || recordingStatus !== 'idle'}
+          disabled={
+            !activeSession ||
+            recordingStatus !== 'idle' ||
+            (isFinalizingActive && !activeSession?.summaryMarkdown)
+          }
           title={
             !activeSession
               ? '暂无录音'
               : recordingStatus !== 'idle'
                 ? '停止录音后可用'
-                : undefined
+                : isFinalizingActive && !activeSession?.summaryMarkdown
+                  ? '正在后台完成尾句精修与翻译，稍候即可总结'
+                  : undefined
           }
           onClick={onSummaryOrPdf}
           className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1 disabled:opacity-40 whitespace-nowrap shrink-0"

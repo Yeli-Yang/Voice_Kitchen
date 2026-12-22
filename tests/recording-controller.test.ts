@@ -42,9 +42,11 @@ vi.mock('../src/services/ai/ai-client', async (importOriginal) => {
 
 import {
   pauseRecordingSession,
+  retranslateEditedSegment,
   resumeRecordingSession,
   startRecordingSession,
   stopRecordingSession,
+  waitForSessionFinalization,
 } from '../src/services/recording-controller';
 
 describe('recording-controller lifecycle & retranslation regression guards', () => {
@@ -95,6 +97,7 @@ describe('recording-controller lifecycle & retranslation regression guards', () 
     if (useRuntimeStore.getState().recordingStatus !== 'idle') {
       await stopRecordingSession();
     }
+    await waitForSessionFinalization();
   });
 
   it('[P1-8] propagates pauseCapture error without moving status to paused', async () => {
@@ -216,11 +219,47 @@ describe('recording-controller lifecycle & retranslation regression guards', () 
 
     await stopRecordingSession();
 
-    expect(retranslateFinished).toBe(true);
+    // 停录后立刻切换为 idle，不阻塞按钮等待后台精修与翻译
     expect(useRuntimeStore.getState().recordingStatus).toBe('idle');
+    await waitForSessionFinalization(sessionId);
+
+    expect(retranslateFinished).toBe(true);
+    expect(useRuntimeStore.getState().finalizingSessionIds).not.toContain(sessionId);
     const finalSegs = useAppStore.getState().sessions.find((s) => s.id === sessionId)!.segments;
     expect(finalSegs.find((s) => s.id === 'tail-1')?.translation).toBe('你好世界');
     expect(finalSegs.find((s) => s.id === 'tail-echo')?.translation).toBeUndefined();
     expect(finalSegs.find((s) => s.id === 'tail-echo')?.pendingTranslation).toBe(false);
+  });
+
+  it('re-translates a manually edited segment after recording stops', async () => {
+    await startRecordingSession();
+    const sessionId = useRuntimeStore.getState().recordingSessionId!;
+    useAppStore.getState().appendSegment(sessionId, {
+      id: 'edit-1',
+      speakerId: 'remote',
+      speakerLabel: '对方',
+      speakerRole: 'remote',
+      startMs: 1000,
+      endMs: 2000,
+      text: 'Wrong transcript',
+      translation: '错误译文',
+      pendingTranslation: false,
+    });
+    await stopRecordingSession();
+    await waitForSessionFinalization(sessionId);
+
+    mocks.translateTextStreamWithAi.mockImplementationOnce(async () => '更新后的正确译文');
+    useAppStore.getState().updateSegmentText(sessionId, 'edit-1', 'Updated transcript', '错误译文');
+    const queued = retranslateEditedSegment(sessionId, 'edit-1', { hadPreviousTranslation: true });
+    expect(queued).toBe(true);
+
+    await vi.waitFor(() => {
+      const seg = useAppStore
+        .getState()
+        .sessions.find((s) => s.id === sessionId)
+        ?.segments.find((item) => item.id === 'edit-1');
+      expect(seg?.translation).toBe('更新后的正确译文');
+      expect(seg?.pendingTranslation).toBe(false);
+    });
   });
 });

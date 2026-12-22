@@ -285,6 +285,7 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
       'general-meeting',
       'tech-support',
       'eli5-simple',
+      'unresolved-investigate-prompt',
     ]);
 
     // Modify builtin template

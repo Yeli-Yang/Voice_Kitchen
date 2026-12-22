@@ -187,6 +187,7 @@ interface AppState {
     expectedTexts?: Record<string, string>,
   ) => void;
   updateSegmentTranslation: (sessionId: string, segmentId: string, translation: string) => void;
+  setSegmentPendingTranslation: (sessionId: string, segmentId: string, pending: boolean) => void;
   clearSegmentPendingTranslation: (
     sessionId: string,
     segmentId: string,
@@ -813,6 +814,19 @@ export const useAppStore = create<AppState>()(
                   ...s,
                   segments: s.segments.map((seg) =>
                     seg.id === segmentId ? { ...seg, translation, pendingTranslation: false } : seg,
+                  ),
+                }
+              : s,
+          ),
+        })),
+      setSegmentPendingTranslation: (sessionId, segmentId, pending) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  segments: s.segments.map((seg) =>
+                    seg.id === segmentId ? { ...seg, pendingTranslation: pending } : seg,
                   ),
                 }
               : s,

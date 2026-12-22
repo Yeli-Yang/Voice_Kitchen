@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowDown, Camera, Edit3, Mic, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { ArrowDown, Camera, Edit3, Loader2, Mic, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import {
   resolvePrimaryAiDisplay,
   resolvePrimarySttDisplay,
@@ -19,6 +19,7 @@ import {
 import {
   RECORDING_LIMIT_WARNING_MS,
   retranscribeSession,
+  retranslateEditedSegment,
   startRecordingSession,
   stopRecordingSession,
   updateRecordingCaptureChannels,
@@ -129,6 +130,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
   const interimSegments = useRuntimeStore((s) => s.interimSegments);
   const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
+  const finalizingSessionIds = useRuntimeStore((s) => s.finalizingSessionIds);
   const importingAudio = useRuntimeStore((s) => s.importingAudio);
   const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
   const pipelineMessage = useRuntimeStore((s) => s.pipelineMessage);
@@ -484,6 +486,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         aiDisplay={aiDisplay}
         recordingStatus={recordingStatus}
         retranscribingSessionId={retranscribingSessionId}
+        isFinalizingActive={Boolean(activeSession && finalizingSessionIds.includes(activeSession.id))}
         importingAudio={importingAudio}
         sourceLanguage={settings.sourceLanguage}
         targetLanguage={settings.targetLanguage}
@@ -887,6 +890,8 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                         e.preventDefault();
                         const nextText = textDraft.trim();
                         if (!nextText) return;
+                        const prevText = seg.text.trim();
+                        const prevTrans = (seg.translation ?? '').trim();
                         const nextTrans = translationDraft.trim();
                         updateSegmentText(
                           activeSession.id,
@@ -896,7 +901,14 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                         );
                         void persistSessionById(activeSession.id, bridge).catch(() => {});
                         setEditingTextSegmentId(null);
-                        setStatusNotice('已保存字幕修改');
+                        const shouldRetranslate =
+                          nextText !== prevText && nextTrans === prevTrans;
+                        const queued = shouldRetranslate
+                          ? retranslateEditedSegment(activeSession.id, seg.id, {
+                              hadPreviousTranslation: Boolean(prevTrans),
+                            })
+                          : false;
+                        setStatusNotice(queued ? '已保存字幕修改，正在重新翻译…' : '已保存字幕修改');
                       }}
                     >
                       <textarea
@@ -943,10 +955,25 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
                       <p className="text-sm leading-relaxed">{seg.text}</p>
                       {seg.translation && (
                         <p
-                          className="mt-1.5 text-xs leading-relaxed pl-2.5 border-l-2"
+                          className="mt-1.5 text-xs leading-relaxed pl-2.5 border-l-2 flex items-start gap-1.5"
                           style={{ borderColor: 'var(--vk-indigo)', color: 'var(--vk-text-secondary)' }}
                         >
-                          {seg.translation}
+                          <span className="flex-1">{seg.translation}</span>
+                          {seg.pendingTranslation && (
+                            <Loader2
+                              className="w-3 h-3 animate-spin shrink-0 mt-0.5 opacity-70"
+                              style={{ color: 'var(--vk-indigo)' }}
+                            />
+                          )}
+                        </p>
+                      )}
+                      {!seg.translation && seg.pendingTranslation && (
+                        <p
+                          className="mt-1.5 text-xs leading-relaxed pl-2.5 border-l-2 inline-flex items-center gap-1.5 opacity-75"
+                          style={{ borderColor: 'var(--vk-indigo)', color: 'var(--vk-text-tertiary)' }}
+                        >
+                          <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                          <span>正在翻译…</span>
                         </p>
                       )}
                     </>
@@ -1111,6 +1138,7 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         liveTranslateEnabled={settings.liveTranslateEnabled}
         recordingStatus={recordingStatus}
         retranscribingSessionId={retranscribingSessionId}
+        isFinalizingActive={Boolean(activeSession && finalizingSessionIds.includes(activeSession.id))}
         importingAudio={importingAudio}
         summarizingSessionId={summarizingSessionId}
         sttReady={caps.sttReady}
