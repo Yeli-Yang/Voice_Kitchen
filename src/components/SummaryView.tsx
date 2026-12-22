@@ -63,6 +63,7 @@ export function SummaryView() {
   const summarizingError = useRuntimeStore((s) => s.summarizingError);
   const setSummarizingState = useRuntimeStore((s) => s.setSummarizingState);
   const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
+  const finalizingSessionIds = useRuntimeStore((s) => s.finalizingSessionIds);
   const importingAudio = useRuntimeStore((s) => s.importingAudio);
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
   const recordingSessionId = useRuntimeStore((s) => s.recordingSessionId);
@@ -217,13 +218,18 @@ export function SummaryView() {
     [activeSession?.summaryMarkdown],
   );
 
+  const isFinalizingCurrent = Boolean(
+    activeSession && finalizingSessionIds.includes(activeSession.id),
+  );
   const generateDisabledReason = !activeSession
     ? '请先选择一条录音会话'
     : !activeTemplate
       ? '请先在「模板管理」创建或恢复模板'
       : recordingStatus !== 'idle'
         ? '请先停止录音后再生成总结'
-        : importingAudio
+        : isFinalizingCurrent
+          ? '正在后台完成尾句精修与翻译，几秒后即可生成总结'
+          : importingAudio
           ? '正在导入音频文件，完成后可生成总结'
           : retranscribingSessionId
             ? '正在重新转写，完成后可生成总结'
@@ -654,6 +660,7 @@ export function SummaryView() {
                     isBusyAny ||
                     !hasHttpModel ||
                     recordingStatus !== 'idle' ||
+                    isFinalizingCurrent ||
                     importingAudio ||
                     Boolean(retranscribingSessionId)
                   }
@@ -671,7 +678,9 @@ export function SummaryView() {
                   )}
                   {recordingStatus !== 'idle'
                     ? '停止录音后可总结'
-                    : importingAudio
+                    : isFinalizingCurrent
+                      ? '收尾翻译中…'
+                      : importingAudio
                       ? '导入中…'
                       : retranscribingSessionId
                         ? '转写中…'

@@ -296,7 +296,7 @@ export function TemplatesView() {
             <LayoutTemplate className="w-10 h-10 opacity-30" />
             <div className="text-sm font-medium">当前没有任何总结模板</div>
             <p className="text-xs max-w-sm" style={{ color: 'var(--vk-text-secondary)' }}>
-              您可以新建自定义模板，或一键恢复内置默认模板（通用会议 / 技术支持 / ELI5）。
+              您可以新建自定义模板，或一键恢复内置默认模板（通用会议 / 技术支持 / ELI5 / 疑难排查 Prompt）。
             </p>
             <div className="flex items-center gap-2 mt-1">
               <button

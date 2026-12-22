@@ -242,13 +242,14 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(md).toContain('Let us confirm the cross-platform release progress today.');
   });
 
-  it('includes the 3 builtin templates (通用会议, 技术支持 & ELI5) with exact required sections', () => {
+  it('includes the 4 builtin templates (通用会议, 技术支持, ELI5 & 疑难排查 Prompt) with exact required sections', () => {
     expect(BUILTIN_TEMPLATES.map((t) => t.id)).toEqual([
       'general-meeting',
       'tech-support',
       'eli5-simple',
+      'unresolved-investigate-prompt',
     ]);
-    const [meeting, support, eli5] = BUILTIN_TEMPLATES;
+    const [meeting, support, eli5, investigate] = BUILTIN_TEMPLATES;
 
     expect(meeting.name).toBe('通用会议');
     expect(meeting.prompt).toContain('1. 核心结论');
@@ -283,6 +284,15 @@ describe('Voice Kitchen Domain & Registry Guarantees', () => {
     expect(eli5.prompt).toContain('4. 听不懂的黑话翻译');
     expect(eli5.prompt).toContain('5. 接下来要干嘛');
     expect(eli5.prompt).not.toContain('{{content}}');
+
+    expect(investigate.name).toBe('疑难排查 Prompt');
+    expect(investigate.isBuiltin).toBe(true);
+    expect(investigate.prompt).toContain('一、会议背景与已知线索');
+    expect(investigate.prompt).toContain('二、待排查的未解决问题清单');
+    expect(investigate.prompt).toContain('公开参考资料（联网检索）');
+    expect(investigate.prompt).toContain('需要内部数据库重点核查');
+    expect(investigate.prompt).toContain('三、请你按以下格式输出排查结果');
+    expect(investigate.prompt).not.toContain('{{content}}');
   });
 
   it('provides azure-china metadata, builds dynamic region URLs, and detects quiet mic audio', () => {

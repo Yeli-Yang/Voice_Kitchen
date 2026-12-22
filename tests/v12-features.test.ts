@@ -346,14 +346,20 @@ describe('v1.2 Updater & Azure Streaming', () => {
       'tech-support',
       'custom-123',
       'eli5-simple',
+      'unresolved-investigate-prompt',
     ]);
     expect(merged.find((t) => t.id === 'general-meeting')?.name).toBe('用户改过的会议模板');
     expect(merged.find((t) => t.id === 'eli5-simple')?.name).toBe('ELI5');
+    expect(merged.find((t) => t.id === 'unresolved-investigate-prompt')?.name).toBe('疑难排查 Prompt');
     const migratedCustom = merged.find((t) => t.id === 'custom-123');
     expect(migratedCustom?.prompt).toBe('你是周报助手\n\n请输出本周进展与下周计划。');
     expect(migratedCustom?.prompt).not.toContain('{{content}}');
 
     const mergedWithDeleted = mergePersistedTemplates([editedMeeting], true, ['tech-support']);
-    expect(mergedWithDeleted.map((t) => t.id)).toEqual(['general-meeting', 'eli5-simple']);
+    expect(mergedWithDeleted.map((t) => t.id)).toEqual([
+      'general-meeting',
+      'eli5-simple',
+      'unresolved-investigate-prompt',
+    ]);
   });
 });

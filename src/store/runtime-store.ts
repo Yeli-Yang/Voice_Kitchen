@@ -33,6 +33,9 @@ interface RuntimeState {
   setPipelineStatus: (message: string | null, error?: string | null) => void;
   retranscribingSessionId: string | null;
   setRetranscribingSessionId: (sessionId: string | null) => void;
+  finalizingSessionIds: string[];
+  addFinalizingSession: (sessionId: string) => void;
+  removeFinalizingSession: (sessionId: string) => void;
   importingAudio: boolean;
   setImportingAudio: (importing: boolean) => void;
   summarizingSessionId: string | null;
@@ -98,6 +101,17 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
     })),
   retranscribingSessionId: null,
   setRetranscribingSessionId: (retranscribingSessionId) => set({ retranscribingSessionId }),
+  finalizingSessionIds: [],
+  addFinalizingSession: (sessionId) =>
+    set((state) => ({
+      finalizingSessionIds: state.finalizingSessionIds.includes(sessionId)
+        ? state.finalizingSessionIds
+        : [...state.finalizingSessionIds, sessionId],
+    })),
+  removeFinalizingSession: (sessionId) =>
+    set((state) => ({
+      finalizingSessionIds: state.finalizingSessionIds.filter((id) => id !== sessionId),
+    })),
   importingAudio: false,
   setImportingAudio: (importingAudio) => set({ importingAudio }),
   summarizingSessionId: null,
@@ -143,6 +157,7 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
       micLevel: 0,
       sysLevel: 0,
       interimSegments: {},
+      finalizingSessionIds: [],
       importingAudio: false,
       pipelineMessage: null,
     }),

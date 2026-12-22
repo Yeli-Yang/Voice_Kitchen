@@ -71,6 +71,10 @@ interface TranslateJob {
   segmentId: string;
   text: string;
   startMs: number;
+  /** 允许覆盖 userEdited 片段（仅由用户手动修改原文触发重译时开启） */
+  allowUserEdited?: boolean;
+  /** 即使全局实时翻译开关处于关闭态也强制执行（如录后编辑已有译文的片段） */
+  force?: boolean;
 }
 
 let mcpPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -273,6 +277,7 @@ function enqueueRefinedRetranslations(
 
 const chunkQueue: PlatformAudioChunkEvent[] = [];
 let activeSttWorkers = 0;
+const activeSttBySession = new Map<string, number>();
 const COALESCE_TRIGGER_CHUNKS = 16;
 const MAX_PENDING_CHUNKS = 48;
 const MAX_COALESCED_CHUNK_MS = 25_000;
@@ -282,11 +287,14 @@ const translateCoalesceTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const translateCoalesceJobs = new Map<string, TranslateJob>();
 const lastTranslatedSourceBySeg = new Map<string, string>();
 let activeTranslateWorkers = 0;
+const activeTranslateBySession = new Map<string, number>();
 const MAX_CONCURRENT_TRANSLATE = 3;
 const MAX_PENDING_TRANSLATIONS = 24;
 const TRANSLATE_COALESCE_MS = 240;
 
 const drainWaiters: Array<() => void> = [];
+const sessionDrainWaiters = new Map<string, Array<() => void>>();
+const finalizingPromises = new Map<string, Promise<void>>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function clearMcpPollTimer(): void {
@@ -306,7 +314,28 @@ function getSttConcurrency(): number {
   return 4;
 }
 
-function notifyDrainIfIdle(): void {
+function hasPendingWorkForSession(sessionId: string): boolean {
+  if ((activeSttBySession.get(sessionId) ?? 0) > 0) return true;
+  if ((activeTranslateBySession.get(sessionId) ?? 0) > 0) return true;
+  if (chunkQueue.some((c) => c.sessionId === sessionId)) return true;
+  if (translateQueue.some((j) => j.sessionId === sessionId)) return true;
+  const prefix = `${sessionId}:`;
+  for (const key of translateCoalesceTimers.keys()) {
+    if (key.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+function notifyDrainIfIdle(sessionId?: string): void {
+  if (sessionId && !hasPendingWorkForSession(sessionId)) {
+    const waiters = sessionDrainWaiters.get(sessionId);
+    if (waiters) {
+      sessionDrainWaiters.delete(sessionId);
+      while (waiters.length > 0) {
+        waiters.shift()?.();
+      }
+    }
+  }
   if (
     chunkQueue.length === 0 &&
     activeSttWorkers === 0 &&
@@ -320,8 +349,10 @@ function notifyDrainIfIdle(): void {
   }
 }
 
-function flushCoalescedTranslateJobs(): void {
-  for (const [key, timer] of translateCoalesceTimers.entries()) {
+function flushCoalescedTranslateJobs(sessionId?: string): void {
+  const prefix = sessionId ? `${sessionId}:` : null;
+  for (const [key, timer] of Array.from(translateCoalesceTimers.entries())) {
+    if (prefix && !key.startsWith(prefix)) continue;
     clearTimeout(timer);
     translateCoalesceTimers.delete(key);
     const job = translateCoalesceJobs.get(key);
@@ -332,15 +363,9 @@ function flushCoalescedTranslateJobs(): void {
   }
 }
 
-async function waitForChunkQueueDrain(timeoutMs = 25000): Promise<void> {
-  flushCoalescedTranslateJobs();
-  if (
-    chunkQueue.length === 0 &&
-    activeSttWorkers === 0 &&
-    translateQueue.length === 0 &&
-    translateCoalesceTimers.size === 0 &&
-    activeTranslateWorkers === 0
-  ) {
+async function waitForSessionQueueDrain(sessionId: string, timeoutMs = 25000): Promise<void> {
+  flushCoalescedTranslateJobs(sessionId);
+  if (!hasPendingWorkForSession(sessionId)) {
     return;
   }
   await new Promise<void>((resolve) => {
@@ -352,8 +377,24 @@ async function waitForChunkQueueDrain(timeoutMs = 25000): Promise<void> {
       resolve();
     };
     const timer = setTimeout(done, timeoutMs);
-    drainWaiters.push(done);
+    const list = sessionDrainWaiters.get(sessionId) ?? [];
+    list.push(done);
+    sessionDrainWaiters.set(sessionId, list);
   });
+}
+
+/**
+ * 等待指定会话（或所有后台收尾会话）的停录后尾句识别、慢轨精修与翻译完成。
+ */
+export async function waitForSessionFinalization(sessionId?: string): Promise<void> {
+  if (sessionId) {
+    const p = finalizingPromises.get(sessionId);
+    if (p) await p;
+    return;
+  }
+  if (finalizingPromises.size > 0) {
+    await Promise.all(Array.from(finalizingPromises.values()));
+  }
 }
 
 function schedulePersistSession(sessionId: string): void {
@@ -528,10 +569,14 @@ function pumpChunkWorkers(): void {
     const next = chunkQueue.shift();
     if (!next) break;
     activeSttWorkers += 1;
+    activeSttBySession.set(next.sessionId, (activeSttBySession.get(next.sessionId) ?? 0) + 1);
     void processAudioChunk(next).finally(() => {
       activeSttWorkers -= 1;
+      const left = (activeSttBySession.get(next.sessionId) ?? 1) - 1;
+      if (left <= 0) activeSttBySession.delete(next.sessionId);
+      else activeSttBySession.set(next.sessionId, left);
       pumpChunkWorkers();
-      notifyDrainIfIdle();
+      notifyDrainIfIdle(next.sessionId);
     });
   }
 }
@@ -616,10 +661,17 @@ function pumpTranslateWorkers(): void {
     const job = translateQueue.shift();
     if (!job) break;
     activeTranslateWorkers += 1;
+    activeTranslateBySession.set(
+      job.sessionId,
+      (activeTranslateBySession.get(job.sessionId) ?? 0) + 1,
+    );
     void processTranslateJob(job).finally(() => {
       activeTranslateWorkers -= 1;
+      const left = (activeTranslateBySession.get(job.sessionId) ?? 1) - 1;
+      if (left <= 0) activeTranslateBySession.delete(job.sessionId);
+      else activeTranslateBySession.set(job.sessionId, left);
       pumpTranslateWorkers();
-      notifyDrainIfIdle();
+      notifyDrainIfIdle(job.sessionId);
     });
   }
 }
@@ -743,7 +795,8 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
   const isJobStillValid = (): boolean => {
     const latestSession = useAppStore.getState().sessions.find((s) => s.id === job.sessionId);
     const latestSeg = latestSession?.segments.find((s) => s.id === job.segmentId);
-    if (!latestSeg || latestSeg.userEdited === true) return false;
+    if (!latestSeg) return false;
+    if (latestSeg.userEdited === true && !job.allowUserEdited) return false;
     return latestSeg.text.trim() === expectedText;
   };
   const hasNewerQueued = (): boolean =>
@@ -759,7 +812,7 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
     return;
   }
 
-  if (!state.settings.liveTranslateEnabled || !caps.aiReady || aiChain.length === 0) {
+  if ((!state.settings.liveTranslateEnabled && !job.force) || !caps.aiReady || aiChain.length === 0) {
     useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
     return;
   }
@@ -847,6 +900,65 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
         `实时翻译失败：${err instanceof Error ? err.message : String(err)}`,
       );
   }
+}
+
+/**
+ * 用户手动编辑某条字幕原文后（录音中或录后均支持），立即重新触发流式翻译并落盘。
+ * 返回 true 表示已入队重新翻译，false 表示无需或无法翻译（如同语种已自动清译文，或未配置翻译模型）。
+ */
+export function retranslateEditedSegment(
+  sessionId: string,
+  segmentId: string,
+  options?: { hadPreviousTranslation?: boolean },
+): boolean {
+  const state = useAppStore.getState();
+  const bridge = getPlatformBridge();
+  const session = state.sessions.find((s) => s.id === sessionId);
+  const seg = session?.segments.find((s) => s.id === segmentId);
+  const trimmed = seg?.text.trim() ?? '';
+  if (!seg || !trimmed) return false;
+
+  const shouldTranslate =
+    state.settings.liveTranslateEnabled || Boolean(options?.hadPreviousTranslation);
+  if (!shouldTranslate) return false;
+
+  const caps = evaluateStoreCapabilities(state, bridge.isDesktop);
+  const aiChain = getEffectiveTranslationAiChain(state, bridge.isDesktop);
+  if (!caps.aiReady || aiChain.length === 0) return false;
+
+  const segKey = `${sessionId}:${segmentId}`;
+  const prevTimer = translateCoalesceTimers.get(segKey);
+  if (prevTimer) {
+    clearTimeout(prevTimer);
+    translateCoalesceTimers.delete(segKey);
+    translateCoalesceJobs.delete(segKey);
+  }
+  lastTranslatedSourceBySeg.delete(segKey);
+
+  if (
+    shouldSkipTranslation({
+      text: trimmed,
+      targetLanguage: state.settings.targetLanguage,
+      sourceLanguage: state.settings.sourceLanguage,
+    })
+  ) {
+    useAppStore
+      .getState()
+      .clearSegmentPendingTranslation(sessionId, segmentId, { clearTranslation: true });
+    schedulePersistSession(sessionId);
+    return false;
+  }
+
+  useAppStore.getState().setSegmentPendingTranslation(sessionId, segmentId, true);
+  pushTranslateJobImmediate({
+    sessionId,
+    segmentId,
+    text: trimmed,
+    startMs: seg.startMs,
+    allowUserEdited: true,
+    force: true,
+  });
+  return true;
 }
 
 function formatDefaultSessionTitle(ts: number): string {
@@ -1404,14 +1516,21 @@ export async function stopRecordingSession(options?: {
   }
 
   let stopCaptureError: string | null = null;
-  try {
-    const bridge = getPlatformBridge();
-    const targetSessionId =
-      currentRecordingSessionId || runtime.recordingSessionId || useAppStore.getState().activeSessionId;
+  let targetSessionId: string | null = null;
+  let streamRef: ActiveSttStreamSession | null = null;
+  let captureResult: {
+    wavBytes?: Uint8Array;
+    wavPath?: string;
+    wavSizeBytes?: number;
+    durationMs: number;
+  } = {
+    durationMs: runtime.recordingDurationMs,
+  };
+  const bridge = getPlatformBridge();
 
-    let captureResult: { wavBytes?: Uint8Array; wavPath?: string; wavSizeBytes?: number; durationMs: number } = {
-      durationMs: runtime.recordingDurationMs,
-    };
+  try {
+    targetSessionId =
+      currentRecordingSessionId || runtime.recordingSessionId || useAppStore.getState().activeSessionId;
 
     try {
       captureResult = await bridge.stopCapture();
@@ -1445,61 +1564,14 @@ export async function stopRecordingSession(options?: {
       }
     }
 
-    // 停录时先结束流式 STT（冲刷尾句定稿）并完成最后一次 MCP 增量拉取
-    if (activeSttStream) {
-      const streamRef = activeSttStream;
-      activeSttStream = null;
-      await streamRef.stop().catch(() => {});
-    }
+    // 音频采集停止后第一时间把录音状态切回 idle，并立即写入音频时长与 WAV 路径，
+    // 尾句 STT 冲刷、慢轨精修与重译转入后台异步收尾，界面不再长时间卡在「停止录音」态。
+    streamRef = activeSttStream;
+    activeSttStream = null;
+    clearMcpPollTimer();
     useRuntimeStore.getState().clearAllInterimSegments();
 
-    if (bridge.isDesktop && targetSessionId) {
-      await pollMcpQueueOnce(targetSessionId);
-    }
-    clearMcpPollTimer();
-
-    // 等待已冲刷的最后一段音频及排队/防抖中的 STT 与翻译任务完成
-    if (
-      chunkQueue.length > 0 ||
-      activeSttWorkers > 0 ||
-      translateQueue.length > 0 ||
-      activeTranslateWorkers > 0 ||
-      translateCoalesceTimers.size > 0
-    ) {
-      runtime.setPipelineStatus('正在完成最后一段字幕识别与翻译…');
-      await waitForChunkQueueDrain(30000);
-    }
-    if (stopCaptureError) {
-      runtime.setPipelineStatus(null, `音频封装保存出现异常（已尽量保留转写数据）：${stopCaptureError}`);
-    } else if (options?.reason === 'memory-limit' || options?.reason === 'limit-reached') {
-      runtime.setPipelineStatus(
-        null,
-        options.fatalMessage || RECORDING_DEVICE_LIMIT_MSG,
-      );
-    } else {
-      runtime.setPipelineStatus(null);
-    }
-
     if (targetSessionId) {
-      await flushLiveRefinement(targetSessionId, schedulePersistSession, enqueueRefinedRetranslations).catch(() => {});
-      clearLiveRefinement(targetSessionId);
-      if (
-        translateQueue.length > 0 ||
-        activeTranslateWorkers > 0 ||
-        translateCoalesceTimers.size > 0
-      ) {
-        const keepExistingStatus =
-          Boolean(stopCaptureError) ||
-          options?.reason === 'memory-limit' ||
-          options?.reason === 'limit-reached';
-        if (!keepExistingStatus) {
-          runtime.setPipelineStatus('正在完成尾句精修后的重译…');
-        }
-        await waitForChunkQueueDrain(15000);
-        if (!keepExistingStatus) {
-          runtime.setPipelineStatus(null);
-        }
-      }
       const latestSession = useAppStore.getState().sessions.find((s) => s.id === targetSessionId);
       if (latestSession) {
         const updated: RecordingSession = {
@@ -1512,14 +1584,69 @@ export async function stopRecordingSession(options?: {
             latestSession.wavSizeBytes,
         };
         useAppStore.getState().upsertSession(updated);
-        await flushPersistSession(targetSessionId);
+        schedulePersistSession(targetSessionId);
       }
+    }
+
+    if (stopCaptureError) {
+      runtime.setPipelineStatus(null, `音频封装保存出现异常（已尽量保留转写数据）：${stopCaptureError}`);
+    } else if (options?.reason === 'memory-limit' || options?.reason === 'limit-reached') {
+      runtime.setPipelineStatus(
+        null,
+        options.fatalMessage || RECORDING_DEVICE_LIMIT_MSG,
+      );
+    } else {
+      runtime.setPipelineStatus(null);
     }
   } finally {
     currentRecordingSessionId = null;
     runtime.setRecordingSessionId(null);
     runtime.setRecordingStatus('idle');
     stopInFlight = false;
+  }
+
+  // 后台异步收尾：不阻塞按钮立刻切回「开始录音」，也不弹跳顶部横幅
+  if (targetSessionId || streamRef) {
+    const sid = targetSessionId;
+    const prevTask = sid ? finalizingPromises.get(sid) : undefined;
+    let task!: Promise<void>;
+    task = (async () => {
+      if (prevTask) {
+        await prevTask.catch(() => {});
+      }
+      if (sid) {
+        useRuntimeStore.getState().addFinalizingSession(sid);
+      }
+      try {
+        if (streamRef) {
+          await streamRef.stop().catch(() => {});
+          if (useRuntimeStore.getState().recordingStatus === 'idle') {
+            useRuntimeStore.getState().clearAllInterimSegments();
+          }
+        }
+        if (bridge.isDesktop && sid) {
+          await pollMcpQueueOnce(sid);
+        }
+        if (sid) {
+          await waitForSessionQueueDrain(sid, 30000);
+          await flushLiveRefinement(sid, schedulePersistSession, enqueueRefinedRetranslations).catch(() => {});
+          clearLiveRefinement(sid);
+          await waitForSessionQueueDrain(sid, 15000);
+          await flushPersistSession(sid);
+        }
+      } finally {
+        if (sid) {
+          if (finalizingPromises.get(sid) === task) {
+            finalizingPromises.delete(sid);
+          }
+          useRuntimeStore.getState().removeFinalizingSession(sid);
+        }
+      }
+    })();
+    if (sid) {
+      finalizingPromises.set(sid, task);
+    }
+    void task.catch(() => {});
   }
 }
 
@@ -1556,7 +1683,6 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
   // 路径 1：用户开启了实时 STT 字幕且 STT 就绪（原文立刻上屏，翻译推入独立并发队列，不阻塞后续 STT）
   if (state.settings.liveSttEnabled && caps.sttReady && sttChain.length > 0) {
     try {
-      useRuntimeStore.getState().setPipelineStatus('正在实时识别整句语音…');
       const glossaryHint = buildGlossarySttHint(
         resolveActiveGlossaryEntries({
           glossaryGroups: state.settings.glossaryGroups,
@@ -1580,7 +1706,10 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
           useRuntimeStore.getState().setPipelineStatus(`STT ${from} 失败，已切换 Fallback：${to}`, null);
         },
       });
-      useRuntimeStore.getState().setPipelineStatus(null, null);
+      const rtAfterStt = useRuntimeStore.getState();
+      if (rtAfterStt.pipelineError) {
+        rtAfterStt.setPipelineStatus(rtAfterStt.pipelineMessage, null);
+      }
       if (!res.text) return;
       const cleanedText =
         (state.settings.filterFillerWords ?? true)
@@ -1650,7 +1779,6 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
   const multimodalChain = aiChain.filter((item) => item.aiMultimodal);
   if (state.settings.liveTranslateEnabled && caps.aiReady && multimodalChain.length > 0) {
     try {
-      useRuntimeStore.getState().setPipelineStatus('正在直传音频实时翻译…');
       const { result: directRes, used: usedAi } = await executeFailoverChain({
         items: multimodalChain,
         getLabel: (item) => item.name,
@@ -1672,7 +1800,10 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
         },
       });
       const { originalText: rawOriginalText, translation } = directRes;
-      useRuntimeStore.getState().setPipelineStatus(null, null);
+      const rtAfterDirect = useRuntimeStore.getState();
+      if (rtAfterDirect.pipelineError) {
+        rtAfterDirect.setPipelineStatus(rtAfterDirect.pipelineMessage, null);
+      }
       const rawTrimmed = rawOriginalText?.trim() ?? '';
       const originalText =
         rawTrimmed && (state.settings.filterFillerWords ?? true)

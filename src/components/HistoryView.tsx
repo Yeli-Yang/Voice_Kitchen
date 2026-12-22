@@ -42,6 +42,7 @@ export function HistoryView() {
   const recordingSessionId = useRuntimeStore((s) => s.recordingSessionId);
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
   const retranscribingSessionId = useRuntimeStore((s) => s.retranscribingSessionId);
+  const finalizingSessionIds = useRuntimeStore((s) => s.finalizingSessionIds);
   const importingAudio = useRuntimeStore((s) => s.importingAudio);
   const summarizingSessionId = useRuntimeStore((s) => s.summarizingSessionId);
 
@@ -72,6 +73,7 @@ export function HistoryView() {
     if (rt.recordingSessionId === sessionId && rt.recordingStatus !== 'idle') return true;
     if (rt.retranscribingSessionId === sessionId) return true;
     if (rt.summarizingSessionId === sessionId) return true;
+    if (rt.finalizingSessionIds.includes(sessionId)) return true;
     return false;
   };
 
@@ -111,6 +113,9 @@ export function HistoryView() {
   }
   if (summarizingSessionId) {
     protectedIds.add(summarizingSessionId);
+  }
+  for (const fid of finalizingSessionIds) {
+    protectedIds.add(fid);
   }
   const clearableSessions = sessions.filter((s) => !protectedIds.has(s.id));
 
