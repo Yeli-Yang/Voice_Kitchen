@@ -7,6 +7,7 @@ import type { RecordingSession } from '../../types/domain';
 import { base64ToUint8Array, uint8ArrayToBase64 } from '../audio/wav-encoder';
 import { sanitizeFilename } from '../../utils/time';
 import type {
+  CapturedKeyframeResult,
   ImportedAudioFileResult,
   PlatformAudioChunkEvent,
   PlatformBridge,
@@ -59,6 +60,7 @@ export function createTauriBridge(): PlatformBridge {
   let unlistenEchoGate: UnlistenFn | null = null;
   let savedOnChunk: ((chunk: PlatformAudioChunkEvent) => void) | null = null;
   let savedOnPcmFrame: ((frame: PlatformPcmFrameEvent) => void) | null = null;
+  let activeSnipCancel: (() => void) | null = null;
   const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 
   const cleanupListeners = () => {
@@ -268,6 +270,34 @@ export function createTauriBridge(): PlatformBridge {
       };
     },
 
+    async readSessionWav16kStereoChunk(sessionId, offsetFrames, maxFrames) {
+      const res = await invoke<{
+        sampleRate: number;
+        channels: number;
+        totalFrames: number;
+        offsetFrames: number;
+        frameCount: number;
+        eof: boolean;
+        micI16Base64: string;
+        sysI16Base64: string;
+      }>('read_session_wav_chunk_16k_stereo', {
+        sessionId,
+        offsetFrames,
+        maxFrames,
+      });
+      return {
+        sampleRate: res.sampleRate || 16000,
+        channels: res.channels || 1,
+        totalFrames: res.totalFrames || 0,
+        offsetFrames: res.offsetFrames || offsetFrames,
+        frameCount: res.frameCount || 0,
+        eof: Boolean(res.eof),
+        micSamples: decodeI16Base64ToFloat32(res.micI16Base64),
+        sysSamples: decodeI16Base64ToFloat32(res.sysI16Base64),
+        hasStereo: (res.channels || 1) >= 2,
+      };
+    },
+
     async deleteSessionData(sessionId) {
       await invoke('delete_session_data', { sessionId });
     },
@@ -323,8 +353,108 @@ export function createTauriBridge(): PlatformBridge {
       await invoke('update_global_shortcut', { shortcut });
     },
 
-    async setOverlayVisible(visible, expanded = false) {
-      await invoke('set_overlay_visible', { visible, expanded });
+    async updateCaptureShortcut(shortcut) {
+      await invoke('update_capture_shortcut', { shortcut });
+    },
+
+    async setOverlayVisible(visible, expanded = false, heightOverride) {
+      await invoke('set_overlay_visible', {
+        visible,
+        expanded,
+        heightOverride: heightOverride ?? null,
+      });
+    },
+
+    async captureScreenKeyframe(sessionId) {
+      return await invoke<CapturedKeyframeResult>('capture_screen_keyframe', { sessionId });
+    },
+
+    async startInteractiveSnip(sessionId) {
+      if (activeSnipCancel) {
+        activeSnipCancel();
+      }
+      const SNIP_TIMEOUT_MS = 120_000;
+      return await new Promise<CapturedKeyframeResult | null>((resolve, reject) => {
+        let settled = false;
+        let unlistenCaptured: (() => void) | undefined;
+        let unlistenCancelled: (() => void) | undefined;
+        let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+        const cleanup = () => {
+          if (timeoutId !== null) {
+            clearTimeout(timeoutId);
+            timeoutId = null;
+          }
+          unlistenCaptured?.();
+          unlistenCancelled?.();
+          unlistenCaptured = undefined;
+          unlistenCancelled = undefined;
+          if (activeSnipCancel === cancelPrevious) {
+            activeSnipCancel = null;
+          }
+        };
+
+        const cancelPrevious = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(null);
+        };
+
+        activeSnipCancel = cancelPrevious;
+
+        timeoutId = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          void invoke('cancel_interactive_snip').catch(() => {});
+          resolve(null);
+        }, SNIP_TIMEOUT_MS);
+
+        void Promise.all([
+          listen<CapturedKeyframeResult>('vk-snip-captured', (ev) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(ev.payload);
+          }),
+          listen('vk-snip-cancelled', () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(null);
+          }),
+        ])
+          .then(([fnCap, fnCancel]) => {
+            if (settled) {
+              fnCap();
+              fnCancel();
+              return;
+            }
+            unlistenCaptured = fnCap;
+            unlistenCancelled = fnCancel;
+            return invoke('start_interactive_snip', { sessionId });
+          })
+          .catch((err) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            void invoke('cancel_interactive_snip').catch(() => {});
+            reject(err);
+          });
+      });
+    },
+
+    async readKeyframeBase64(imagePath) {
+      return await invoke<string>('read_keyframe_base64', { imagePath });
+    },
+
+    async deleteKeyframeFile(imagePath) {
+      await invoke('delete_keyframe_file', { imagePath });
+    },
+
+    getLocalAssetUrl(filePath) {
+      return convertFileSrc(filePath);
     },
 
     async runLocalStt(params) {

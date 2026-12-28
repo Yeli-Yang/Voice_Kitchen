@@ -15,6 +15,43 @@ export interface InterimSegment {
   updatedAt: number;
 }
 
+export interface ScreenAssistantState {
+  visible: boolean;
+  collapsed: boolean;
+  status: 'idle' | 'capturing' | 'analyzing' | 'done' | 'error';
+  keyframeId: string | null;
+  keyframeIndex: number;
+  sessionId: string | null;
+  timestampMs: number;
+  imagePreviewUrl: string | null;
+  transcriptSnippet: string;
+  analysisText: string;
+  caption: string;
+  error: string | null;
+}
+
+export const INITIAL_SCREEN_ASSISTANT_STATE: ScreenAssistantState = {
+  visible: false,
+  collapsed: false,
+  status: 'idle',
+  keyframeId: null,
+  keyframeIndex: 0,
+  sessionId: null,
+  timestampMs: 0,
+  imagePreviewUrl: null,
+  transcriptSnippet: '',
+  analysisText: '',
+  caption: '',
+  error: null,
+};
+
+export interface WebSnipRequest {
+  screenshotDataUrl: string;
+  width: number;
+  height: number;
+  resolve: (rect: { x: number; y: number; width: number; height: number } | null) => void;
+}
+
 interface RuntimeState {
   recordingStatus: RecordingStatus;
   setRecordingStatus: (status: RecordingStatus) => void;
@@ -28,6 +65,11 @@ interface RuntimeState {
   interimSegments: Partial<Record<'mic' | 'sys', InterimSegment>>;
   setInterimSegment: (channel: 'mic' | 'sys', item: InterimSegment | null) => void;
   clearAllInterimSegments: () => void;
+  /** 流式翻译草稿缓存（key = `${sessionId}:${segmentId}`），避免 50Hz 高频复制长会话 segments 数组 */
+  streamingTranslations: Record<string, string>;
+  setStreamingTranslation: (sessionId: string, segmentId: string, translation: string) => void;
+  clearStreamingTranslation: (sessionId: string, segmentId: string) => void;
+  clearSessionStreamingTranslations: (sessionId: string) => void;
   pipelineMessage: string | null;
   pipelineError: string | null;
   setPipelineStatus: (message: string | null, error?: string | null) => void;
@@ -64,6 +106,16 @@ interface RuntimeState {
     updateApplying?: boolean;
     updateProgress?: UpdateProgress | null;
   }) => void;
+  screenAssistant: ScreenAssistantState;
+  screenToast: string | null;
+  overlayExpanded: boolean;
+  setOverlayExpanded: (expanded: boolean) => void;
+  setScreenAssistant: (patch: Partial<ScreenAssistantState>) => void;
+  dismissScreenAssistant: () => void;
+  toggleScreenAssistantCollapsed: () => void;
+  setScreenToast: (message: string | null) => void;
+  webSnipRequest: WebSnipRequest | null;
+  setWebSnipRequest: (req: WebSnipRequest | null) => void;
   resetRuntime: () => void;
 }
 
@@ -92,6 +144,40 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
       return { interimSegments: next };
     }),
   clearAllInterimSegments: () => set({ interimSegments: {} }),
+  streamingTranslations: {},
+  setStreamingTranslation: (sessionId, segmentId, translation) =>
+    set((state) => {
+      const key = `${sessionId}:${segmentId}`;
+      if (state.streamingTranslations[key] === translation) return state;
+      return {
+        streamingTranslations: {
+          ...state.streamingTranslations,
+          [key]: translation,
+        },
+      };
+    }),
+  clearStreamingTranslation: (sessionId, segmentId) =>
+    set((state) => {
+      const key = `${sessionId}:${segmentId}`;
+      if (!(key in state.streamingTranslations)) return state;
+      const next = { ...state.streamingTranslations };
+      delete next[key];
+      return { streamingTranslations: next };
+    }),
+  clearSessionStreamingTranslations: (sessionId) =>
+    set((state) => {
+      const prefix = `${sessionId}:`;
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(state.streamingTranslations)) {
+        if (k.startsWith(prefix)) {
+          changed = true;
+        } else {
+          next[k] = v;
+        }
+      }
+      return changed ? { streamingTranslations: next } : state;
+    }),
   pipelineMessage: null,
   pipelineError: null,
   setPipelineStatus: (pipelineMessage, pipelineError) =>
@@ -149,6 +235,28 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
   updateApplying: false,
   updateProgress: null,
   setUpdateState: (patch) => set((state) => ({ ...state, ...patch })),
+  screenAssistant: { ...INITIAL_SCREEN_ASSISTANT_STATE },
+  screenToast: null,
+  overlayExpanded: false,
+  setOverlayExpanded: (overlayExpanded) => set({ overlayExpanded }),
+  setScreenAssistant: (patch) =>
+    set((state) => ({
+      screenAssistant: { ...state.screenAssistant, ...patch },
+    })),
+  dismissScreenAssistant: () =>
+    set({
+      screenAssistant: { ...INITIAL_SCREEN_ASSISTANT_STATE },
+    }),
+  toggleScreenAssistantCollapsed: () =>
+    set((state) => ({
+      screenAssistant: {
+        ...state.screenAssistant,
+        collapsed: !state.screenAssistant.collapsed,
+      },
+    })),
+  setScreenToast: (screenToast) => set({ screenToast }),
+  webSnipRequest: null,
+  setWebSnipRequest: (webSnipRequest) => set({ webSnipRequest }),
   resetRuntime: () =>
     set({
       recordingStatus: 'idle',
@@ -157,6 +265,7 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
       micLevel: 0,
       sysLevel: 0,
       interimSegments: {},
+      streamingTranslations: {},
       finalizingSessionIds: [],
       importingAudio: false,
       pipelineMessage: null,

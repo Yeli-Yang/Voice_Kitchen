@@ -1,6 +1,7 @@
 import { getLanguageOption } from '../../config/languages';
 import { getSttProviderMeta } from '../../config/stt-providers';
 import { formatHttpProviderError } from '../../utils/http-error';
+import { safeParseJson } from '../../utils/json';
 import { uint8ArrayToBase64 } from '../audio/wav-encoder';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import { transcribeWithRestMultipart } from './openai-compat';
@@ -24,6 +25,11 @@ export async function transcribeWithChineseCloud(
 
   if (providerId === 'qwen-audio' || providerId === 'qwen3-asr') {
     const url = config.endpoint.trim() || meta.defaultEndpoint!;
+    if (/^wss?:\/\//i.test(url)) {
+      throw new Error(
+        `${meta.name} 当前配置为 WebSocket 流式端点，仅支持实时录音流式识别，暂不支持离线 HTTP 音频切片/重新转写；如需离线转写，请改用 HTTP(S) 端点或在 Fallback 链中配置支持 HTTP 切片的备用 STT。`,
+      );
+    }
     const model = config.model.trim();
     if (!model) {
       throw new Error(`请先填写 ${meta.name} 的模型名称`);
@@ -89,9 +95,9 @@ export async function transcribeWithChineseCloud(
       throw new Error(formatHttpProviderError(meta.name, resp.status, resp.bodyText));
     }
 
-    const json = JSON.parse(resp.bodyText) as {
+    const json = safeParseJson<{
       choices?: Array<{ message?: { content?: string } }>;
-    };
+    }>(meta.name, resp.bodyText);
     return { text: (json.choices?.[0]?.message?.content || '').trim() };
   }
 
@@ -118,7 +124,7 @@ export async function transcribeWithChineseCloud(
       throw new Error(`豆包语音请求失败 (${resp.status})：${resp.bodyText.slice(0, 200)}`);
     }
 
-    const json = JSON.parse(resp.bodyText) as { result?: { text?: string } };
+    const json = safeParseJson<{ result?: { text?: string } }>(meta.name, resp.bodyText);
     return { text: (json.result?.text || '').trim() };
   }
 
@@ -168,9 +174,9 @@ export async function transcribeWithChineseCloud(
     if (!resp.ok) {
       throw new Error(`腾讯云 STT 请求失败 (${resp.status})：${resp.bodyText.slice(0, 200)}`);
     }
-    const json = JSON.parse(resp.bodyText) as {
+    const json = safeParseJson<{
       Response?: { Result?: string; Error?: { Message?: string } };
-    };
+    }>(meta.name, resp.bodyText);
     if (json.Response?.Error) {
       throw new Error(`腾讯云 STT 错误：${json.Response.Error.Message}`);
     }
@@ -181,7 +187,8 @@ export async function transcribeWithChineseCloud(
     return await transcribeWithIflytekWs({
       config,
       languageCode: language,
-      langCode: lang.iflytekAccent,
+      iflytekLanguage: lang.iflytekLanguage,
+      iflytekAccent: lang.iflytekAccent,
       wav16kMono,
     });
   }
@@ -219,20 +226,51 @@ export function applyIflytekWpgs(slots: Map<number, string>, result: IflytekWpgs
     .join('');
 }
 
+function resolveIflytekWsEndpoint(rawEndpoint: string): {
+  protocol: 'ws:' | 'wss:';
+  host: string;
+  path: string;
+} {
+  const defaultResult = {
+    protocol: 'wss:' as const,
+    host: 'iat-api.xfyun.cn',
+    path: '/v2/iat',
+  };
+  const trimmed = rawEndpoint.trim();
+  if (!trimmed) return defaultResult;
+
+  const candidate = /^(?:wss?|https?):\/\//i.test(trimmed) ? trimmed : `wss://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    const protocol: 'ws:' | 'wss:' =
+      parsed.protocol === 'ws:' || parsed.protocol === 'http:' ? 'ws:' : 'wss:';
+    const host = parsed.host || defaultResult.host;
+    const rawPath = parsed.pathname.replace(/\/+$/, '');
+    const path = rawPath && rawPath !== '' ? rawPath : defaultResult.path;
+    return { protocol, host, path };
+  } catch {
+    return defaultResult;
+  }
+}
+
 async function transcribeWithIflytekWs(params: {
   config: SttTranscribeOptions['config'];
   languageCode: string;
-  langCode: string;
+  iflytekLanguage?: string;
+  iflytekAccent?: string;
   wav16kMono: Uint8Array;
 }): Promise<SttTranscribeResult> {
-  const { config, languageCode, langCode, wav16kMono } = params;
-  const host = 'iat-api.xfyun.cn';
+  const { config, languageCode, wav16kMono } = params;
+  const resolvedLang = getLanguageOption(languageCode);
+  const xfyunLang = params.iflytekLanguage || resolvedLang.iflytekLanguage;
+  const xfyunAccent = params.iflytekAccent || resolvedLang.iflytekAccent;
+  const { protocol, host, path } = resolveIflytekWsEndpoint(config.endpoint || '');
   const date = new Date().toUTCString();
-  const signatureOrigin = `host: ${host}\ndate: ${date}\nGET /v2/iat HTTP/1.1`;
+  const signatureOrigin = `host: ${host}\ndate: ${date}\nGET ${path} HTTP/1.1`;
   const signature = await hmacSha256Base64(config.apiSecret.trim(), signatureOrigin);
   const authOrigin = `api_key="${config.apiKey.trim()}", algorithm="hmac-sha256", headers="host date request-line", signature="${signature}"`;
   const authorization = btoa(authOrigin);
-  const wsUrl = `wss://${host}/v2/iat?authorization=${encodeURIComponent(authorization)}&date=${encodeURIComponent(date)}&host=${host}`;
+  const wsUrl = `${protocol}//${host}${path}?authorization=${encodeURIComponent(authorization)}&date=${encodeURIComponent(date)}&host=${encodeURIComponent(host)}`;
 
   // 跳过 44 字节 WAV 头并严格按科大讯飞规范 1280B/帧分包发送
   const pcm = wav16kMono.subarray(44);
@@ -267,7 +305,6 @@ async function transcribeWithIflytekWs(params: {
     }, 15000);
 
     ws.onopen = () => {
-      const xfyunLang = languageCode === 'zh-CN' ? 'zh_cn' : langCode;
       let index = 0;
       const sendNext = () => {
         if (ws.readyState !== WebSocket.OPEN) {
@@ -284,7 +321,7 @@ async function transcribeWithIflytekWs(params: {
               business: {
                 language: xfyunLang,
                 domain: 'iat',
-                accent: langCode,
+                accent: xfyunAccent,
                 dwa: 'wpgs',
               },
               data: {
@@ -310,7 +347,7 @@ async function transcribeWithIflytekWs(params: {
               business: {
                 language: xfyunLang,
                 domain: 'iat',
-                accent: langCode,
+                accent: xfyunAccent,
                 dwa: 'wpgs',
               },
               data: {

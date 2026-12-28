@@ -1,6 +1,7 @@
 import type { SttProviderConfig } from '../../types/domain';
 import { getLanguageOption } from '../../config/languages';
 import { formatHttpProviderError } from '../../utils/http-error';
+import { safeParseJson } from '../../utils/json';
 import { uint8ArrayToBase64 } from '../audio/wav-encoder';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import type { SttTranscribeOptions, SttTranscribeResult } from './types';
@@ -182,11 +183,11 @@ export async function transcribeWithAzure(
     throw new Error(formatHttpProviderError('Azure STT', resp.status, resp.bodyText));
   }
 
-  const data = JSON.parse(resp.bodyText) as {
+  const data = safeParseJson<{
     RecognitionStatus?: string;
     DisplayText?: string;
     NBest?: Array<{ Display?: string }>;
-  };
+  }>('Azure STT', resp.bodyText);
 
   if (data.RecognitionStatus && data.RecognitionStatus !== 'Success' && data.RecognitionStatus !== 'NoMatch') {
     throw new Error(`Azure 识别状态异常：${data.RecognitionStatus}`);

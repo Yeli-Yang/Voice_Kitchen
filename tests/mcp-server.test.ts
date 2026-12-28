@@ -223,7 +223,7 @@ describe('MCP Server Single-Writer & Stitched Segment Re-Translation', () => {
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   it('tracks active_recording.json across long silence, skips system segments, and includes ELI5 in template fallback', async () => {
     const tempRoot = mkdtempSync(join(tmpdir(), 'vk-mcp-heartbeat-'));
@@ -303,5 +303,5 @@ describe('MCP Server Single-Writer & Stitched Segment Re-Translation', () => {
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 });

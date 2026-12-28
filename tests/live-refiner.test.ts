@@ -61,7 +61,6 @@ function seedSession(sessionId: string, segments: TranscriptSegment[]): void {
       ...state.aiConfigs,
       deepseek: {
         ...state.aiConfigs.deepseek,
-        enabled: true,
         apiKey: 'test-key',
         model: 'deepseek-chat',
       },

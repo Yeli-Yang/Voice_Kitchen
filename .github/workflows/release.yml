@@ -7,12 +7,14 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   publish-desktop:
     name: Build & Release (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -64,12 +66,19 @@ jobs:
       - name: Resolve release tag
         id: tag
         shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            TAG="${{ github.ref_name }}"
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            TAG="$REF_NAME"
           else
             VER=$(node -p "require('./package.json').version")
             TAG="v${VER}"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag format: $TAG" >&2
+            exit 1
           fi
           echo "name=${TAG}" >> "$GITHUB_OUTPUT"
           if [[ "$TAG" == *-* ]]; then
@@ -137,14 +146,18 @@ jobs:
       - name: Upload on-demand Whisper engine archive to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.tag.outputs.name }}
+          WHISPER_ARCH: ${{ matrix.whisper_arch }}
         shell: bash
         run: |
-          gh release upload "${{ steps.tag.outputs.name }}" "voice-kitchen-whisper-${{ matrix.whisper_arch }}.zip" --clobber
+          gh release upload "$RELEASE_TAG" "voice-kitchen-whisper-${WHISPER_ARCH}.zip" --clobber
 
   publish-web-and-mcp:
     name: Build & Upload Web PWA + MCP Server
     needs: [publish-desktop]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v6
 
@@ -163,11 +176,17 @@ jobs:
       - name: Package Web, MCP archives & full SHA256SUMS
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            TAG="${{ github.ref_name }}"
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            TAG="$REF_NAME"
           else
             TAG="v$(node -p "require('./package.json').version")"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag format: $TAG" >&2
+            exit 1
           fi
           (cd dist && zip -r "../voice-kitchen-web-${TAG}.zip" .)
           mkdir -p mcp-bundle/mcp-server
@@ -181,14 +200,35 @@ jobs:
           gh release download "$TAG" -p "*.exe" -p "*.dmg" -p "voice-kitchen-whisper-*.zip" --dir checksum-staging
           (cd checksum-staging && sha256sum * > ../SHA256SUMS.txt)
 
+          # 断言全部 8 项核心发布产物均已纳入 SHA256SUMS.txt（1 exe + 2 dmg + 3 whisper zip + 1 web zip + 1 mcp zip）
+          ASSET_COUNT=$(wc -l < SHA256SUMS.txt)
+          echo "SHA256SUMS.txt asset count: ${ASSET_COUNT}"
+          cat SHA256SUMS.txt
+          if [[ "$ASSET_COUNT" -lt 8 ]]; then
+            echo "ERROR: Expected at least 8 release assets in SHA256SUMS.txt, got ${ASSET_COUNT}" >&2
+            exit 1
+          fi
+          for required_pattern in "x64-setup\.exe$" "aarch64\.dmg$" "x64\.dmg$" "voice-kitchen-whisper-win-x64\.zip$" "voice-kitchen-whisper-macos-arm64\.zip$" "voice-kitchen-whisper-macos-x64\.zip$" "voice-kitchen-web-.*\.zip$" "voice-kitchen-mcp-.*\.zip$"; do
+            if ! grep -Eq "$required_pattern" SHA256SUMS.txt; then
+              echo "ERROR: Missing expected asset matching /${required_pattern}/ in SHA256SUMS.txt" >&2
+              exit 1
+            fi
+          done
+
       - name: Upload Web, MCP & checksums and publish Release notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            TAG="${{ github.ref_name }}"
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            TAG="$REF_NAME"
           else
             TAG="v$(node -p "require('./package.json').version")"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag format: $TAG" >&2
+            exit 1
           fi
           gh release upload "$TAG" "voice-kitchen-web-${TAG}.zip" "voice-kitchen-mcp-${TAG}.zip" SHA256SUMS.txt --clobber
           node scripts/extract-release-notes.mjs "$TAG" --with-assets > release-notes.md

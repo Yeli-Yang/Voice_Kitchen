@@ -32,6 +32,10 @@ import {
   AppleSwitch,
   FallbackRoleBadge,
 } from '../SpringPrimitives';
+import {
+  clearProviderManuallyRemoved,
+  markProviderManuallyRemoved,
+} from './useAutoVerify';
 
 interface ChainItemView {
   key: string;
@@ -50,6 +54,8 @@ function FailoverLane(props: {
   chain: ChainItemView[];
   pool: ChainItemView[];
   onReorder: (nextKeys: string[]) => void;
+  onRemoveItem?: (key: string) => void;
+  onAppendItem?: (key: string) => void;
   onGoConfigure: () => void;
   headerRight?: React.ReactNode;
   footer?: React.ReactNode;
@@ -63,6 +69,8 @@ function FailoverLane(props: {
     chain,
     pool,
     onReorder,
+    onRemoveItem,
+    onAppendItem,
     onGoConfigure,
     headerRight,
     footer,
@@ -78,11 +86,13 @@ function FailoverLane(props: {
   };
 
   const removeItem = (key: string) => {
+    onRemoveItem?.(key);
     onReorder(chain.filter((c) => c.key !== key).map((c) => c.key));
   };
 
   const appendItem = (key: string) => {
     if (chain.some((c) => c.key === key)) return;
+    onAppendItem?.(key);
     onReorder([...chain.map((c) => c.key), key]);
   };
 
@@ -376,7 +386,7 @@ export function RoutingFailoverPanel(props: {
       name: entry.name,
       subtitle:
         entry.baseType === LLM_NATIVE_SEARCH_ID
-          ? '使用当前 Model 原生联网'
+          ? '使用当前大模型原生联网'
           : entry.config.endpoint || '',
       verified: entry.config.verified,
       hasError: entry.config.verified === false,
@@ -394,7 +404,7 @@ export function RoutingFailoverPanel(props: {
       name: entry.name,
       subtitle:
         entry.baseType === LLM_NATIVE_SEARCH_ID
-          ? '使用当前 Model 原生联网'
+          ? '使用当前大模型原生联网'
           : entry.config.endpoint || '',
       verified: entry.config.verified,
     }));
@@ -438,6 +448,8 @@ export function RoutingFailoverPanel(props: {
         chain={sttChainItems}
         pool={sttPoolItems}
         onReorder={handleReorderStt}
+        onRemoveItem={(key) => markProviderManuallyRemoved('stt', key)}
+        onAppendItem={(key) => clearProviderManuallyRemoved('stt', key)}
         onGoConfigure={() => onNavigateTab('stt')}
         disabled={!sttEnabled}
         headerRight={
@@ -456,29 +468,39 @@ export function RoutingFailoverPanel(props: {
         }
         footer={
           <div
-            className="pt-2 border-t flex items-center text-xs"
+            className="pt-2 border-t flex items-center justify-between gap-2 text-xs"
             style={{ borderColor: 'var(--vk-border)' }}
           >
             <div
-              onClick={() =>
+              onClick={() => {
+                if (!sttEnabled) return;
                 updateSettings({
                   liveStreamingSttEnabled: !(settings.liveStreamingSttEnabled ?? true),
-                })
-              }
-              className="flex items-center gap-2.5 cursor-pointer select-none"
+                });
+              }}
+              className={`flex items-center gap-2.5 select-none ${
+                sttEnabled ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'
+              }`}
+              aria-disabled={!sttEnabled}
             >
               <AppleSwitch
                 size="sm"
                 ariaLabel="流式 STT"
                 checked={settings.liveStreamingSttEnabled ?? true}
+                disabled={!sttEnabled}
                 onChange={(val) => updateSettings({ liveStreamingSttEnabled: val })}
               />
-              <span>
+              <span style={!sttEnabled ? { color: 'var(--vk-text-tertiary)' } : undefined}>
                 {bridge.isDesktop
                   ? '流式 STT（Azure / Qwen-ASR / 本地 Whisper）'
                   : '流式 STT（Azure / Qwen-ASR）'}
               </span>
             </div>
+            {!sttEnabled && (
+              <span className="text-[11px] shrink-0" style={{ color: 'var(--vk-text-tertiary)' }}>
+                已随总开关停用
+              </span>
+            )}
           </div>
         }
       />
@@ -491,6 +513,8 @@ export function RoutingFailoverPanel(props: {
         chain={aiChainItems}
         pool={aiPoolItems}
         onReorder={handleReorderAi}
+        onRemoveItem={(key) => markProviderManuallyRemoved('ai', key)}
+        onAppendItem={(key) => clearProviderManuallyRemoved('ai', key)}
         onGoConfigure={() => onNavigateTab('ai')}
         disabled={!aiEnabled}
         headerRight={
@@ -510,12 +534,14 @@ export function RoutingFailoverPanel(props: {
         footer={
           translationPreferredEntry ? (
             <div
-              className="pt-2 border-t flex items-center justify-between gap-2 text-xs"
+              className={`pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-xs ${
+                !aiEnabled ? 'opacity-55' : ''
+              }`}
               style={{ borderColor: 'var(--vk-border)', color: 'var(--vk-text-secondary)' }}
             >
               <span className="truncate">
                 实时翻译首选：
-                <strong style={{ color: 'var(--vk-indigo)' }}>
+                <strong style={{ color: aiEnabled ? 'var(--vk-indigo)' : 'var(--vk-text-secondary)' }}>
                   {translationPreferredEntry.name}
                   {translationPreferredEntry.config.translationModel?.trim()
                     ? ` · ${translationPreferredEntry.config.translationModel.trim()}`
@@ -523,11 +549,17 @@ export function RoutingFailoverPanel(props: {
                       ? ` · ${translationPreferredEntry.config.model}`
                       : ''}
                 </strong>
+                {!aiEnabled && (
+                  <span className="ml-1.5 text-[11px]" style={{ color: 'var(--vk-text-tertiary)' }}>
+                    （已随总开关停用）
+                  </span>
+                )}
               </span>
               <button
                 type="button"
+                disabled={!aiEnabled}
                 onClick={() => updateSettings({ translationAiProviderKey: '' })}
-                className="text-[11px] hover:underline shrink-0"
+                className="text-[11px] hover:underline shrink-0 disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
                 style={{ color: 'var(--vk-text-tertiary)' }}
               >
                 恢复跟随主用
@@ -545,6 +577,8 @@ export function RoutingFailoverPanel(props: {
         chain={searchChainItems}
         pool={searchPoolItems}
         onReorder={handleReorderSearch}
+        onRemoveItem={(key) => markProviderManuallyRemoved('search', key)}
+        onAppendItem={(key) => clearProviderManuallyRemoved('search', key)}
         onGoConfigure={() => onNavigateTab('search')}
       />
     </motion.div>

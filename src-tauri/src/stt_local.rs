@@ -1,9 +1,10 @@
+use crate::integrity::{parse_sha256sums_for_asset, sha256_file_hex, Sha256};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde::Serialize;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{IpAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,17 +14,177 @@ use tauri::{AppHandle, Emitter, Manager};
 
 static STT_CHUNK_SEQ: AtomicU64 = AtomicU64::new(1);
 
+const GGML_BASE_Q5_1_SHA256: &str =
+    "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898";
+const MAX_WHISPER_DOWNLOAD_BYTES: u64 = 500 * 1024 * 1024;
+const MIN_VALID_MODEL_BYTES: u64 = 1024 * 1024;
+
+#[cfg(target_os = "windows")]
+mod win_job {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+    use std::ptr::{null, null_mut};
+    use std::sync::OnceLock;
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(lpJobAttributes: *const c_void, lpName: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            hJob: *mut c_void,
+            jobObjectInformationClass: u32,
+            lpJobObjectInformation: *const c_void,
+            cbJobObjectInformationLength: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(hJob: *mut c_void, hProcess: *mut c_void) -> i32;
+        fn CloseHandle(hObject: *mut c_void) -> i32;
+    }
+
+    pub struct KillOnCloseJob(*mut c_void);
+
+    unsafe impl Send for KillOnCloseJob {}
+    unsafe impl Sync for KillOnCloseJob {}
+
+    impl Drop for KillOnCloseJob {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    impl KillOnCloseJob {
+        pub fn create() -> Result<Self, String> {
+            let handle = unsafe { CreateJobObjectW(null(), null()) };
+            if handle.is_null() {
+                return Err(format!(
+                    "CreateJobObjectW failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let mut info = JobObjectExtendedLimitInformation::default();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = unsafe {
+                SetInformationJobObject(
+                    handle,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    (&info as *const JobObjectExtendedLimitInformation).cast::<c_void>(),
+                    size_of::<JobObjectExtendedLimitInformation>() as u32,
+                )
+            };
+            if ok == 0 {
+                let err = std::io::Error::last_os_error();
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                return Err(format!("SetInformationJobObject failed: {err}"));
+            }
+            Ok(Self(handle))
+        }
+
+        pub fn assign(&self, child: &Child) -> Result<(), String> {
+            let proc_handle = child.as_raw_handle() as *mut c_void;
+            if proc_handle == null_mut() {
+                return Err("无效的子进程句柄".into());
+            }
+            let ok = unsafe { AssignProcessToJobObject(self.0, proc_handle) };
+            if ok == 0 {
+                return Err(format!(
+                    "AssignProcessToJobObject failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    static SHARED_JOB: OnceLock<Option<KillOnCloseJob>> = OnceLock::new();
+
+    pub fn bind_child_to_kill_on_close_job(child: &Child) {
+        let job_opt = SHARED_JOB.get_or_init(|| match KillOnCloseJob::create() {
+            Ok(j) => Some(j),
+            Err(e) => {
+                crate::logger::warn(
+                    "stt_local",
+                    "whisper.job_create_failed",
+                    "Failed to create Windows Job Object for whisper-server",
+                    Some(serde_json::json!({ "error": e })),
+                );
+                None
+            }
+        });
+        if let Some(job) = job_opt {
+            if let Err(e) = job.assign(child) {
+                crate::logger::warn(
+                    "stt_local",
+                    "whisper.job_assign_failed",
+                    "Failed to assign whisper-server to Windows Job Object",
+                    Some(serde_json::json!({ "error": e })),
+                );
+            }
+        }
+    }
+}
+
 struct ResidentWhisperServer {
     child: Child,
     port: u16,
     model_path: PathBuf,
+    ready: bool,
 }
 
 static WHISPER_SERVER_STATE: OnceLock<Mutex<Option<ResidentWhisperServer>>> = OnceLock::new();
+static WHISPER_SERVER_START_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static WHISPER_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 fn whisper_server_lock() -> &'static Mutex<Option<ResidentWhisperServer>> {
     WHISPER_SERVER_STATE.get_or_init(|| Mutex::new(None))
+}
+
+fn whisper_start_lock() -> &'static tokio::sync::Mutex<()> {
+    WHISPER_SERVER_START_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
 fn whisper_http_client() -> &'static reqwest::Client {
@@ -91,7 +252,33 @@ fn find_whisper_binary(app: &AppHandle, stem: &str) -> Option<PathBuf> {
     None
 }
 
-fn ensure_resident_whisper_server(
+fn kill_resident_server_if_port(port: u16) {
+    if let Ok(mut guard) = whisper_server_lock().lock() {
+        if let Some(srv) = guard.as_ref() {
+            if srv.port == port {
+                if let Some(mut old) = guard.take() {
+                    let _ = old.child.kill();
+                    let _ = old.child.wait();
+                }
+            }
+        }
+    }
+}
+
+fn is_valid_whisper_health_json(body: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    match obj.get("status").and_then(|v| v.as_str()) {
+        Some(st) => st.eq_ignore_ascii_case("ok") || st.eq_ignore_ascii_case("ready"),
+        None => false,
+    }
+}
+
+async fn ensure_resident_whisper_server_ready(
     app: &AppHandle,
     model_path: &PathBuf,
 ) -> Result<Option<u16>, String> {
@@ -99,18 +286,30 @@ fn ensure_resident_whisper_server(
         return Ok(None);
     };
 
-    let mut guard = whisper_server_lock()
-        .lock()
-        .map_err(|_| "whisper-server 锁异常".to_string())?;
+    // 单飞冷启动锁：避免并发 STT 片段重复拉起或竞争端口健康检查
+    let _single_flight = whisper_start_lock().lock().await;
 
-    if let Some(srv) = guard.as_mut() {
-        let alive = matches!(srv.child.try_wait(), Ok(None));
-        if alive && &srv.model_path == model_path {
-            return Ok(Some(srv.port));
+    let existing_port = {
+        let mut guard = whisper_server_lock()
+            .lock()
+            .map_err(|_| "whisper-server 锁异常".to_string())?;
+        if let Some(srv) = guard.as_mut() {
+            let alive = matches!(srv.child.try_wait(), Ok(None));
+            if alive && &srv.model_path == model_path && srv.ready {
+                Some(srv.port)
+            } else {
+                let _ = srv.child.kill();
+                let _ = srv.child.wait();
+                *guard = None;
+                None
+            }
+        } else {
+            None
         }
-        let _ = srv.child.kill();
-        let _ = srv.child.wait();
-        *guard = None;
+    };
+
+    if let Some(port) = existing_port {
+        return Ok(Some(port));
     }
 
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
@@ -138,29 +337,48 @@ fn ensure_resident_whisper_server(
     let child = cmd
         .spawn()
         .map_err(|e| format!("启动常驻 whisper-server 失败: {e}"))?;
-    *guard = Some(ResidentWhisperServer {
-        child,
-        port,
-        model_path: model_path.clone(),
-    });
-    Ok(Some(port))
-}
 
-async fn try_infer_via_whisper_server(
-    port: u16,
-    wav_bytes: Vec<u8>,
-    language: &str,
-    prompt_hint: &str,
-) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    win_job::bind_child_to_kill_on_close_job(&child);
+
+    {
+        let mut guard = whisper_server_lock()
+            .lock()
+            .map_err(|_| "whisper-server 锁异常".to_string())?;
+        *guard = Some(ResidentWhisperServer {
+            child,
+            port,
+            model_path: model_path.clone(),
+            ready: false,
+        });
+    }
+
     let client = whisper_http_client();
-
-    // 首次冷启动时轮询等待本地 127.0.0.1 HTTP 端口就绪（最多 12 秒，进程提前退出则立即失败）
-    let health_url = format!("http://127.0.0.1:{port}/");
+    let health_url = format!("http://127.0.0.1:{port}/health");
     let start = Instant::now();
     loop {
-        if client.get(&health_url).send().await.is_ok() {
-            break;
+        if let Ok(resp) = client
+            .get(&health_url)
+            .timeout(Duration::from_millis(800))
+            .send()
+            .await
+        {
+            if resp.status() == reqwest::StatusCode::OK {
+                if let Ok(body) = resp.text().await {
+                    if is_valid_whisper_health_json(&body) {
+                        if let Ok(mut guard) = whisper_server_lock().lock() {
+                            if let Some(srv) = guard.as_mut() {
+                                if srv.port == port {
+                                    srv.ready = true;
+                                }
+                            }
+                        }
+                        return Ok(Some(port));
+                    }
+                }
+            }
         }
+
         if let Ok(mut guard) = whisper_server_lock().lock() {
             if let Some(srv) = guard.as_mut() {
                 if srv.port == port {
@@ -171,11 +389,22 @@ async fn try_infer_via_whisper_server(
                 }
             }
         }
+
         if start.elapsed() > Duration::from_secs(12) {
-            return Err("常驻 whisper-server 启动超时".into());
+            kill_resident_server_if_port(port);
+            return Err("常驻 whisper-server 启动超时，已清理子进程".into());
         }
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
+}
+
+async fn try_infer_via_whisper_server(
+    port: u16,
+    wav_bytes: Vec<u8>,
+    language: &str,
+    prompt_hint: &str,
+) -> Result<String, String> {
+    let client = whisper_http_client();
 
     let file_part = reqwest::multipart::Part::bytes(wav_bytes)
         .file_name("chunk.wav")
@@ -439,18 +668,177 @@ pub fn get_local_whisper_status(app: AppHandle) -> LocalWhisperStatus {
     }
 }
 
+pub fn is_allowed_whisper_engine_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    if host == "github.com" {
+        let path_lower = url.path().to_ascii_lowercase();
+        return path_lower.starts_with("/yeli-yang/voice_kitchen/releases/download/")
+            || path_lower.starts_with("/yeli-yang/voice_kitchen/releases/latest/download/");
+    }
+    host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com"
+}
+
+pub fn is_allowed_whisper_model_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    const EXACT: &[&str] = &["huggingface.co", "hf.co", "hf-mirror.com", "xethub.hf.co"];
+    const SUFFIXES: &[&str] = &[
+        ".huggingface.co",
+        ".hf.co",
+        ".hf-mirror.com",
+        ".xethub.hf.co",
+        ".r2.cloudflarestorage.com",
+        ".cloudfront.net",
+    ];
+    EXACT.contains(&bare) || SUFFIXES.iter().any(|s| bare.ends_with(s))
+}
+
+fn build_verified_download_client(url_validator: fn(&str) -> bool) -> Result<reqwest::Client, String> {
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 8 {
+            return attempt.error("重定向次数超过安全上限");
+        }
+        if !url_validator(attempt.url().as_str()) {
+            return attempt.error("重定向目标域名不在安全白名单内");
+        }
+        attempt.follow()
+    });
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .redirect(policy)
+        .user_agent("VoiceKitchen-WhisperInstaller")
+        .build()
+        .map_err(|e| format!("创建下载客户端失败: {e}"))
+}
+
+async fn resolve_whisper_engine_release_urls(
+    asset: &str,
+) -> Result<(String, String), String> {
+    let api_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent(concat!("VoiceKitchen/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("创建 GitHub 查询客户端失败: {e}"))?;
+
+    // 1. 优先从 GitHub Latest Release API 获取同一版本的压缩包与 SHA256SUMS.txt
+    if let Ok(resp) = api_client
+        .get("https://api.github.com/repos/Yeli-Yang/Voice_Kitchen/releases/latest")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(body) = resp.text().await {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
+                    if let Some(assets) = val.get("assets").and_then(|v| v.as_array()) {
+                        let mut asset_url: Option<String> = None;
+                        let mut sums_url: Option<String> = None;
+                        for item in assets {
+                            let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                            let dl = item
+                                .get("browser_download_url")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if name == asset && is_allowed_whisper_engine_url(dl) {
+                                asset_url = Some(dl.to_string());
+                            } else if name.eq_ignore_ascii_case("SHA256SUMS.txt")
+                                && is_allowed_whisper_engine_url(dl)
+                            {
+                                sums_url = Some(dl.to_string());
+                            }
+                        }
+                        if let (Some(a), Some(s)) = (asset_url, sums_url) {
+                            return Ok((a, s));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. API 限流兜底：通过 releases/latest 的 302 Location 锁定精确版本号，确保引擎包与 SHA256SUMS.txt 严格同版本
+    let no_redirect_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("VoiceKitchen-WhisperInstaller")
+        .build()
+        .map_err(|e| format!("创建版本解析客户端失败: {e}"))?;
+
+    if let Ok(resp) = no_redirect_client
+        .get("https://github.com/Yeli-Yang/Voice_Kitchen/releases/latest")
+        .send()
+        .await
+    {
+        if let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) {
+            if let Some(tag) = loc.rsplit("/releases/tag/").next() {
+                let clean_tag = tag.trim().trim_end_matches('/');
+                if !clean_tag.is_empty()
+                    && !clean_tag.contains('/')
+                    && !clean_tag.contains("..")
+                    && clean_tag
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                {
+                    let a = format!(
+                        "https://github.com/Yeli-Yang/Voice_Kitchen/releases/download/{clean_tag}/{asset}"
+                    );
+                    let s = format!(
+                        "https://github.com/Yeli-Yang/Voice_Kitchen/releases/download/{clean_tag}/SHA256SUMS.txt"
+                    );
+                    if is_allowed_whisper_engine_url(&a) && is_allowed_whisper_engine_url(&s) {
+                        return Ok((a, s));
+                    }
+                }
+            }
+        }
+    }
+
+    Err("无法解析可信的同版本 Release 与 SHA256SUMS.txt 地址，已中止下载 Whisper 引擎".into())
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn download_to_file_with_progress(
     app: &AppHandle,
     client: &reqwest::Client,
     urls: &[String],
     dest_path: &PathBuf,
+    expected_sha256: &str,
+    url_validator: fn(&str) -> bool,
     stage: &str,
     pct_start: u8,
     pct_end: u8,
     label: &str,
 ) -> Result<(), String> {
+    let expected_lower = expected_sha256.trim().to_ascii_lowercase();
+    if expected_lower.len() != 64 || !expected_lower.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("{label} 缺少有效的 SHA-256 校验指纹，已中止下载"));
+    }
+
     let mut last_err = String::new();
     for url in urls {
+        if !url_validator(url) {
+            last_err = format!("下载地址不在白名单内: {url}");
+            continue;
+        }
         emit_whisper_progress(app, stage, pct_start, &format!("正在连接下载 {label}…"));
         let resp_res = client.get(url).send().await;
         let mut resp = match resp_res {
@@ -465,9 +853,21 @@ async fn download_to_file_with_progress(
             }
         };
 
+        if !url_validator(resp.url().as_str()) {
+            last_err = format!("重定向目标不在安全白名单内: {}", resp.url());
+            continue;
+        }
+
         let total = resp.content_length().unwrap_or(0);
+        if total > MAX_WHISPER_DOWNLOAD_BYTES {
+            last_err = format!("{label} 体积超出 500MB 安全限制");
+            continue;
+        }
+
         let part_path = dest_path.with_extension("part");
-        let mut file = fs::File::create(&part_path).map_err(|e| format!("创建临时文件失败: {e}"))?;
+        let mut file =
+            fs::File::create(&part_path).map_err(|e| format!("创建临时文件失败: {e}"))?;
+        let mut hasher = Sha256::new();
         let mut downloaded: u64 = 0;
         let mut last_emit = Instant::now();
         let mut stream_ok = true;
@@ -475,12 +875,18 @@ async fn download_to_file_with_progress(
         while let Some(chunk_res) = resp.chunk().await.transpose() {
             match chunk_res {
                 Ok(chunk) => {
+                    downloaded = downloaded.saturating_add(chunk.len() as u64);
+                    if downloaded > MAX_WHISPER_DOWNLOAD_BYTES {
+                        last_err = format!("{label} 体积超出 500MB 安全限制");
+                        stream_ok = false;
+                        break;
+                    }
+                    hasher.update(&chunk);
                     if let Err(e) = file.write_all(&chunk) {
                         last_err = format!("写入文件失败: {e}");
                         stream_ok = false;
                         break;
                     }
-                    downloaded = downloaded.saturating_add(chunk.len() as u64);
                     if last_emit.elapsed() >= Duration::from_millis(180) {
                         let span = pct_end.saturating_sub(pct_start) as u64;
                         let pct = if total > 0 {
@@ -506,22 +912,48 @@ async fn download_to_file_with_progress(
                 }
             }
         }
-        let _ = file.flush();
+        let flush_ok = file.flush().is_ok();
         drop(file);
 
-        if stream_ok && downloaded > 1024 {
-            if dest_path.exists() {
-                let _ = fs::remove_file(dest_path);
-            }
-            fs::rename(&part_path, dest_path).map_err(|e| {
-                let _ = fs::remove_file(&part_path);
-                format!("保存文件失败: {e}")
-            })?;
-            emit_whisper_progress(app, stage, pct_end, &format!("{label} 下载完成"));
-            return Ok(());
-        } else {
+        if !stream_ok || !flush_ok {
             let _ = fs::remove_file(&part_path);
+            continue;
         }
+        if downloaded <= 1024 {
+            let _ = fs::remove_file(&part_path);
+            last_err = format!("{label} 下载数据异常截断 ({downloaded} bytes)");
+            continue;
+        }
+        if total > 0 && downloaded != total {
+            let _ = fs::remove_file(&part_path);
+            last_err = format!("{label} 下载不完整（预期 {total} bytes，实际 {downloaded} bytes）");
+            continue;
+        }
+        let computed = hasher.finalize_hex();
+        if computed != expected_lower {
+            let _ = fs::remove_file(&part_path);
+            crate::logger::error(
+                "stt_local",
+                "whisper.sha256_mismatch",
+                "Whisper asset SHA-256 verification failed",
+                Some(serde_json::json!({
+                    "label": label,
+                    "expectedPrefix": &expected_lower[..12],
+                    "actualPrefix": &computed[..12],
+                })),
+            );
+            last_err = format!(
+                "{label} SHA-256 完整性校验失败（预期 {}…，实际 {}…）",
+                &expected_lower[..12],
+                &computed[..12]
+            );
+            continue;
+        }
+
+        crate::storage::atomic_replace_file(&part_path, dest_path)
+            .map_err(|e| format!("保存文件失败: {e}"))?;
+        emit_whisper_progress(app, stage, pct_end, &format!("{label} 下载并校验完成"));
+        return Ok(());
     }
     Err(format!("下载 {label} 失败: {last_err}"))
 }
@@ -557,24 +989,38 @@ pub async fn install_local_whisper(app: AppHandle) -> Result<LocalWhisperStatus,
     fs::create_dir_all(&bin_dir).map_err(|e| format!("创建 Whisper 目录失败: {e}"))?;
     fs::create_dir_all(&model_dir).map_err(|e| format!("创建模型目录失败: {e}"))?;
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(600))
-        .user_agent("VoiceKitchen-WhisperInstaller")
-        .build()
-        .map_err(|e| format!("创建下载客户端失败: {e}"))?;
-
-    // 1. 若缺少 whisper-cli 引擎，从 GitHub Latest Release 下载对应架构压缩包并解压
+    // 1. 若缺少 whisper-cli 引擎，从同版本 GitHub Release 获取 SHA256SUMS.txt 并强制校验压缩包后再解压
     if find_whisper_binary(&app, "whisper-cli").is_none() {
         let asset = whisper_arch_asset_name();
         let zip_path = root.join(asset);
-        let urls = vec![format!(
-            "https://github.com/Yeli-Yang/Voice_Kitchen/releases/latest/download/{asset}"
-        )];
+        let engine_client = build_verified_download_client(is_allowed_whisper_engine_url)?;
+        let (asset_url, sums_url) = resolve_whisper_engine_release_urls(asset).await?;
+
+        emit_whisper_progress(&app, "engine", 3, "正在获取 Whisper 引擎 SHA-256 校验指纹…");
+        let sums_resp = engine_client
+            .get(&sums_url)
+            .send()
+            .await
+            .map_err(|e| format!("获取 SHA256SUMS.txt 失败: {e}"))?;
+        if !sums_resp.status().is_success() || !is_allowed_whisper_engine_url(sums_resp.url().as_str()) {
+            return Err("无法获取可信的 SHA256SUMS.txt，出于安全策略已中止 Whisper 引擎安装".into());
+        }
+        let sums_text = sums_resp
+            .text()
+            .await
+            .map_err(|e| format!("读取 SHA256SUMS.txt 失败: {e}"))?;
+        let expected_zip_sha = parse_sha256sums_for_asset(&sums_text, asset).ok_or_else(|| {
+            format!("SHA256SUMS.txt 中未包含 {asset} 的校验指纹，出于安全策略已中止安装")
+        })?;
+
+        let urls = vec![asset_url];
         download_to_file_with_progress(
             &app,
-            &client,
+            &engine_client,
             &urls,
             &zip_path,
+            &expected_zip_sha,
+            is_allowed_whisper_engine_url,
             "engine",
             5,
             35,
@@ -630,18 +1076,46 @@ pub async fn install_local_whisper(app: AppHandle) -> Result<LocalWhisperStatus,
         extract_res?;
     }
 
-    // 2. 若缺少 ggml-base-q5_1.bin，优先 HuggingFace 并自动回退国内镜像 hf-mirror.com
+    // 2. 校验已有 ggml-base-q5_1.bin 完整性；缺失或损坏时自动重下并强制核验内置 SHA-256
     let model_path = model_dir.join("ggml-base-q5_1.bin");
-    if !model_path.exists() {
+    let need_download_model = if model_path.exists() {
+        let check_path = model_path.clone();
+        let valid = tokio::task::spawn_blocking(move || {
+            sha256_file_hex(&check_path)
+                .map(|h| h == GGML_BASE_Q5_1_SHA256)
+                .unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false);
+        if !valid {
+            crate::logger::warn(
+                "stt_local",
+                "whisper.model_corrupt_redownload",
+                "Existing ggml-base-q5_1.bin failed SHA-256 verification; deleting and re-downloading",
+                None,
+            );
+            let _ = fs::remove_file(&model_path);
+            true
+        } else {
+            false
+        }
+    } else {
+        true
+    };
+
+    if need_download_model {
+        let model_client = build_verified_download_client(is_allowed_whisper_model_url)?;
         let model_urls = vec![
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin".to_string(),
             "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin".to_string(),
         ];
         download_to_file_with_progress(
             &app,
-            &client,
+            &model_client,
             &model_urls,
             &model_path,
+            GGML_BASE_Q5_1_SHA256,
+            is_allowed_whisper_model_url,
             "model",
             40,
             98,
@@ -655,13 +1129,18 @@ pub async fn install_local_whisper(app: AppHandle) -> Result<LocalWhisperStatus,
 }
 
 #[tauri::command]
-pub fn uninstall_local_whisper(app: AppHandle) -> Result<LocalWhisperStatus, String> {
+pub async fn uninstall_local_whisper(app: AppHandle) -> Result<LocalWhisperStatus, String> {
     crate::logger::info("stt_local", "whisper.uninstall", "Uninstalling local Whisper engine and models", None);
-    shutdown_whisper_server();
-    let root = local_whisper_root_dir();
-    if root.exists() {
-        fs::remove_dir_all(&root).map_err(|e| format!("清理本地 Whisper 目录失败: {e}"))?;
-    }
+    tokio::task::spawn_blocking(move || {
+        shutdown_whisper_server();
+        let root = local_whisper_root_dir();
+        if root.exists() {
+            fs::remove_dir_all(&root).map_err(|e| format!("清理本地 Whisper 目录失败: {e}"))?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(get_local_whisper_status(app))
 }
 
@@ -678,6 +1157,12 @@ pub fn list_local_whisper_models(app: AppHandle) -> Vec<String> {
                     .map(|e| e.eq_ignore_ascii_case("bin"))
                     .unwrap_or(false)
                 {
+                    let size_ok = fs::metadata(&path)
+                        .map(|m| m.is_file() && m.len() >= MIN_VALID_MODEL_BYTES)
+                        .unwrap_or(false);
+                    if !size_ok {
+                        continue;
+                    }
                     if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                         found.insert(stem.to_string());
                     }
@@ -734,9 +1219,13 @@ pub async fn run_local_stt(
         if let Some(model_path) = whisper_model_dirs(&app)
             .into_iter()
             .map(|dir| dir.join(&model_name))
-            .find(|candidate| candidate.exists())
+            .find(|candidate| {
+                fs::metadata(candidate)
+                    .map(|m| m.is_file() && m.len() >= MIN_VALID_MODEL_BYTES)
+                    .unwrap_or(false)
+            })
         {
-            if let Ok(Some(port)) = ensure_resident_whisper_server(&app, &model_path) {
+            if let Ok(Some(port)) = ensure_resident_whisper_server_ready(&app, &model_path).await {
                 if let Ok(wav_bytes) = STANDARD.decode(&wav_base64) {
                     if let Ok(text) =
                         try_infer_via_whisper_server(port, wav_bytes, &language, &prompt_hint).await
@@ -908,5 +1397,45 @@ mod tests {
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout), "ok-done");
         assert!(output.stderr.len() >= 131072);
+    }
+
+    #[test]
+    fn enforces_whisper_download_url_allowlists_and_health_json() {
+        assert!(is_allowed_whisper_engine_url(
+            "https://github.com/Yeli-Yang/Voice_Kitchen/releases/download/v1.5.6/voice-kitchen-whisper-win-x64.zip"
+        ));
+        assert!(is_allowed_whisper_engine_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/whisper.zip"
+        ));
+        assert!(!is_allowed_whisper_engine_url(
+            "https://evil.example.com/whisper.zip"
+        ));
+        assert!(is_allowed_whisper_model_url(
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin"
+        ));
+        assert!(is_allowed_whisper_model_url(
+            "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin"
+        ));
+        assert!(is_allowed_whisper_model_url(
+            "https://cas-bridge.xethub.hf.co/xet-bridge-us/abc"
+        ));
+        assert!(!is_allowed_whisper_model_url(
+            "https://169.254.169.254/ggml-base-q5_1.bin"
+        ));
+        assert!(!is_allowed_whisper_model_url(
+            "http://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin"
+        ));
+        assert!(!is_allowed_whisper_model_url("https://evil.com/model.bin"));
+
+        assert!(is_valid_whisper_health_json(r#"{"status":"ok"}"#));
+        assert!(!is_valid_whisper_health_json(r#"{"status":"loading model"}"#));
+        assert!(!is_valid_whisper_health_json("<html>Welcome to nginx!</html>"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn creates_windows_kill_on_close_job_object() {
+        let job = win_job::KillOnCloseJob::create().expect("Windows Job Object should initialize cleanly");
+        drop(job);
     }
 }

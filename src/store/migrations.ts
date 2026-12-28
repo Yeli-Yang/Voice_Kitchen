@@ -215,11 +215,14 @@ export function mergeHydratedAppState<
         };
       }
     }
-    if (secrets.webSearchApiKey) {
-      mergedSettings.webSearch = {
-        ...mergedSettings.webSearch,
-        apiKey: secrets.webSearchApiKey,
-      };
+    if (secrets.webSearchApiKey && !persisted.searchConfigs) {
+      const legacyId = mergedSettings.webSearch.externalProvider ?? 'tavily';
+      if (mergedSearchConfigs[legacyId] && !mergedSearchConfigs[legacyId].apiKey) {
+        mergedSearchConfigs[legacyId] = {
+          ...mergedSearchConfigs[legacyId],
+          apiKey: secrets.webSearchApiKey,
+        };
+      }
     }
   }
 
@@ -361,6 +364,9 @@ export function mergeHydratedAppState<
       ];
     }
   }
+
+  // settings.webSearch 已降级为只读迁移源：完成旧版迁移后统一清零，杜绝已删搜索密钥残留
+  mergedSettings.webSearch = { ...DEFAULT_WEB_SEARCH_SETTINGS };
 
   return {
     ...currentState,

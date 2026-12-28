@@ -74,7 +74,14 @@ type TrackHandle = {
   recognizer: SpeechSdkNamespace.SpeechRecognizer;
   speechConfig: SpeechSdkNamespace.SpeechConfig;
   active: boolean;
+  draining: boolean;
 };
+
+const PAUSE_KEEPALIVE_INTERVAL_MS = 5000;
+const PAUSE_KEEPALIVE_SAMPLES = 1600; // 100ms @ 16kHz
+const TOKEN_REFRESH_INTERVAL_MS = 8 * 60 * 1000;
+const TOKEN_REFRESH_MAX_RETRIES = 3;
+const TOKEN_REFRESH_RETRY_BASE_MS = 15_000;
 
 /**
  * Azure 双轨真流式 STT 会话：
@@ -85,9 +92,14 @@ export class AzureDualStreamSession {
   private readonly options: AzureStreamOptions;
   private sdk: SpeechSdkType | null = null;
   private tracks: Partial<Record<'mic' | 'sys', TrackHandle>> = {};
+  private acceptingPcm = false;
+  private draining = false;
   private paused = false;
   private stopped = false;
+  private stopPromise: Promise<void> | null = null;
   private tokenRefreshTimer: ReturnType<typeof setInterval> | null = null;
+  private tokenRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private pauseKeepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private lastSysRms = 0;
   private lastTimestampMs = 0;
   private cachedTarget: { region: string; wssHost: string; isStandardCloudHost: boolean } | null = null;
@@ -99,11 +111,68 @@ export class AzureDualStreamSession {
     this.options = options;
   }
 
+  private clearPauseKeepalive(): void {
+    if (this.pauseKeepaliveTimer) {
+      clearInterval(this.pauseKeepaliveTimer);
+      this.pauseKeepaliveTimer = null;
+    }
+  }
+
+  private clearTokenTimers(): void {
+    if (this.tokenRefreshTimer) {
+      clearInterval(this.tokenRefreshTimer);
+      this.tokenRefreshTimer = null;
+    }
+    if (this.tokenRetryTimer) {
+      clearTimeout(this.tokenRetryTimer);
+      this.tokenRetryTimer = null;
+    }
+  }
+
+  private refreshAuthTokenWithRetry(attempt = 0): void {
+    if (this.stopped || this.draining) return;
+    if (this.tokenRetryTimer) {
+      clearTimeout(this.tokenRetryTimer);
+      this.tokenRetryTimer = null;
+    }
+    void fetchAzureSpeechToken(
+      this.options.providerId,
+      this.options.config,
+      this.options.bridge,
+    )
+      .then((fresh) => {
+        if (this.stopped || this.draining) return;
+        this.cachedAuthToken = fresh;
+        for (const track of Object.values(this.tracks)) {
+          if (track && track.active && !track.draining) {
+            track.speechConfig.authorizationToken = fresh;
+            (track.recognizer as unknown as { authorizationToken?: string }).authorizationToken = fresh;
+          }
+        }
+      })
+      .catch(() => {
+        if (this.stopped || this.draining) return;
+        if (attempt < TOKEN_REFRESH_MAX_RETRIES) {
+          const delayMs = TOKEN_REFRESH_RETRY_BASE_MS * (attempt + 1);
+          this.tokenRetryTimer = setTimeout(() => {
+            this.tokenRetryTimer = null;
+            this.refreshAuthTokenWithRetry(attempt + 1);
+          }, delayMs);
+        }
+      });
+  }
+
   async start(): Promise<void> {
     const key = this.options.config.apiKey.trim();
     if (!key) {
       throw new Error('缺少 Azure API Key');
     }
+
+    this.stopped = false;
+    this.draining = false;
+    this.paused = false;
+    this.acceptingPcm = true;
+    this.stopPromise = null;
 
     const sdk = await loadBrowserSpeechSdk();
     this.sdk = sdk;
@@ -145,23 +214,9 @@ export class AzureDualStreamSession {
 
     if (authToken) {
       this.tokenRefreshTimer = setInterval(() => {
-        if (this.stopped) return;
-        void fetchAzureSpeechToken(
-          this.options.providerId,
-          this.options.config,
-          this.options.bridge,
-        )
-          .then((fresh) => {
-            this.cachedAuthToken = fresh;
-            for (const track of Object.values(this.tracks)) {
-              if (track && track.active) {
-                track.speechConfig.authorizationToken = fresh;
-                (track.recognizer as unknown as { authorizationToken?: string }).authorizationToken = fresh;
-              }
-            }
-          })
-          .catch(() => {});
-      }, 8 * 60 * 1000);
+        if (this.stopped || this.draining) return;
+        this.refreshAuthTokenWithRetry(0);
+      }, TOKEN_REFRESH_INTERVAL_MS);
     }
   }
 
@@ -269,11 +324,12 @@ export class AzureDualStreamSession {
       recognizer,
       speechConfig,
       active: true,
+      draining: false,
     };
     this.tracks.mic = handle;
 
     recognizer.recognizing = (_s, ev) => {
-      if (this.stopped || !handle.active) return;
+      if (this.stopped || this.draining || !handle.active || handle.draining) return;
       const text = ev.result?.text?.trim() ?? '';
       if (text) {
         this.options.callbacks.onInterim('mic', text);
@@ -281,6 +337,7 @@ export class AzureDualStreamSession {
     };
 
     recognizer.recognized = (_s, ev) => {
+      // 停录/关轨排空阶段（draining）仍放行尾句 onFinal，直到 stopContinuousRecognitionAsync 完成
       if (this.stopped || !handle.active) return;
       if (ev.result?.reason === sdk.ResultReason.RecognizedSpeech) {
         const text = ev.result.text?.trim() ?? '';
@@ -291,16 +348,16 @@ export class AzureDualStreamSession {
           const startMs = Math.max(0, endMs - durMs);
           const detectedLang = this.extractDetectedLanguage(sdk, ev.result, azureLang);
           this.options.callbacks.onFinal('mic', text, startMs, endMs, undefined, detectedLang);
-        } else {
+        } else if (!this.draining && !handle.draining) {
           this.options.callbacks.onInterim('mic', '');
         }
-      } else {
+      } else if (!this.draining && !handle.draining) {
         this.options.callbacks.onInterim('mic', '');
       }
     };
 
     recognizer.canceled = (_s, ev) => {
-      if (this.stopped || !handle.active) return;
+      if (this.stopped || this.draining || !handle.active || handle.draining) return;
       if (ev.reason === sdk.CancellationReason.Error) {
         handle.active = false;
         try {
@@ -319,9 +376,10 @@ export class AzureDualStreamSession {
     await new Promise<void>((resolve, reject) => {
       recognizer.startContinuousRecognitionAsync(
         () => {
-          if (this.stopped) {
+          if (this.stopped || this.draining) {
             handle.active = false;
-            delete this.tracks.mic;
+            handle.draining = false;
+            if (this.tracks.mic === handle) delete this.tracks.mic;
             try {
               pushStream.close();
               recognizer.stopContinuousRecognitionAsync(
@@ -368,11 +426,12 @@ export class AzureDualStreamSession {
       recognizer,
       speechConfig,
       active: true,
+      draining: false,
     };
     this.tracks.sys = handle;
 
     recognizer.recognizing = (_s, ev) => {
-      if (this.stopped || !handle.active) return;
+      if (this.stopped || this.draining || !handle.active || handle.draining) return;
       const text = ev.result?.text?.trim() ?? '';
       if (text) {
         this.options.callbacks.onInterim('sys', text);
@@ -380,6 +439,7 @@ export class AzureDualStreamSession {
     };
 
     recognizer.recognized = (_s, ev) => {
+      // 停录/关轨排空阶段（draining）仍放行尾句 onFinal，直到 stopContinuousRecognitionAsync 完成
       if (this.stopped || !handle.active) return;
       if (ev.result?.reason === sdk.ResultReason.RecognizedSpeech) {
         const text = ev.result.text?.trim() ?? '';
@@ -390,16 +450,16 @@ export class AzureDualStreamSession {
           const startMs = Math.max(0, endMs - durMs);
           const detectedLang = this.extractDetectedLanguage(sdk, ev.result, azureLang);
           this.options.callbacks.onFinal('sys', text, startMs, endMs, undefined, detectedLang);
-        } else {
+        } else if (!this.draining && !handle.draining) {
           this.options.callbacks.onInterim('sys', '');
         }
-      } else {
+      } else if (!this.draining && !handle.draining) {
         this.options.callbacks.onInterim('sys', '');
       }
     };
 
     recognizer.canceled = (_s, ev) => {
-      if (this.stopped || !handle.active) return;
+      if (this.stopped || this.draining || !handle.active || handle.draining) return;
       if (ev.reason === sdk.CancellationReason.Error) {
         handle.active = false;
         try {
@@ -418,9 +478,10 @@ export class AzureDualStreamSession {
     await new Promise<void>((resolve, reject) => {
       recognizer.startContinuousRecognitionAsync(
         () => {
-          if (this.stopped) {
+          if (this.stopped || this.draining) {
             handle.active = false;
-            delete this.tracks.sys;
+            handle.draining = false;
+            if (this.tracks.sys === handle) delete this.tracks.sys;
             try {
               pushStream.close();
               recognizer.stopContinuousRecognitionAsync(
@@ -457,15 +518,19 @@ export class AzureDualStreamSession {
 
   private async closeTrack(channel: 'mic' | 'sys'): Promise<void> {
     const track = this.tracks[channel];
-    if (!track) return;
-    track.active = false;
-    delete this.tracks[channel];
+    if (!track || track.draining) return;
+    track.draining = true;
     this.options.callbacks.onInterim(channel, '');
     await new Promise<void>((resolve) => {
       let done = false;
       const finish = () => {
         if (done) return;
         done = true;
+        track.active = false;
+        track.draining = false;
+        if (this.tracks[channel] === track) {
+          delete this.tracks[channel];
+        }
         try {
           track.recognizer.close();
         } catch {
@@ -473,7 +538,7 @@ export class AzureDualStreamSession {
         }
         resolve();
       };
-      const timer = setTimeout(finish, 1500);
+      const timer = setTimeout(finish, 2000);
       try {
         track.pushStream.close();
       } catch {
@@ -483,12 +548,17 @@ export class AzureDualStreamSession {
         clearTimeout(timer);
         finish();
       };
-      track.recognizer.stopContinuousRecognitionAsync(onDone, onDone);
+      try {
+        track.recognizer.stopContinuousRecognitionAsync(onDone, onDone);
+      } catch {
+        clearTimeout(timer);
+        finish();
+      }
     });
   }
 
   async setCaptureChannels(captureMic: boolean, captureSystem: boolean): Promise<void> {
-    if (this.stopped) return;
+    if (this.stopped || this.draining) return;
     this.options.captureMic = captureMic;
     this.options.captureSystem = captureSystem;
 
@@ -499,7 +569,7 @@ export class AzureDualStreamSession {
       this.lastSysRms = 0;
       await this.closeTrack('sys');
     }
-    if (this.stopped) return;
+    if (this.stopped || this.draining) return;
     if (this.sdk && this.cachedTarget) {
       if (captureMic && !this.tracks.mic?.active) {
         await this.startMicTrack(
@@ -512,7 +582,7 @@ export class AzureDualStreamSession {
           // 轨启动失败时交由 VAD 切片识别自动兜底
         });
       }
-      if (this.stopped) return;
+      if (this.stopped || this.draining) return;
       if (captureSystem && !this.tracks.sys?.active) {
         await this.startSystemRecognizer(
           this.sdk,
@@ -528,27 +598,29 @@ export class AzureDualStreamSession {
   }
 
   pushPcm(micSamples: Float32Array, sysSamples: Float32Array, timestampMs: number): void {
-    if (this.stopped || this.paused) return;
+    if (!this.acceptingPcm || this.stopped || this.draining || this.paused) return;
     this.lastTimestampMs = timestampMs;
 
     const sysTrack = this.tracks.sys;
     const micTrack = this.tracks.mic;
+    const sysReady = Boolean(sysTrack?.active && !sysTrack.draining);
+    const micReady = Boolean(micTrack?.active && !micTrack.draining);
 
     if (sysSamples.length > 0) {
       this.lastSysRms = this.lastSysRms * 0.65 + computeRms(sysSamples) * 0.35;
-      if (sysTrack?.active) {
+      if (sysReady && sysTrack) {
         sysTrack.pushStream.write(float32ToInt16ArrayBuffer(sysSamples));
       }
     } else {
       this.lastSysRms *= 0.85;
       // 防止 Windows WASAPI Loopback 静音期或未共享系统音时 sys WebSocket 因无帧输入触发 1007 超时断连
-      if (sysTrack?.active && micSamples.length > 0) {
+      if (sysReady && sysTrack && micSamples.length > 0) {
         sysTrack.pushStream.write(createSilenceArrayBuffer(micSamples.length));
       }
     }
 
     if (micSamples.length > 0) {
-      if (micTrack?.active) {
+      if (micReady && micTrack) {
         const micRms = computeRms(micSamples);
         const bleedMasked =
           this.options.echoGateEnabled &&
@@ -560,37 +632,63 @@ export class AzureDualStreamSession {
             : float32ToInt16ArrayBuffer(micSamples),
         );
       }
-    } else if (micTrack?.active && sysSamples.length > 0) {
+    } else if (micReady && micTrack && sysSamples.length > 0) {
       micTrack.pushStream.write(createSilenceArrayBuffer(sysSamples.length));
     }
   }
 
   pause(): void {
+    if (this.stopped || this.draining) return;
     this.paused = true;
     this.options.callbacks.onInterim('mic', '');
     this.options.callbacks.onInterim('sys', '');
+    // 暂停期间每 5 秒向活跃通道喂 100ms 静音 PCM 保活，防止超过 Azure 60s 空闲超时断连
+    if (!this.pauseKeepaliveTimer) {
+      this.pauseKeepaliveTimer = setInterval(() => {
+        if (!this.paused || this.stopped || this.draining) {
+          this.clearPauseKeepalive();
+          return;
+        }
+        for (const track of Object.values(this.tracks)) {
+          if (track && track.active && !track.draining) {
+            try {
+              track.pushStream.write(createSilenceArrayBuffer(PAUSE_KEEPALIVE_SAMPLES));
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }, PAUSE_KEEPALIVE_INTERVAL_MS);
+    }
   }
 
   resume(): void {
     this.paused = false;
+    this.clearPauseKeepalive();
   }
 
   isTrackActive(channel: 'mic' | 'sys'): boolean {
-    return Boolean(!this.stopped && this.tracks[channel]?.active);
+    const track = this.tracks[channel];
+    return Boolean(this.acceptingPcm && !this.stopped && !this.draining && track?.active && !track.draining);
   }
 
   async stop(): Promise<void> {
     if (this.stopped) return;
-    this.stopped = true;
-    if (this.tokenRefreshTimer) {
-      clearInterval(this.tokenRefreshTimer);
-      this.tokenRefreshTimer = null;
-    }
+    if (this.stopPromise) return await this.stopPromise;
+
+    this.acceptingPcm = false;
+    this.draining = true;
+    this.clearPauseKeepalive();
+    this.clearTokenTimers();
+    this.options.callbacks.onInterim('mic', '');
+    this.options.callbacks.onInterim('sys', '');
 
     const entries = Object.values(this.tracks).filter((t): t is TrackHandle => Boolean(t));
-    this.tracks = {};
+    for (const track of entries) {
+      track.draining = true;
+    }
 
-    await Promise.all(
+    this.stopPromise = Promise.all(
       entries.map(
         (track) =>
           new Promise<void>((resolve) => {
@@ -598,6 +696,8 @@ export class AzureDualStreamSession {
             const finish = () => {
               if (done) return;
               done = true;
+              track.active = false;
+              track.draining = false;
               try {
                 track.recognizer.close();
               } catch {
@@ -615,10 +715,21 @@ export class AzureDualStreamSession {
               clearTimeout(timer);
               finish();
             };
-            track.recognizer.stopContinuousRecognitionAsync(onDone, onDone);
+            try {
+              track.recognizer.stopContinuousRecognitionAsync(onDone, onDone);
+            } catch {
+              clearTimeout(timer);
+              finish();
+            }
           }),
       ),
-    );
-    void this.sdk;
+    ).then(() => {
+      this.tracks = {};
+      this.stopped = true;
+      this.draining = false;
+      void this.sdk;
+    });
+
+    await this.stopPromise;
   }
 }

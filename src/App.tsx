@@ -22,6 +22,8 @@ import {
   startRecordingSession,
   stopRecordingSession,
 } from './services/recording-controller';
+import { triggerScreenCaptureAnalysis } from './services/screen-assistant';
+import { computeVisionOverlayHeight } from './utils/overlay-layout';
 import { getCurrentAppVersion, runSharedUpdateCheck } from './services/updater';
 import { useAppStore, type ActiveNavTab } from './store/app-store';
 import { useRuntimeStore } from './store/runtime-store';
@@ -32,6 +34,7 @@ import { OnboardingTour } from './components/OnboardingTour';
 import { AppleTooltipHost } from './components/AppleTooltipHost';
 import { StudioView } from './components/StudioView';
 import { UpdateBanner } from './components/UpdateBanner';
+import { WebSnipperModal } from './components/WebSnipperModal';
 
 const SummaryView = lazy(() =>
   import('./components/SummaryView').then((m) => ({ default: m.SummaryView })),
@@ -71,25 +74,90 @@ function resolveThemeName(settingTheme: 'system' | 'light' | 'dark'): 'light' | 
 }
 
 /**
- * 无重渲染同步器：通过 Zustand `.subscribe()` 与节流定时器向桌面端独立悬浮窗推送状态，零 React 重渲染开销。
+ * 无重渲染同步器：
+ * - 高频电平通过轻量事件 `vk-overlay-levels` 推送，由悬浮窗 WaveformVisualizer 内部 ref 直收，零 React 重渲染；
+ * - 低频业务状态仅在状态/字幕/整秒时钟/主题实质变化时才通过 `vk-overlay-state` 推送。
  */
 function DesktopOverlaySync() {
   useEffect(() => {
-    let lastSentAt = 0;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    let lastLevelAt = 0;
+    let levelTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastMic = -1;
+    let lastSys = -1;
 
-    const emitNow = () => {
-      lastSentAt = Date.now();
+    let lastStateAt = 0;
+    let stateTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastStateSig = '';
+
+    let emitFnPromise: Promise<(event: string, payload?: unknown) => Promise<void>> | null = null;
+    const getEmit = () => {
+      if (!emitFnPromise) {
+        emitFnPromise = import('@tauri-apps/api/event').then((m) => m.emit);
+      }
+      return emitFnPromise;
+    };
+
+    const emitLevelsNow = (force = false) => {
+      const rt = useRuntimeStore.getState();
+      if (!force && rt.micLevel === lastMic && rt.sysLevel === lastSys) return;
+      lastMic = rt.micLevel;
+      lastSys = rt.sysLevel;
+      lastLevelAt = Date.now();
+      void getEmit().then((emit) =>
+        emit('vk-overlay-levels', {
+          micLevel: rt.micLevel,
+          sysLevel: rt.sysLevel,
+        }),
+      );
+    };
+
+    const emitStateNow = (force = false) => {
       const rt = useRuntimeStore.getState();
       const app = useAppStore.getState();
       const activeSession =
         app.sessions.find((s) => s.id === app.activeSessionId) ?? app.sessions[0];
-      const recentSegments = activeSession?.segments.slice(-25) ?? [];
+      const sessionId = activeSession?.id ?? '';
+      const rawRecent = activeSession?.segments.slice(-25) ?? [];
+      const streamingMap = rt.streamingTranslations;
+      const recentSegments = rawRecent.map((seg) => {
+        const draft = streamingMap[`${sessionId}:${seg.id}`];
+        return draft && !seg.translation ? { ...seg, translation: draft } : seg;
+      });
       const interimSegments = Object.values(rt.interimSegments).filter(Boolean);
-      void import('@tauri-apps/api/event').then(({ emit }) =>
+      const quantizedDurationMs = Math.floor(rt.recordingDurationMs / 1000) * 1000;
+      const theme = resolveThemeName(app.settings.theme);
+
+      const sig = [
+        rt.recordingStatus,
+        quantizedDurationMs,
+        app.settings.liveSttEnabled ? 1 : 0,
+        app.settings.liveTranslateEnabled ? 1 : 0,
+        rt.pipelineError ?? '',
+        rt.retranscribingSessionId ?? '',
+        rt.importingAudio ? 1 : 0,
+        theme,
+        rt.screenToast ?? '',
+        rt.screenAssistant.visible ? 1 : 0,
+        rt.screenAssistant.collapsed ? 1 : 0,
+        rt.screenAssistant.status,
+        rt.screenAssistant.keyframeId ?? '',
+        rt.screenAssistant.caption,
+        rt.screenAssistant.analysisText,
+        rt.screenAssistant.error ?? '',
+        recentSegments.map((s) => `${s.id}:${s.text}:${s.translation ?? ''}`).join('|'),
+        interimSegments
+          .map((i) => `${i?.channel}:${i?.text}:${i?.translation ?? ''}`)
+          .join('|'),
+      ].join('\u0001');
+
+      if (!force && sig === lastStateSig) return;
+      lastStateSig = sig;
+      lastStateAt = Date.now();
+
+      void getEmit().then((emit) =>
         emit('vk-overlay-state', {
           recordingStatus: rt.recordingStatus,
-          recordingDurationMs: rt.recordingDurationMs,
+          recordingDurationMs: quantizedDurationMs,
           micLevel: rt.micLevel,
           sysLevel: rt.sysLevel,
           liveSttEnabled: app.settings.liveSttEnabled,
@@ -99,25 +167,45 @@ function DesktopOverlaySync() {
           pipelineError: rt.pipelineError,
           retranscribingSessionId: rt.retranscribingSessionId,
           importingAudio: rt.importingAudio,
-          theme: resolveThemeName(app.settings.theme),
+          screenAssistant: rt.screenAssistant,
+          screenToast: rt.screenToast,
+          theme,
         }),
       );
     };
 
-    const scheduleEmit = () => {
+    const scheduleLevels = () => {
       const rt = useRuntimeStore.getState();
-      const elapsed = Date.now() - lastSentAt;
-      if (elapsed >= 150 || rt.recordingStatus !== 'recording') {
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
+      if (rt.micLevel === lastMic && rt.sysLevel === lastSys) return;
+      const elapsed = Date.now() - lastLevelAt;
+      if (elapsed >= 50 || rt.recordingStatus !== 'recording') {
+        if (levelTimer) {
+          clearTimeout(levelTimer);
+          levelTimer = null;
         }
-        emitNow();
-      } else if (!timer) {
-        timer = setTimeout(() => {
-          timer = null;
-          emitNow();
-        }, 150 - elapsed);
+        emitLevelsNow();
+      } else if (!levelTimer) {
+        levelTimer = setTimeout(() => {
+          levelTimer = null;
+          emitLevelsNow();
+        }, 50 - elapsed);
+      }
+    };
+
+    const scheduleState = () => {
+      const rt = useRuntimeStore.getState();
+      const elapsed = Date.now() - lastStateAt;
+      if (elapsed >= 120 || rt.recordingStatus !== 'recording') {
+        if (stateTimer) {
+          clearTimeout(stateTimer);
+          stateTimer = null;
+        }
+        emitStateNow();
+      } else if (!stateTimer) {
+        stateTimer = setTimeout(() => {
+          stateTimer = null;
+          emitStateNow();
+        }, 120 - elapsed);
       }
     };
 
@@ -125,7 +213,8 @@ function DesktopOverlaySync() {
     let cancelled = false;
     void import('@tauri-apps/api/event').then(async ({ listen }) => {
       const fn = await listen('vk-overlay-ready', () => {
-        emitNow();
+        emitStateNow(true);
+        emitLevelsNow(true);
       });
       if (cancelled) {
         fn();
@@ -134,16 +223,34 @@ function DesktopOverlaySync() {
       }
     });
 
-    emitNow();
-    const unsubRuntime = useRuntimeStore.subscribe(scheduleEmit);
-    const unsubApp = useAppStore.subscribe(scheduleEmit);
+    emitStateNow(true);
+    emitLevelsNow(true);
+    const unsubRuntime = useRuntimeStore.subscribe((state, prev) => {
+      if (state.micLevel !== prev.micLevel || state.sysLevel !== prev.sysLevel) {
+        scheduleLevels();
+      }
+      if (
+        state.recordingStatus !== prev.recordingStatus ||
+        Math.floor(state.recordingDurationMs / 1000) !==
+          Math.floor(prev.recordingDurationMs / 1000) ||
+        state.interimSegments !== prev.interimSegments ||
+        state.streamingTranslations !== prev.streamingTranslations ||
+        state.pipelineError !== prev.pipelineError ||
+        state.retranscribingSessionId !== prev.retranscribingSessionId ||
+        state.importingAudio !== prev.importingAudio
+      ) {
+        scheduleState();
+      }
+    });
+    const unsubApp = useAppStore.subscribe(scheduleState);
 
     return () => {
       cancelled = true;
       unlistenReady?.();
       unsubRuntime();
       unsubApp();
-      if (timer) clearTimeout(timer);
+      if (levelTimer) clearTimeout(levelTimer);
+      if (stateTimer) clearTimeout(stateTimer);
     };
   }, []);
 
@@ -224,7 +331,7 @@ export function App() {
                   wavSizeBytes: item.wavSizeBytes,
                 };
                 useAppStore.getState().upsertSession(updated);
-                await bridge.saveSessionData(item.sessionId, JSON.stringify(updated, null, 2));
+                await bridge.saveSessionData(item.sessionId, JSON.stringify(updated));
               }
             }
             useRuntimeStore
@@ -329,6 +436,17 @@ export function App() {
           );
       });
     }
+    const captureShortcut = useAppStore.getState().settings.screenCaptureShortcut?.trim();
+    if (bridge.updateCaptureShortcut && captureShortcut !== undefined) {
+      void bridge.updateCaptureShortcut(captureShortcut).catch((err) => {
+        useRuntimeStore
+          .getState()
+          .setPipelineStatus(
+            null,
+            `抓屏快捷键注册失败：${err instanceof Error ? err.message : String(err)}`,
+          );
+      });
+    }
     if (bridge.getLocalWhisperStatus) {
       void bridge
         .getLocalWhisperStatus()
@@ -370,13 +488,13 @@ export function App() {
     void getPlatformBridge().saveTemplatesToDisk(JSON.stringify(templates));
   }, [isDesktop, templates]);
 
-  // Web 端快捷键支持 Ctrl/Cmd + Shift + R 开始/停止录音
+  // Web 端快捷键支持 Ctrl/Cmd + Shift + R 开始/停止录音、Alt + A 一键抓屏分析
   useEffect(() => {
     if (isDesktop) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'r') {
-        const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
         e.preventDefault();
         const status = useRuntimeStore.getState().recordingStatus;
         if (status === 'idle') {
@@ -388,6 +506,9 @@ export function App() {
         } else {
           void stopRecordingSession().catch(() => {});
         }
+      } else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === 'KeyA') {
+        e.preventDefault();
+        void triggerScreenCaptureAnalysis();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -436,6 +557,9 @@ export function App() {
           void stopRecordingSession().catch(() => {});
         }
       });
+      await register('vk-capture-screen-shortcut', () => {
+        void triggerScreenCaptureAnalysis();
+      });
       await register<string>('vk-audio-error', (ev) => {
         useRuntimeStore.getState().setPipelineStatus(null, ev.payload);
       });
@@ -472,6 +596,42 @@ export function App() {
           case 'toggle-translate':
             s.updateSettings({ liveTranslateEnabled: !s.settings.liveTranslateEnabled });
             break;
+          case 'capture-screen':
+            void triggerScreenCaptureAnalysis();
+            break;
+          case 'dismiss-assistant': {
+            useRuntimeStore.getState().dismissScreenAssistant();
+            const rt = useRuntimeStore.getState();
+            const shouldKeepOverlay = rt.recordingStatus !== 'idle' && s.settings.showFloatingPill;
+            if (shouldKeepOverlay) {
+              const keepExpanded = rt.overlayExpanded;
+              void getPlatformBridge()
+                .setOverlayVisible(
+                  true,
+                  keepExpanded,
+                  computeVisionOverlayHeight(keepExpanded, false, false),
+                )
+                .catch(() => {});
+            } else {
+              rt.setOverlayExpanded(false);
+              void getPlatformBridge().setOverlayVisible(false, false).catch(() => {});
+            }
+            break;
+          }
+          case 'toggle-assistant-collapse': {
+            useRuntimeStore.getState().toggleScreenAssistantCollapsed();
+            const rt = useRuntimeStore.getState();
+            const collapsedNow = rt.screenAssistant.collapsed;
+            const keepExpanded = rt.overlayExpanded;
+            void getPlatformBridge()
+              .setOverlayVisible(
+                true,
+                keepExpanded,
+                computeVisionOverlayHeight(keepExpanded, true, collapsedNow),
+              )
+              .catch(() => {});
+            break;
+          }
         }
       });
     });
@@ -759,6 +919,7 @@ export function App() {
           })}
         </nav>
       </div>
+      {!isDesktop && <WebSnipperModal />}
       <OnboardingTour />
       <AppleTooltipHost />
     </MotionConfig>

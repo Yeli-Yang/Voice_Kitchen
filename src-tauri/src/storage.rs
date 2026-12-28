@@ -1,15 +1,41 @@
+use crate::audio::resampler::StatefulResampler;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, State};
+use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 static STORAGE_SEQ: AtomicU64 = AtomicU64::new(1);
+static SESSION_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn session_write_lock(session_id: &str) -> Arc<Mutex<()>> {
+    let map = SESSION_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(session_id.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+fn release_session_lock_entry(session_id: &str) {
+    if let Some(map) = SESSION_LOCKS.get() {
+        if let Ok(mut guard) = map.lock() {
+            if let Some(lock) = guard.get(session_id) {
+                if Arc::strong_count(lock) <= 1 {
+                    guard.remove(session_id);
+                }
+            }
+        }
+    }
+}
 
 fn validate_session_id(session_id: &str) -> Result<(), String> {
     let ok = session_id.len() >= 3
@@ -80,6 +106,75 @@ pub fn session_dir_checked(session_id: &str) -> Result<PathBuf, String> {
     Ok(sessions_dir().join(session_id))
 }
 
+#[cfg(target_os = "windows")]
+fn win32_replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            lpExistingFileName: *const u16,
+            lpNewFileName: *const u16,
+            dwFlags: u32,
+        ) -> i32;
+    }
+
+    let src_w: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
+    let dst_w: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+    let ok = unsafe {
+        MoveFileExW(
+            src_w.as_ptr(),
+            dst_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// 原子替换目标文件（Windows 使用 MoveFileExW + 短退避重试，严禁先删旧文件制造真空窗口）。
+pub fn atomic_replace_file(tmp_path: &Path, dest_path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        const RETRY_CODES: [i32; 3] = [5, 32, 33]; // ACCESS_DENIED, SHARING_VIOLATION, LOCK_VIOLATION
+        let mut last_err = None;
+        for attempt in 0..5_u64 {
+            match win32_replace_file(tmp_path, dest_path) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    let retryable = err
+                        .raw_os_error()
+                        .map(|code| RETRY_CODES.contains(&code))
+                        .unwrap_or(false);
+                    last_err = Some(err);
+                    if retryable && attempt < 4 {
+                        std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
+        let _ = fs::remove_file(tmp_path);
+        return Err(last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "原子替换文件失败".to_string()));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        fs::rename(tmp_path, dest_path).map_err(|e| {
+            let _ = fs::remove_file(tmp_path);
+            e.to_string()
+        })
+    }
+}
+
 pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -91,14 +186,7 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let seq = STORAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
     fs::write(&tmp_path, bytes).map_err(|e| e.to_string())?;
-    if fs::rename(&tmp_path, path).is_err() {
-        let _ = fs::remove_file(path);
-        fs::rename(&tmp_path, path).map_err(|e| {
-            let _ = fs::remove_file(&tmp_path);
-            e.to_string()
-        })?;
-    }
-    Ok(())
+    atomic_replace_file(&tmp_path, path)
 }
 
 #[tauri::command]
@@ -168,6 +256,8 @@ pub async fn save_session_data(
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
         let dir = session_dir_checked(&session_id)?;
+        let session_lock = session_write_lock(&session_id);
+        let _write_guard = session_lock.lock().unwrap_or_else(|e| e.into_inner());
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let session_file = dir.join("session.json");
 
@@ -465,6 +555,19 @@ pub async fn export_session_wav(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WavChunk16kResult {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub total_frames: u64,
+    pub offset_frames: u64,
+    pub frame_count: usize,
+    pub eof: bool,
+    pub mic_i16_base64: String,
+    pub sys_i16_base64: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StereoWav16kPayload {
     pub mic_i16_base64: String,
     pub sys_i16_base64: String,
@@ -478,67 +581,340 @@ pub struct McpInstallPaths {
     pub default_mcp_entry: String,
 }
 
-/// 跨分块保持小数相位与尾样本的有状态线性重采样器，消除 44.1kHz -> 16kHz 块边界爆音
-struct StatefulLinearResampler {
-    ratio: f64,
-    phase: f64,
-    prev_sample: Option<f32>,
-}
-
-impl StatefulLinearResampler {
-    fn new(src_rate: u32, target_rate: u32) -> Self {
-        let ratio = if src_rate == 0 || target_rate == 0 || src_rate == target_rate {
-            1.0
-        } else {
-            src_rate as f64 / target_rate as f64
-        };
-        Self {
-            ratio,
-            phase: 0.0,
-            prev_sample: None,
-        }
-    }
-
-    fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
-        if input.is_empty() {
-            return;
-        }
-        if (self.ratio - 1.0).abs() < 1e-9 {
-            out.extend_from_slice(input);
-            self.prev_sample = input.last().copied();
-            return;
-        }
-        let len = input.len();
-        let mut pos = self.phase;
-        while pos < len as f64 {
-            if pos < 0.0 {
-                let s0 = self.prev_sample.unwrap_or(input[0]);
-                let s1 = input[0];
-                let frac = (pos + 1.0) as f32;
-                out.push(s0 * (1.0 - frac) + s1 * frac);
-            } else {
-                let idx = (pos.floor() as usize).min(len - 1);
-                let next = (idx + 1).min(len - 1);
-                let frac = (pos - idx as f64) as f32;
-                out.push(input[idx] * (1.0 - frac) + input[next] * frac);
-            }
-            pos += self.ratio;
-        }
-        self.phase = pos - len as f64;
-        self.prev_sample = input.last().copied();
-    }
-}
-
-fn encode_f32_to_i16_base64(samples: &[f32]) -> String {
-    if samples.is_empty() {
-        return String::new();
-    }
-    let mut bytes = Vec::with_capacity(samples.len() * 2);
+fn push_f32_as_i16_le(samples: &[f32], out_bytes: &mut Vec<u8>) {
+    out_bytes.reserve(samples.len().saturating_mul(2));
     for &s in samples {
         let clamped = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-        bytes.extend_from_slice(&clamped.to_le_bytes());
+        out_bytes.extend_from_slice(&clamped.to_le_bytes());
     }
-    STANDARD.encode(bytes)
+}
+
+fn push_f32_as_i16_le_capped(samples: &[f32], out_bytes: &mut Vec<u8>, max_frames: usize) {
+    let cur_frames = out_bytes.len() / 2;
+    let rem = max_frames.saturating_sub(cur_frames);
+    if rem == 0 {
+        return;
+    }
+    push_f32_as_i16_le(&samples[..samples.len().min(rem)], out_bytes);
+}
+
+fn read_wav_chunk_16k_stereo_from_path(
+    wav_path: &Path,
+    offset_frames: u64,
+    max_frames: usize,
+) -> Result<WavChunk16kResult, String> {
+    const DEFAULT_CHUNK_FRAMES: usize = 960_000; // 60s @ 16kHz
+    const MAX_CHUNK_FRAMES: usize = 960_000;
+    const TARGET_RATE: u32 = 16_000;
+
+    if !wav_path.exists() {
+        return Err("本地会话音频文件 audio.wav 不存在".into());
+    }
+    let clamped_max = if max_frames == 0 {
+        DEFAULT_CHUNK_FRAMES
+    } else {
+        max_frames.clamp(1, MAX_CHUNK_FRAMES)
+    };
+
+    let mut reader =
+        hound::WavReader::open(wav_path).map_err(|e| format!("读取本地音频失败: {e}"))?;
+    let spec = reader.spec();
+    let channels = spec.channels.max(1);
+    let ch_usize = channels as usize;
+    let src_rate = spec.sample_rate.max(1);
+    let src_total_frames = u64::from(reader.duration());
+
+    let total_frames: u64 = if src_rate == TARGET_RATE {
+        src_total_frames
+    } else if src_rate == 48_000 {
+        src_total_frames / 3
+    } else {
+        ((src_total_frames as u128).saturating_mul(u128::from(TARGET_RATE)) / u128::from(src_rate))
+            as u64
+    };
+
+    if total_frames == 0 || offset_frames >= total_frames {
+        return Ok(WavChunk16kResult {
+            sample_rate: TARGET_RATE,
+            channels,
+            total_frames,
+            offset_frames,
+            frame_count: 0,
+            eof: true,
+            mic_i16_base64: String::new(),
+            sys_i16_base64: String::new(),
+        });
+    }
+
+    let want_frames = (total_frames - offset_frames).min(clamped_max as u64) as usize;
+    let mut mic_bytes: Vec<u8> = Vec::with_capacity(want_frames.saturating_mul(2));
+    let mut sys_bytes: Vec<u8> = if ch_usize >= 2 {
+        Vec::with_capacity(want_frames.saturating_mul(2))
+    } else {
+        Vec::new()
+    };
+
+    if src_rate == TARGET_RATE {
+        let seek_pos = u32::try_from(offset_frames)
+            .map_err(|_| "音频帧偏移超出 32 位 WAV 索引范围".to_string())?;
+        reader
+            .seek(seek_pos)
+            .map_err(|e| format!("定位 WAV 偏移失败: {e}"))?;
+        let samples_to_read = want_frames.saturating_mul(ch_usize);
+        match spec.sample_format {
+            SampleFormat::Int if spec.bits_per_sample == 16 => {
+                let mut iter = reader.samples::<i16>().take(samples_to_read);
+                let mut frame_buf = [0_i16; 8];
+                'outer_i16: loop {
+                    for slot in frame_buf.iter_mut().take(ch_usize.min(8)) {
+                        match iter.next() {
+                            Some(Ok(v)) => *slot = v,
+                            _ => break 'outer_i16,
+                        }
+                    }
+                    for _ in 8..ch_usize {
+                        if iter.next().is_none() {
+                            break 'outer_i16;
+                        }
+                    }
+                    mic_bytes.extend_from_slice(&frame_buf[0].to_le_bytes());
+                    if ch_usize >= 2 {
+                        sys_bytes.extend_from_slice(&frame_buf[1].to_le_bytes());
+                    }
+                }
+            }
+            SampleFormat::Int => {
+                let shift = spec.bits_per_sample.clamp(1, 32).saturating_sub(1);
+                let denom = (((1_i64 << shift) - 1) as f32).max(1.0);
+                let mut iter = reader.samples::<i32>().take(samples_to_read);
+                let mut frame_buf = [0.0_f32; 8];
+                'outer_i32: loop {
+                    for slot in frame_buf.iter_mut().take(ch_usize.min(8)) {
+                        match iter.next() {
+                            Some(Ok(v)) => *slot = v as f32 / denom,
+                            _ => break 'outer_i32,
+                        }
+                    }
+                    for _ in 8..ch_usize {
+                        if iter.next().is_none() {
+                            break 'outer_i32;
+                        }
+                    }
+                    let l = (frame_buf[0].clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                    mic_bytes.extend_from_slice(&l.to_le_bytes());
+                    if ch_usize >= 2 {
+                        let r = (frame_buf[1].clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                        sys_bytes.extend_from_slice(&r.to_le_bytes());
+                    }
+                }
+            }
+            SampleFormat::Float => {
+                let mut iter = reader.samples::<f32>().take(samples_to_read);
+                let mut frame_buf = [0.0_f32; 8];
+                'outer_f32: loop {
+                    for slot in frame_buf.iter_mut().take(ch_usize.min(8)) {
+                        match iter.next() {
+                            Some(Ok(v)) => *slot = v,
+                            _ => break 'outer_f32,
+                        }
+                    }
+                    for _ in 8..ch_usize {
+                        if iter.next().is_none() {
+                            break 'outer_f32;
+                        }
+                    }
+                    let l = (frame_buf[0].clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                    mic_bytes.extend_from_slice(&l.to_le_bytes());
+                    if ch_usize >= 2 {
+                        let r = (frame_buf[1].clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                        sys_bytes.extend_from_slice(&r.to_le_bytes());
+                    }
+                }
+            }
+        }
+    } else {
+        // 历史 48kHz 按精确 3 倍帧偏移 seek，其他采样率按比例 seek，统一走有状态抗混叠重采样器
+        let src_offset: u64 = if src_rate == 48_000 {
+            offset_frames.saturating_mul(3)
+        } else {
+            ((offset_frames as u128).saturating_mul(u128::from(src_rate)) / u128::from(TARGET_RATE))
+                as u64
+        };
+        if src_offset >= src_total_frames {
+            return Ok(WavChunk16kResult {
+                sample_rate: TARGET_RATE,
+                channels,
+                total_frames,
+                offset_frames,
+                frame_count: 0,
+                eof: true,
+                mic_i16_base64: String::new(),
+                sys_i16_base64: String::new(),
+            });
+        }
+        let seek_pos = u32::try_from(src_offset)
+            .map_err(|_| "源音频帧偏移超出 32 位 WAV 索引范围".to_string())?;
+        reader
+            .seek(seek_pos)
+            .map_err(|e| format!("定位源 WAV 偏移失败: {e}"))?;
+
+        let src_margin = ((src_rate as f64 / TARGET_RATE as f64).ceil() as u64).saturating_add(4);
+        let src_limit: u64 = if src_rate == 48_000 {
+            (want_frames as u64).saturating_mul(3)
+        } else {
+            (((want_frames as u128).saturating_mul(u128::from(src_rate)))
+                .div_ceil(u128::from(TARGET_RATE)) as u64)
+                .saturating_add(src_margin)
+        }
+        .min(src_total_frames.saturating_sub(src_offset));
+
+        let block_frames: usize = 16_384;
+        let mut mic_block = Vec::with_capacity(block_frames);
+        let mut sys_block = Vec::with_capacity(if ch_usize >= 2 { block_frames } else { 0 });
+        let mut mic_out = Vec::with_capacity(block_frames);
+        let mut sys_out = Vec::with_capacity(if ch_usize >= 2 { block_frames } else { 0 });
+        let mut mic_resampler = StatefulResampler::new(src_rate, TARGET_RATE);
+        let mut sys_resampler = StatefulResampler::new(src_rate, TARGET_RATE);
+        let mut src_frames_read: u64 = 0;
+
+        let mut flush_block = |mic_blk: &mut Vec<f32>,
+                               sys_blk: &mut Vec<f32>,
+                               mic_dst: &mut Vec<u8>,
+                               sys_dst: &mut Vec<u8>| {
+            if mic_blk.is_empty() {
+                return;
+            }
+            mic_out.clear();
+            mic_resampler.process(mic_blk, &mut mic_out);
+            push_f32_as_i16_le_capped(&mic_out, mic_dst, want_frames);
+            if ch_usize >= 2 {
+                sys_out.clear();
+                sys_resampler.process(sys_blk, &mut sys_out);
+                push_f32_as_i16_le_capped(&sys_out, sys_dst, want_frames);
+            }
+            mic_blk.clear();
+            sys_blk.clear();
+        };
+
+        let samples_cap = src_limit.saturating_mul(ch_usize as u64) as usize;
+        match spec.sample_format {
+            SampleFormat::Int => {
+                let shift = spec.bits_per_sample.clamp(1, 32).saturating_sub(1);
+                let denom = (((1_i64 << shift) - 1) as f32).max(1.0);
+                let mut iter = reader.samples::<i32>().take(samples_cap);
+                let mut frame_buf = [0.0_f32; 8];
+                'res_i32: while src_frames_read < src_limit && mic_bytes.len() / 2 < want_frames {
+                    for slot in frame_buf.iter_mut().take(ch_usize.min(8)) {
+                        match iter.next() {
+                            Some(Ok(v)) => *slot = v as f32 / denom,
+                            _ => break 'res_i32,
+                        }
+                    }
+                    for _ in 8..ch_usize {
+                        if iter.next().is_none() {
+                            break 'res_i32;
+                        }
+                    }
+                    src_frames_read += 1;
+                    mic_block.push(frame_buf[0]);
+                    if ch_usize >= 2 {
+                        sys_block.push(frame_buf[1]);
+                    }
+                    if mic_block.len() >= block_frames {
+                        flush_block(&mut mic_block, &mut sys_block, &mut mic_bytes, &mut sys_bytes);
+                    }
+                }
+            }
+            SampleFormat::Float => {
+                let mut iter = reader.samples::<f32>().take(samples_cap);
+                let mut frame_buf = [0.0_f32; 8];
+                'res_f32: while src_frames_read < src_limit && mic_bytes.len() / 2 < want_frames {
+                    for slot in frame_buf.iter_mut().take(ch_usize.min(8)) {
+                        match iter.next() {
+                            Some(Ok(v)) => *slot = v,
+                            _ => break 'res_f32,
+                        }
+                    }
+                    for _ in 8..ch_usize {
+                        if iter.next().is_none() {
+                            break 'res_f32;
+                        }
+                    }
+                    src_frames_read += 1;
+                    mic_block.push(frame_buf[0]);
+                    if ch_usize >= 2 {
+                        sys_block.push(frame_buf[1]);
+                    }
+                    if mic_block.len() >= block_frames {
+                        flush_block(&mut mic_block, &mut sys_block, &mut mic_bytes, &mut sys_bytes);
+                    }
+                }
+            }
+        }
+        flush_block(&mut mic_block, &mut sys_block, &mut mic_bytes, &mut sys_bytes);
+
+        if src_offset + src_frames_read >= src_total_frames && mic_bytes.len() / 2 < want_frames {
+            mic_out.clear();
+            mic_resampler.flush(&mut mic_out);
+            push_f32_as_i16_le_capped(&mic_out, &mut mic_bytes, want_frames);
+            if ch_usize >= 2 {
+                sys_out.clear();
+                sys_resampler.flush(&mut sys_out);
+                push_f32_as_i16_le_capped(&sys_out, &mut sys_bytes, want_frames);
+            }
+        }
+    }
+
+    let frame_count = if ch_usize >= 2 {
+        (mic_bytes.len() / 2).min(sys_bytes.len() / 2)
+    } else {
+        mic_bytes.len() / 2
+    };
+    mic_bytes.truncate(frame_count * 2);
+    if ch_usize >= 2 {
+        sys_bytes.truncate(frame_count * 2);
+    }
+
+    let mic_i16_base64 = if mic_bytes.is_empty() {
+        String::new()
+    } else {
+        STANDARD.encode(&mic_bytes)
+    };
+    drop(mic_bytes);
+
+    let sys_i16_base64 = if sys_bytes.is_empty() {
+        String::new()
+    } else {
+        STANDARD.encode(&sys_bytes)
+    };
+    drop(sys_bytes);
+
+    let eof = frame_count == 0 || offset_frames.saturating_add(frame_count as u64) >= total_frames;
+
+    Ok(WavChunk16kResult {
+        sample_rate: TARGET_RATE,
+        channels,
+        total_frames,
+        offset_frames,
+        frame_count,
+        eof,
+        mic_i16_base64,
+        sys_i16_base64,
+    })
+}
+
+#[tauri::command]
+pub async fn read_session_wav_chunk_16k_stereo(
+    session_id: String,
+    offset_frames: u64,
+    max_frames: usize,
+) -> Result<WavChunk16kResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let wav_path = session_dir_checked(&session_id)?.join("audio.wav");
+        read_wav_chunk_16k_stereo_from_path(&wav_path, offset_frames, max_frames)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -622,23 +998,26 @@ pub async fn read_session_wav_16k_stereo_base64(
             .map_err(|e| format!("读取本地音频失败: {e}"))?;
         let spec = reader.spec();
         let channels = spec.channels.max(1) as usize;
-        let total_frames = (reader.duration() as usize) / 1;
+        let total_frames = reader.duration() as usize;
         let est_16k_frames = ((total_frames as u64)
             .saturating_mul(16000)
             / u64::from(spec.sample_rate.max(1))) as usize;
 
-        let mut mic_16k = Vec::with_capacity(est_16k_frames);
-        let mut sys_16k = if channels >= 2 {
-            Vec::with_capacity(est_16k_frames)
+        // 直接量化为 i16 LE 字节并在编码单轨后立即 drop，避免 f32 与双轨缓冲同时驻留内存
+        let mut mic_bytes = Vec::with_capacity(est_16k_frames.saturating_mul(2));
+        let mut sys_bytes = if channels >= 2 {
+            Vec::with_capacity(est_16k_frames.saturating_mul(2))
         } else {
             Vec::new()
         };
 
         let block_frames = spec.sample_rate.max(1600) as usize;
         let mut mic_block = Vec::with_capacity(block_frames);
-        let mut sys_block = Vec::with_capacity(block_frames);
-        let mut mic_resampler = StatefulLinearResampler::new(spec.sample_rate, 16000);
-        let mut sys_resampler = StatefulLinearResampler::new(spec.sample_rate, 16000);
+        let mut sys_block = Vec::with_capacity(if channels >= 2 { block_frames } else { 0 });
+        let mut mic_out = Vec::with_capacity(16000);
+        let mut sys_out = Vec::with_capacity(if channels >= 2 { 16000 } else { 0 });
+        let mut mic_resampler = StatefulResampler::new(spec.sample_rate, 16000);
+        let mut sys_resampler = StatefulResampler::new(spec.sample_rate, 16000);
 
         drain_wav_sample_blocks(&mut reader, spec, block_frames, |interleaved| {
             mic_block.clear();
@@ -649,16 +1028,47 @@ pub async fn read_session_wav_16k_stereo_base64(
                     sys_block.push(frame[1]);
                 }
             }
-            mic_resampler.process(&mic_block, &mut mic_16k);
+            mic_out.clear();
+            mic_resampler.process(&mic_block, &mut mic_out);
+            push_f32_as_i16_le(&mic_out, &mut mic_bytes);
             if channels >= 2 {
-                sys_resampler.process(&sys_block, &mut sys_16k);
+                sys_out.clear();
+                sys_resampler.process(&sys_block, &mut sys_out);
+                push_f32_as_i16_le(&sys_out, &mut sys_bytes);
             }
             Ok(())
         })?;
 
+        mic_out.clear();
+        mic_resampler.flush(&mut mic_out);
+        push_f32_as_i16_le(&mic_out, &mut mic_bytes);
+        if channels >= 2 {
+            sys_out.clear();
+            sys_resampler.flush(&mut sys_out);
+            push_f32_as_i16_le(&sys_out, &mut sys_bytes);
+        }
+        drop(mic_block);
+        drop(sys_block);
+        drop(mic_out);
+        drop(sys_out);
+
+        let mic_i16_base64 = if mic_bytes.is_empty() {
+            String::new()
+        } else {
+            STANDARD.encode(&mic_bytes)
+        };
+        drop(mic_bytes);
+
+        let sys_i16_base64 = if sys_bytes.is_empty() {
+            String::new()
+        } else {
+            STANDARD.encode(&sys_bytes)
+        };
+        drop(sys_bytes);
+
         Ok(StereoWav16kPayload {
-            mic_i16_base64: encode_f32_to_i16_base64(&mic_16k),
-            sys_i16_base64: encode_f32_to_i16_base64(&sys_16k),
+            mic_i16_base64,
+            sys_i16_base64,
             has_stereo: channels >= 2,
         })
     })
@@ -690,7 +1100,7 @@ pub async fn read_session_wav_16k_base64(session_id: String) -> Result<String, S
             let mut writer = WavWriter::new(&mut cursor, out_spec).map_err(|e| e.to_string())?;
             let block_frames = spec.sample_rate.max(1600) as usize;
             let mut mono_block = Vec::with_capacity(block_frames);
-            let mut mono_resampler = StatefulLinearResampler::new(spec.sample_rate, target_rate);
+            let mut mono_resampler = StatefulResampler::new(spec.sample_rate, target_rate);
             let mut downsampled = Vec::with_capacity(16000);
 
             drain_wav_sample_blocks(&mut reader, spec, block_frames, |interleaved| {
@@ -707,6 +1117,12 @@ pub async fn read_session_wav_16k_base64(session_id: String) -> Result<String, S
                 }
                 Ok(())
             })?;
+            downsampled.clear();
+            mono_resampler.flush(&mut downsampled);
+            for &s in &downsampled {
+                let clamped = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                writer.write_sample(clamped).map_err(|e| e.to_string())?;
+            }
             writer.finalize().map_err(|e| e.to_string())?;
         }
 
@@ -726,9 +1142,14 @@ pub async fn delete_session_data(
     }
     tokio::task::spawn_blocking(move || {
         let dir = session_dir_checked(&session_id)?;
+        let session_lock = session_write_lock(&session_id);
+        let _write_guard = session_lock.lock().unwrap_or_else(|e| e.into_inner());
         if dir.exists() {
             fs::remove_dir_all(&dir).map_err(|e| format!("清理本地会话目录失败: {e}"))?;
         }
+        drop(_write_guard);
+        drop(session_lock);
+        release_session_lock_entry(&session_id);
         Ok(())
     })
     .await
@@ -810,6 +1231,7 @@ pub async fn purge_all_local_data(
     if state.audio_manager.running.load(Ordering::SeqCst) {
         return Err("正在录音中，请先停止录音后再执行清理或卸载".into());
     }
+    let _ = app.autolaunch().disable();
     tokio::task::spawn_blocking(move || {
         // 先关闭本地 Whisper 常驻服务与日志句柄，避免 Windows 文件句柄占用导致删除失败
         crate::stt_local::shutdown_whisper_server();
@@ -817,6 +1239,34 @@ pub async fn purge_all_local_data(
         let root = data_root_dir();
         if root.exists() {
             fs::remove_dir_all(&root).map_err(|e| format!("清理应用数据目录失败: {e}"))?;
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(base_dirs) = directories::BaseDirs::new() {
+                let local_vk = base_dirs.data_local_dir().join("VoiceKitchen");
+                let local_mcp = local_vk.join("mcp");
+                if local_mcp.exists() {
+                    let _ = fs::remove_dir_all(&local_mcp);
+                }
+                // 若 %LOCALAPPDATA%\VoiceKitchen 下已无其他文件则顺手清理空目录
+                if local_vk.exists() {
+                    let _ = fs::remove_dir(&local_vk);
+                }
+            }
+            // 兜底删除 HKCU Run 自启注册表项，避免插件未命中键名时遗留
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let _ = std::process::Command::new("reg")
+                .args([
+                    "delete",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "VoiceKitchen",
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
         }
 
         #[cfg(target_os = "macos")]
@@ -888,4 +1338,120 @@ pub async fn purge_all_local_data(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_sample_wav(
+        path: &Path,
+        sample_rate: u32,
+        channels: u16,
+        frames: usize,
+        gen: impl Fn(usize, u16) -> i16,
+    ) {
+        let spec = WavSpec {
+            channels,
+            sample_rate,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        let mut writer = WavWriter::create(path, spec).unwrap();
+        for f in 0..frames {
+            for ch in 0..channels {
+                writer.write_sample(gen(f, ch)).unwrap();
+            }
+        }
+        writer.finalize().unwrap();
+    }
+
+    #[test]
+    fn streams_16k_stereo_wav_in_exact_chunks_with_eof() {
+        let tmp = std::env::temp_dir().join(format!("vk_chunk16k_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp);
+        let wav_path = tmp.join("stereo16k.wav");
+        let total = 35_000_usize;
+        write_sample_wav(&wav_path, 16_000, 2, total, |f, ch| {
+            if ch == 0 {
+                (f % 1000) as i16
+            } else {
+                -((f % 1000) as i16)
+            }
+        });
+
+        let c1 = read_wav_chunk_16k_stereo_from_path(&wav_path, 0, 16_000).unwrap();
+        assert_eq!(c1.sample_rate, 16_000);
+        assert_eq!(c1.channels, 2);
+        assert_eq!(c1.total_frames, 35_000);
+        assert_eq!(c1.offset_frames, 0);
+        assert_eq!(c1.frame_count, 16_000);
+        assert!(!c1.eof);
+        let mic1 = STANDARD.decode(&c1.mic_i16_base64).unwrap();
+        let sys1 = STANDARD.decode(&c1.sys_i16_base64).unwrap();
+        assert_eq!(mic1.len(), 16_000 * 2);
+        assert_eq!(sys1.len(), 16_000 * 2);
+        assert_eq!(i16::from_le_bytes([mic1[0], mic1[1]]), 0);
+        assert_eq!(i16::from_le_bytes([mic1[2], mic1[3]]), 1);
+        assert_eq!(i16::from_le_bytes([sys1[2], sys1[3]]), -1);
+
+        let c2 = read_wav_chunk_16k_stereo_from_path(&wav_path, 16_000, 16_000).unwrap();
+        assert_eq!(c2.frame_count, 16_000);
+        assert!(!c2.eof);
+
+        let c3 = read_wav_chunk_16k_stereo_from_path(&wav_path, 32_000, 16_000).unwrap();
+        assert_eq!(c3.frame_count, 3_000);
+        assert!(c3.eof);
+
+        let c4 = read_wav_chunk_16k_stereo_from_path(&wav_path, 35_000, 16_000).unwrap();
+        assert_eq!(c4.frame_count, 0);
+        assert!(c4.eof);
+        assert!(c4.mic_i16_base64.is_empty());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn streams_legacy_48k_stereo_wav_with_3x_seek_and_resampling() {
+        let tmp = std::env::temp_dir().join(format!("vk_chunk48k_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp);
+        let wav_path = tmp.join("stereo48k.wav");
+        // 1.5s @ 48kHz = 72,000 source frames -> 24,000 frames @ 16kHz
+        write_sample_wav(&wav_path, 48_000, 2, 72_000, |_, ch| {
+            if ch == 0 {
+                12_000
+            } else {
+                -8_000
+            }
+        });
+
+        let c1 = read_wav_chunk_16k_stereo_from_path(&wav_path, 0, 16_000).unwrap();
+        assert_eq!(c1.total_frames, 24_000);
+        assert_eq!(c1.frame_count, 16_000);
+        assert!(!c1.eof);
+        let mic1 = STANDARD.decode(&c1.mic_i16_base64).unwrap();
+        let sys1 = STANDARD.decode(&c1.sys_i16_base64).unwrap();
+        let l0 = i16::from_le_bytes([mic1[0], mic1[1]]);
+        let r0 = i16::from_le_bytes([sys1[0], sys1[1]]);
+        assert!((l0 - 12_000).abs() <= 4);
+        assert!((r0 - (-8_000)).abs() <= 4);
+
+        let c2 = read_wav_chunk_16k_stereo_from_path(&wav_path, 16_000, 16_000).unwrap();
+        assert_eq!(c2.frame_count, 8_000);
+        assert!(c2.eof);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn atomic_write_bytes_replaces_existing_file_without_vanishing() {
+        let tmp = std::env::temp_dir().join(format!("vk_atomic_write_{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp);
+        let target = tmp.join("session.json");
+        atomic_write_bytes(&target, br#"{"v":1}"#).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"v":1}"#);
+        atomic_write_bytes(&target, br#"{"v":2}"#).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"v":2}"#);
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

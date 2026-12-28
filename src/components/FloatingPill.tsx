@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   ArrowDown,
+  Camera,
   ChevronDown,
   ChevronUp,
   Languages,
@@ -13,7 +14,12 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../store/app-store';
-import { useRuntimeStore, type InterimSegment } from '../store/runtime-store';
+import {
+  INITIAL_SCREEN_ASSISTANT_STATE,
+  useRuntimeStore,
+  type InterimSegment,
+  type ScreenAssistantState,
+} from '../store/runtime-store';
 import { formatTimestamp } from '../utils/time';
 import {
   RECORDING_LIMIT_WARNING_MS,
@@ -22,10 +28,13 @@ import {
   startRecordingSession,
   stopRecordingSession,
 } from '../services/recording-controller';
+import { triggerScreenCaptureAnalysis } from '../services/screen-assistant';
+import { computeVisionOverlayHeight } from '../utils/overlay-layout';
 import { getPlatformBridge } from '../services/platform';
 import { isTauriEnvironment } from '../services/platform/platform-bridge';
 import type { TranscriptSegment } from '../types/domain';
 import { APPLE_SPRING_CRISP } from './SpringPrimitives';
+import { ScreenAssistantCard } from './ScreenAssistantCard';
 import { WaveformVisualizer } from './WaveformVisualizer';
 
 interface FloatingPillProps {
@@ -35,6 +44,7 @@ interface FloatingPillProps {
 }
 
 const EMPTY_INTERIMS: Partial<Record<'mic' | 'sys', InterimSegment>> = {};
+const EMPTY_STREAMING: Record<string, string> = {};
 
 interface OverlaySyncedState {
   recordingStatus: 'idle' | 'starting' | 'recording' | 'paused';
@@ -48,6 +58,8 @@ interface OverlaySyncedState {
   pipelineError?: string | null;
   retranscribingSessionId?: string | null;
   importingAudio?: boolean;
+  screenAssistant?: ScreenAssistantState;
+  screenToast?: string | null;
   theme?: 'light' | 'dark';
 }
 
@@ -112,6 +124,16 @@ export function FloatingPill({
     isRemoteOverlay ? false : s.importingAudio,
   );
   const localInterimsMap = useRuntimeStore((s) => (isRemoteOverlay ? EMPTY_INTERIMS : s.interimSegments));
+  const localStreamingMap = useRuntimeStore((s) =>
+    isRemoteOverlay ? EMPTY_STREAMING : s.streamingTranslations,
+  );
+  const localScreenAssistant = useRuntimeStore((s) =>
+    isRemoteOverlay ? INITIAL_SCREEN_ASSISTANT_STATE : s.screenAssistant,
+  );
+  const localScreenToast = useRuntimeStore((s) => (isRemoteOverlay ? null : s.screenToast));
+  const localActiveSessionId = useAppStore((s) =>
+    isRemoteOverlay ? '' : (s.activeSessionId ?? s.sessions[0]?.id ?? ''),
+  );
 
   useEffect(() => {
     if (!isRemoteOverlay) return;
@@ -167,10 +189,20 @@ export function FloatingPill({
   const isImportingAudio = Boolean(
     isRemoteOverlay ? syncedState?.importingAudio : localImportingAudio,
   );
+  const screenAssistant: ScreenAssistantState = isRemoteOverlay
+    ? (syncedState?.screenAssistant ?? INITIAL_SCREEN_ASSISTANT_STATE)
+    : localScreenAssistant;
+  const screenToast = isRemoteOverlay ? (syncedState?.screenToast ?? null) : localScreenToast;
+  const bridge = getPlatformBridge();
+  const canCaptureScreen = Boolean(bridge.startInteractiveSnip || bridge.captureScreenKeyframe);
+  const isMac = bridge.platformName === 'macos';
 
   const recentSegments = isRemoteOverlay
     ? (syncedState?.recentSegments ?? [])
-    : localRecentSegments;
+    : localRecentSegments.map((seg) => {
+        const draft = localStreamingMap[`${localActiveSessionId}:${seg.id}`];
+        return draft && !seg.translation ? { ...seg, translation: draft } : seg;
+      });
   const interimSegments = isRemoteOverlay
     ? (syncedState?.interimSegments ?? [])
     : Object.values(localInterimsMap).filter((item): item is InterimSegment => Boolean(item && item.text.trim()));
@@ -240,7 +272,16 @@ export function FloatingPill({
   }, []);
 
   const dispatchAction = async (
-    action: 'start' | 'pause' | 'resume' | 'stop' | 'toggle-stt' | 'toggle-translate',
+    action:
+      | 'start'
+      | 'pause'
+      | 'resume'
+      | 'stop'
+      | 'toggle-stt'
+      | 'toggle-translate'
+      | 'capture-screen'
+      | 'dismiss-assistant'
+      | 'toggle-assistant-collapse',
   ) => {
     if (isRemoteOverlay) {
       const { emit } = await import('@tauri-apps/api/event');
@@ -270,14 +311,29 @@ export function FloatingPill({
       case 'toggle-translate':
         updateSettings({ liveTranslateEnabled: !liveTranslateEnabledSetting });
         break;
+      case 'capture-screen':
+        void triggerScreenCaptureAnalysis();
+        break;
+      case 'dismiss-assistant':
+        useRuntimeStore.getState().dismissScreenAssistant();
+        break;
+      case 'toggle-assistant-collapse':
+        useRuntimeStore.getState().toggleScreenAssistantCollapsed();
+        break;
     }
   };
 
   const handleToggleExpand = async () => {
     const next = !expanded;
     setExpanded(next);
+    useRuntimeStore.getState().setOverlayExpanded(next);
     if (isStandaloneWindow) {
-      await getPlatformBridge().setOverlayVisible(true, next).catch(() => {});
+      const targetHeight = computeVisionOverlayHeight(
+        next,
+        screenAssistant.visible,
+        screenAssistant.collapsed,
+      );
+      await getPlatformBridge().setOverlayVisible(true, next, targetHeight).catch(() => {});
     }
   };
 
@@ -368,6 +424,7 @@ export function FloatingPill({
               micLevel={micLevel}
               sysLevel={sysLevel}
               subscribeRuntime={!isRemoteOverlay}
+              subscribeOverlayLevels={isRemoteOverlay}
               active={recordingStatus === 'recording'}
               compact
             />
@@ -429,6 +486,7 @@ export function FloatingPill({
                 micLevel={micLevel}
                 sysLevel={sysLevel}
                 subscribeRuntime={!isRemoteOverlay}
+                subscribeOverlayLevels={isRemoteOverlay}
                 active={recordingStatus === 'recording'}
                 compact
               />
@@ -443,6 +501,18 @@ export function FloatingPill({
         </div>
 
         <div className="flex items-center gap-1 shrink-0" data-no-drag="true">
+          {canCaptureScreen && (
+            <button
+              type="button"
+              onClick={() => void dispatchAction('capture-screen')}
+              className="vk-pressable p-1.5 rounded-full text-white"
+              style={{ background: 'var(--vk-indigo)' }}
+              title={isMac ? '一键抓屏实时分析（快捷键 Option+A）' : '一键抓屏实时分析（快捷键 Alt+A）'}
+              aria-label="抓屏实时分析"
+            >
+              <Camera className="w-3.5 h-3.5" />
+            </button>
+          )}
           {recordingStatus === 'idle' ? (
             <button
               type="button"
@@ -516,7 +586,11 @@ export function FloatingPill({
           {isStandaloneWindow && (
             <button
               type="button"
-              onClick={() => void getPlatformBridge().setOverlayVisible(false, false)}
+              onClick={() => {
+                setExpanded(false);
+                useRuntimeStore.getState().setOverlayExpanded(false);
+                void getPlatformBridge().setOverlayVisible(false, false);
+              }}
               className="vk-pressable p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10"
               title="隐藏悬浮窗"
               aria-label="隐藏悬浮窗"
@@ -527,19 +601,44 @@ export function FloatingPill({
         </div>
       </div>
 
+      {/* 跨平台实时视觉分析卡片与轻提示 */}
+      {(screenToast || screenAssistant.visible) && (
+        <div className="shrink-0 px-3 pb-2.5" data-no-drag="true">
+          {screenToast && !screenAssistant.visible && (
+            <div
+              className="px-2.5 py-1.5 rounded-xl text-[11px] font-medium border"
+              style={{
+                background: 'var(--vk-indigo-soft)',
+                color: 'var(--vk-indigo)',
+                borderColor: 'var(--vk-indigo)',
+              }}
+            >
+              {screenToast}
+            </div>
+          )}
+          <ScreenAssistantCard
+            state={screenAssistant}
+            compact
+            onCaptureAgain={canCaptureScreen ? () => void dispatchAction('capture-screen') : undefined}
+            onToggleCollapse={() => void dispatchAction('toggle-assistant-collapse')}
+            onDismiss={() => void dispatchAction('dismiss-assistant')}
+          />
+        </div>
+      )}
+
       {/* 展开区：实时 STT 字幕 & 实时翻译开关 + 双语滚动字幕 */}
       <AnimatePresence initial={false}>
         {expanded && (
           <motion.div
             key="pill-expanded"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
+            initial={isStandaloneWindow ? { opacity: 0 } : { opacity: 0, height: 0 }}
+            animate={isStandaloneWindow ? { opacity: 1 } : { opacity: 1, height: 'auto' }}
+            exit={isStandaloneWindow ? { opacity: 0 } : { opacity: 0, height: 0 }}
             transition={APPLE_SPRING_CRISP}
-            className="px-3.5 pb-3.5 pt-1 border-t"
+            className="px-3.5 pb-3.5 pt-1 border-t flex-1 min-h-0 flex flex-col"
             style={{ borderColor: 'var(--vk-border)' }}
           >
-            <div className="flex items-center gap-2 mb-2.5">
+            <div className="shrink-0 flex items-center gap-2 mb-2.5">
               <button
                 type="button"
                 aria-pressed={liveSttEnabled}

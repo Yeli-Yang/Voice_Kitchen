@@ -68,7 +68,6 @@ describe('recording-controller lifecycle & retranslation regression guards', () 
         ...state.aiConfigs,
         deepseek: {
           ...state.aiConfigs.deepseek,
-          enabled: true,
           apiKey: 'test-key',
           model: 'deepseek-chat',
         },

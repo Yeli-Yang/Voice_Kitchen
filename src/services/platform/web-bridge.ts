@@ -2,22 +2,31 @@ import type { RecordingSession } from '../../types/domain';
 import {
   decodeWavBlobTo16kStereo,
   downsampleWavBlobTo16kMono,
+  parseWavDataHeader,
+  readWavSample,
+  resampleLinear,
 } from '../audio/wav-encoder';
 import { sanitizeFilename } from '../../utils/time';
 import {
+  deleteKeyframeFromBrowserDb,
+  deleteSessionKeyframesFromBrowserDb,
   deleteSessionMetaFromBrowserDb,
   deleteWavFromBrowserDb,
   listOrphanWavChunkSessionIds,
   loadAllSessionsFromBrowserDb,
+  loadKeyframeFromBrowserDb,
   loadSessionWavBlobFromBrowserDb,
   recoverOrphanWavSessionFromBrowserDb,
+  saveKeyframeToBrowserDb,
   saveSessionMetaToBrowserDb,
   saveWavBlobToBrowserDb,
   triggerBrowserDownload,
+  type CapturedKeyframeResult,
   type PlatformBridge,
   type PlatformHttpResponse,
 } from './platform-bridge';
 import { createWebCaptureController } from './web-capture';
+import { runWebInteractiveSnip } from './web-snipper';
 
 function isLoopbackUrl(rawUrl: string): boolean {
   try {
@@ -32,6 +41,7 @@ function isLoopbackUrl(rawUrl: string): boolean {
 export function createWebBridge(): PlatformBridge {
   const recorder = createWebCaptureController();
   let micPrewarmAttempted = false;
+  const webKeyframeCache = new Map<string, string>();
   return {
     isDesktop: false,
     platformName: 'web',
@@ -110,8 +120,94 @@ export function createWebBridge(): PlatformBridge {
       if (!wavBlob) return null;
       return await decodeWavBlobTo16kStereo(wavBlob);
     },
+    async readSessionWav16kStereoChunk(sessionId, offsetFrames, maxFrames) {
+      const wavBlob = await loadSessionWavBlobFromBrowserDb(sessionId);
+      if (!wavBlob || wavBlob.size <= 44) return null;
+      const headBuf = await wavBlob.slice(0, Math.min(wavBlob.size, 4096)).arrayBuffer();
+      const hdr = parseWavDataHeader(new Uint8Array(headBuf));
+      if (!hdr) return null;
+
+      const bytesPerSample = Math.max(1, Math.floor(hdr.bitsPerSample / 8));
+      const blockAlign = hdr.channels * bytesPerSample;
+      if (blockAlign <= 0 || hdr.sampleRate <= 0) return null;
+
+      const dataBytes = Math.max(0, Math.min(wavBlob.size - hdr.dataOffset, hdr.dataSize));
+      const srcTotalFrames = Math.floor(dataBytes / blockAlign);
+      const ratio = hdr.sampleRate / 16000;
+      const totalFrames16k =
+        hdr.sampleRate === 16000
+          ? srcTotalFrames
+          : Math.max(0, Math.floor(srcTotalFrames / ratio));
+
+      if (offsetFrames >= totalFrames16k) {
+        return {
+          sampleRate: 16000,
+          channels: hdr.channels,
+          totalFrames: totalFrames16k,
+          offsetFrames,
+          frameCount: 0,
+          eof: true,
+          micSamples: new Float32Array(0),
+          sysSamples: new Float32Array(0),
+          hasStereo: hdr.channels >= 2,
+        };
+      }
+
+      const targetFrames16k = Math.min(Math.max(1, maxFrames), totalFrames16k - offsetFrames);
+      const srcStartFrame =
+        hdr.sampleRate === 16000 ? offsetFrames : Math.floor(offsetFrames * ratio);
+      const srcEndFrame = Math.min(
+        srcTotalFrames,
+        hdr.sampleRate === 16000
+          ? offsetFrames + targetFrames16k
+          : Math.ceil((offsetFrames + targetFrames16k) * ratio),
+      );
+      const byteStart = hdr.dataOffset + srcStartFrame * blockAlign;
+      const byteEnd = hdr.dataOffset + srcEndFrame * blockAlign;
+      const buf = await wavBlob.slice(byteStart, byteEnd).arrayBuffer();
+      const view = new DataView(buf);
+      const readSrcFrames = Math.floor(buf.byteLength / blockAlign);
+
+      const micRaw = new Float32Array(readSrcFrames);
+      const sysRaw = hdr.channels >= 2 ? new Float32Array(readSrcFrames) : new Float32Array(0);
+      for (let i = 0; i < readSrcFrames; i++) {
+        const base = i * blockAlign;
+        micRaw[i] = readWavSample(view, base, hdr.audioFormat, hdr.bitsPerSample);
+        if (hdr.channels >= 2) {
+          sysRaw[i] = readWavSample(view, base + bytesPerSample, hdr.audioFormat, hdr.bitsPerSample);
+        }
+      }
+
+      const micSamples =
+        hdr.sampleRate === 16000 ? micRaw : resampleLinear(micRaw, hdr.sampleRate, 16000);
+      const sysSamples =
+        hdr.channels >= 2
+          ? hdr.sampleRate === 16000
+            ? sysRaw
+            : resampleLinear(sysRaw, hdr.sampleRate, 16000)
+          : new Float32Array(0);
+      const frameCount = micSamples.length;
+      const nextOffset = offsetFrames + frameCount;
+
+      return {
+        sampleRate: 16000,
+        channels: hdr.channels,
+        totalFrames: totalFrames16k,
+        offsetFrames,
+        frameCount,
+        eof: nextOffset >= totalFrames16k || srcEndFrame >= srcTotalFrames,
+        micSamples,
+        sysSamples,
+        hasStereo: hdr.channels >= 2,
+      };
+    },
     async deleteSessionData(sessionId) {
       await deleteWavFromBrowserDb(sessionId);
+      await deleteSessionKeyframesFromBrowserDb(sessionId).catch(() => {});
+      const prefix = `web-kf://${sessionId}/`;
+      for (const k of webKeyframeCache.keys()) {
+        if (k.startsWith(prefix)) webKeyframeCache.delete(k);
+      }
       await deleteSessionMetaFromBrowserDb(sessionId);
     },
     async saveTemplatesToDisk() {},
@@ -119,14 +215,58 @@ export function createWebBridge(): PlatformBridge {
       return false;
     },
     async exportTextFile(filename, content) {
-      return triggerBrowserDownload(sanitizeFilename(filename), content, 'text/markdown;charset=utf-8');
+      const mimeType = filename.toLowerCase().endsWith('.html')
+        ? 'text/html;charset=utf-8'
+        : 'text/markdown;charset=utf-8';
+      return triggerBrowserDownload(sanitizeFilename(filename), content, mimeType);
     },
     async setAutoStart() {},
     async setMinimizeToTray() {},
     async showMainWindow() {},
     async minimizeMainWindow() {},
     async updateGlobalShortcut() {},
+    async updateCaptureShortcut() {},
     async setOverlayVisible() {},
+    async startInteractiveSnip(sessionId): Promise<CapturedKeyframeResult | null> {
+      const encoded = await runWebInteractiveSnip();
+      if (!encoded) return null;
+      const key = `web-kf://${sessionId}/kf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.jpg`;
+      webKeyframeCache.set(key, encoded.base64DataUrl);
+      await saveKeyframeToBrowserDb(key, encoded.base64DataUrl).catch(() => {});
+      return {
+        imagePath: key,
+        base64DataUrl: encoded.base64DataUrl,
+        width: encoded.width,
+        height: encoded.height,
+        sizeBytes: encoded.sizeBytes,
+      };
+    },
+    async captureScreenKeyframe(sessionId): Promise<CapturedKeyframeResult> {
+      const res = await this.startInteractiveSnip!(sessionId);
+      if (!res) {
+        throw new Error('已取消抓屏');
+      }
+      return res;
+    },
+    async readKeyframeBase64(imagePath) {
+      if (imagePath.startsWith('data:image/')) return imagePath;
+      const cached = webKeyframeCache.get(imagePath);
+      if (cached) return cached;
+      const fromDb = await loadKeyframeFromBrowserDb(imagePath);
+      if (fromDb) {
+        webKeyframeCache.set(imagePath, fromDb);
+        return fromDb;
+      }
+      throw new Error('关键帧截图不存在或已被浏览器清理');
+    },
+    async deleteKeyframeFile(imagePath) {
+      webKeyframeCache.delete(imagePath);
+      await deleteKeyframeFromBrowserDb(imagePath).catch(() => {});
+    },
+    getLocalAssetUrl(filePath) {
+      if (filePath.startsWith('data:image/')) return filePath;
+      return webKeyframeCache.get(filePath) ?? '';
+    },
     async runLocalStt() {
       throw new Error('Web 版不支持本机 CLI / 本地 Whisper，请切换云端 STT 或使用桌面端。');
     },
@@ -145,14 +285,14 @@ export function createWebBridge(): PlatformBridge {
             proxyResponded = true;
             return (await proxyResp.json()) as PlatformHttpResponse;
           }
-          // 同源代理明确返回 400/403/413/502 策略错误时，禁止回退浏览器直连暴露 API Key
-          if (proxyResp.status === 400 || proxyResp.status === 403 || proxyResp.status === 413) {
+          // 同源代理明确返回非 404/405 响应（含 400/403/413/500/502/504 等）时，禁止回退浏览器直连暴露 API Key
+          if (proxyResp.status !== 404 && proxyResp.status !== 405) {
             proxyResponded = true;
             const errBody = await proxyResp.text();
             return {
               ok: false,
               status: proxyResp.status,
-              bodyText: errBody || '请求被同源安全代理拦截',
+              bodyText: errBody || `请求被同源安全代理拦截或上游网关异常 (${proxyResp.status})`,
             };
           }
         } catch (proxyErr) {

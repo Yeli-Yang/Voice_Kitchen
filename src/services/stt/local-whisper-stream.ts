@@ -1,6 +1,7 @@
 import { getLanguageOption } from '../../config/languages';
 import type { SourceLanguageCode } from '../../types/domain';
 import { computeRms, encodeMono16kWav } from '../audio/wav-encoder';
+import { logWarn } from '../logger';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import type { AzureStreamCallbacks } from './azure-stream';
 
@@ -172,6 +173,7 @@ export class LocalWhisperStreamSession implements ActiveSttStreamSession {
   private pendingInterim: PendingInterimJob | null = null;
   private inFlight = false;
   private consecutiveErrors = 0;
+  private droppedFinalCount = 0;
   private drainResolvers: Array<() => void> = [];
 
   constructor(options: LocalWhisperStreamOptions) {
@@ -216,6 +218,7 @@ export class LocalWhisperStreamSession implements ActiveSttStreamSession {
     this.stopped = false;
     this.paused = false;
     this.consecutiveErrors = 0;
+    this.droppedFinalCount = 0;
     this.channels.mic.active = this.channels.mic.enabled;
     this.channels.sys.active = this.channels.sys.enabled;
     this.options.callbacks.onStatus?.('本地 Whisper 流式字幕已启用');
@@ -370,7 +373,20 @@ export class LocalWhisperStreamSession implements ActiveSttStreamSession {
     }
 
     if (this.pendingFinals.length >= MAX_PENDING_FINALS) {
-      this.pendingFinals.shift();
+      const dropped = this.pendingFinals.shift();
+      this.droppedFinalCount += 1;
+      const notice = `本地 Whisper 转写队列已满（累计丢弃 ${this.droppedFinalCount} 段较旧语音切片），建议切换更轻量的量化模型以防漏句`;
+      logWarn('local-whisper-stream', notice, {
+        event: 'stt.local_whisper.queue_overflow',
+        data: {
+          droppedChannel: dropped?.channel,
+          droppedStartMs: dropped?.startMs,
+          droppedEndMs: dropped?.endMs,
+          droppedCount: this.droppedFinalCount,
+          queueCapacity: MAX_PENDING_FINALS,
+        },
+      });
+      this.options.callbacks.onStatus?.(notice);
     }
     this.pendingFinals.push({
       channel: ch.channel,

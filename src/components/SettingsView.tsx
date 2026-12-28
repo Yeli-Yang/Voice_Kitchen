@@ -14,7 +14,7 @@ const SETTINGS_TABS: Array<{ id: SettingsSubTab; label: string; icon: typeof Rou
   { id: 'ai', label: '大模型', icon: Sparkles },
   { id: 'search', label: '联网搜索', icon: Globe },
   { id: 'routing', label: 'Fallback', icon: Route },
-  { id: 'mcp', label: 'Agent联动', icon: Cable, desktopOnly: true },
+  { id: 'mcp', label: 'Agent 联动', icon: Cable, desktopOnly: true },
 ];
 
 export function SettingsView() {

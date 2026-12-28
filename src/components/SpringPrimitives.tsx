@@ -542,20 +542,58 @@ export function AppleConfirmDialog({
   onCancel,
 }: AppleConfirmDialogProps) {
   const bodyText = description ?? message ?? '';
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dialogPanelRef = useRef<HTMLDivElement | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
-    confirmBtnRef.current?.focus();
+    prevFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (destructive) {
+      cancelBtnRef.current?.focus();
+    } else {
+      confirmBtnRef.current?.focus();
+    }
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         onCancel();
+        return;
+      }
+      if (e.key === 'Tab' && dialogPanelRef.current) {
+        const focusables = Array.from(
+          dialogPanelRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !dialogPanelRef.current.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !dialogPanelRef.current.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onCancel]);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      const prev = prevFocusRef.current;
+      prevFocusRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    };
+  }, [open, destructive, onCancel]);
 
   if (typeof document === 'undefined') return null;
 
@@ -575,6 +613,7 @@ export function AppleConfirmDialog({
           aria-label={title}
         >
           <motion.div
+            ref={dialogPanelRef}
             initial={{ opacity: 0, scale: 0.96, y: 6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 4 }}
@@ -598,6 +637,7 @@ export function AppleConfirmDialog({
             </div>
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
+                ref={cancelBtnRef}
                 type="button"
                 onClick={onCancel}
                 className="vk-pressable vk-btn-secondary px-3.5 py-1.5 rounded-xl text-xs font-medium"

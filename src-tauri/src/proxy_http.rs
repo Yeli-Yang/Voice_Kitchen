@@ -1,22 +1,71 @@
 use crate::logger;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr};
-use std::sync::OnceLock;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 const MAX_REQUEST_BYTES: usize = 25 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 20 * 1024 * 1024;
 
+/// 建链期单次 DNS 校验解析器：消除 lookup_host 与 reqwest 二次解析之间的 DNS Rebinding TOCTOU 窗口。
+struct SafeDnsResolver;
+
+impl Resolve for SafeDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| {
+                    logger::warn(
+                        "proxy_http",
+                        "http.dns_failed",
+                        "DNS lookup failed",
+                        Some(serde_json::json!({ "host": host, "error": e.to_string() })),
+                    );
+                    Box::new(e) as Box<dyn std::error::Error + Send + Sync>
+                })?
+                .collect();
+
+            if addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("无法解析目标域名 {host}"),
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+
+            for addr in &addrs {
+                if is_blocked_ip(addr.ip()) {
+                    logger::warn(
+                        "proxy_http",
+                        "http.ip_blocked",
+                        "Blocked resolved link-local or cloud metadata IP",
+                        Some(serde_json::json!({ "host": host, "ip": addr.ip().to_string() })),
+                    );
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "安全策略已拦截云元数据或链路本地地址请求",
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
+
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
+    }
+}
+
 fn get_shared_client() -> &'static reqwest::Client {
     SHARED_HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .user_agent(concat!("VoiceKitchen/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(SafeDnsResolver))
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(180))
             .build()
@@ -37,18 +86,36 @@ fn format_reqwest_error(err: &reqwest::Error) -> String {
     parts.join(" -> ")
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    let h = host.to_ascii_lowercase();
-    let bare = h.trim_start_matches('[').trim_end_matches(']');
-    bare == "localhost" || bare == "127.0.0.1" || bare == "::1"
-}
-
 fn is_blocked_v4(v4: Ipv4Addr) -> bool {
-    // 放行局域网私网（10/8、172.16/12、192.168/16）与 Tailscale/CGNAT（100.64/10），仅拦截云元数据链路本地与不可路由地址
+    // 放行局域网私网（10/8、172.16/12、192.168/16）与 Tailscale/CGNAT（100.64/10），
+    // 严格拦截云元数据端点（AWS/GCP/Azure 169.254.0.0/16、阿里云 100.100.100.200、Azure WireServer 168.63.129.16）及不可路由地址
     v4.is_link_local()
         || v4.is_unspecified()
         || v4.is_broadcast()
         || v4.is_multicast()
+        || v4 == Ipv4Addr::new(100, 100, 100, 200)
+        || v4 == Ipv4Addr::new(168, 63, 129, 16)
+}
+
+fn extract_nat64_embedded_v4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+    let segs = v6.segments();
+    // Well-Known NAT64 prefix 64:ff9b::/96 (RFC 6052) 或 Local-Use NAT64 64:ff9b:1::/48 (RFC 8215)
+    let is_wk_nat64 = segs[0] == 0x0064
+        && segs[1] == 0xff9b
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0
+        && segs[5] == 0;
+    let is_local_nat64 = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
+    if is_wk_nat64 || is_local_nat64 {
+        return Some(Ipv4Addr::new(
+            (segs[6] >> 8) as u8,
+            (segs[6] & 0xff) as u8,
+            (segs[7] >> 8) as u8,
+            (segs[7] & 0xff) as u8,
+        ));
+    }
+    None
 }
 
 pub(crate) fn is_blocked_ip(ip: IpAddr) -> bool {
@@ -57,6 +124,22 @@ pub(crate) fn is_blocked_ip(ip: IpAddr) -> bool {
         IpAddr::V6(v6) => {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_blocked_v4(mapped);
+            }
+            if !v6.is_unspecified() && !v6.is_loopback() {
+                if let Some(compat) = v6.to_ipv4() {
+                    if is_blocked_v4(compat) {
+                        return true;
+                    }
+                }
+            }
+            if let Some(nat64_v4) = extract_nat64_embedded_v4(v6) {
+                if is_blocked_v4(nat64_v4) {
+                    return true;
+                }
+            }
+            // AWS IMDSv2 IPv6 metadata endpoint: fd00:ec2::254
+            if v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254) {
+                return true;
             }
             let seg0 = v6.segments()[0];
             let is_link_local = (seg0 & 0xffc0) == 0xfe80;
@@ -84,8 +167,13 @@ fn is_blocked_metadata_or_link_local(bare: &str) -> bool {
     if bare.starts_with("169.254.")
         || bare.starts_with("fe80:")
         || bare.starts_with("::ffff:169.254.")
+        || bare == "100.100.100.200"
+        || bare == "168.63.129.16"
+        || bare == "fd00:ec2::254"
         || bare == "metadata.google.internal"
+        || bare == "metadata.goog"
         || bare == "metadata"
+        || bare == "instance-data"
     {
         return true;
     }
@@ -159,35 +247,6 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
             return Err(e);
         }
     };
-    let host = parsed_url.host_str().unwrap_or_default().to_ascii_lowercase();
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    if !is_loopback_host(&host) {
-        let port = parsed_url.port_or_known_default().unwrap_or(443);
-        let addrs = tokio::net::lookup_host((bare, port))
-            .await
-            .map_err(|e| {
-                let msg = format!("无法解析目标域名 {bare}: {e}");
-                logger::warn(
-                    "proxy_http",
-                    "http.dns_failed",
-                    "DNS lookup failed",
-                    Some(serde_json::json!({ "host": bare, "port": port, "error": e.to_string() })),
-                );
-                msg
-            })?;
-        for addr in addrs {
-            if is_blocked_ip(addr.ip()) {
-                logger::warn(
-                    "proxy_http",
-                    "http.ip_blocked",
-                    "Blocked resolved link-local or metadata IP",
-                    Some(serde_json::json!({ "host": bare, "ip": addr.ip().to_string() })),
-                );
-                return Err("安全策略已拦截云元数据或链路本地地址请求".into());
-            }
-        }
-    }
-
     let client = get_shared_client();
     let method = request
         .method
@@ -318,5 +377,18 @@ mod tests {
         assert!(!is_blocked_ip("::ffff:10.0.0.1".parse().unwrap()));
         assert!(!is_blocked_ip("8.8.8.8".parse().unwrap()));
         assert!(is_blocked_ip("169.254.169.254".parse().unwrap()));
+        // Alibaba Cloud metadata, Azure WireServer, AWS IMDSv2 IPv6, NAT64 embedded metadata
+        assert!(is_blocked_ip("100.100.100.200".parse().unwrap()));
+        assert!(is_blocked_ip("168.63.129.16".parse().unwrap()));
+        assert!(is_blocked_ip("fd00:ec2::254".parse().unwrap()));
+        assert!(is_blocked_ip("64:ff9b::169.254.169.254".parse().unwrap()));
+        assert!(is_blocked_ip("64:ff9b::100.100.100.200".parse().unwrap()));
+        assert!(is_blocked_ip("64:ff9b::168.63.129.16".parse().unwrap()));
+        assert!(is_blocked_ip("::ffff:100.100.100.200".parse().unwrap()));
+        assert!(!is_blocked_ip("64:ff9b::8.8.8.8".parse().unwrap()));
+        assert!(validate_upstream_url("http://100.100.100.200/latest/meta-data").is_err());
+        assert!(validate_upstream_url("http://168.63.129.16/machine").is_err());
+        assert!(validate_upstream_url("http://[fd00:ec2::254]/latest/api/token").is_err());
+        assert!(validate_upstream_url("http://[64:ff9b::a9fe:a9fe]/latest/meta-data").is_err());
     }
 }

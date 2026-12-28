@@ -34,12 +34,32 @@ export interface PlatformLogEntry {
   data?: Record<string, unknown>;
 }
 
+export interface CapturedKeyframeResult {
+  imagePath: string;
+  base64DataUrl: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+}
+
 export interface ImportedAudioFileResult {
   wavPath?: string;
   wavSizeBytes: number;
   durationMs: number;
   channels: number;
   fileName: string;
+}
+
+export interface SessionWavStereoChunk {
+  sampleRate: number;
+  channels: number;
+  totalFrames: number;
+  offsetFrames: number;
+  frameCount: number;
+  eof: boolean;
+  micSamples: Float32Array;
+  sysSamples: Float32Array;
+  hasStereo: boolean;
 }
 
 export interface PlatformBridge {
@@ -84,6 +104,11 @@ export interface PlatformBridge {
   readSessionWav16kStereo: (
     sessionId: string,
   ) => Promise<{ micSamples: Float32Array; sysSamples: Float32Array; hasStereo: boolean } | null>;
+  readSessionWav16kStereoChunk?: (
+    sessionId: string,
+    offsetFrames: number,
+    maxFrames: number,
+  ) => Promise<SessionWavStereoChunk | null>;
   deleteSessionData: (sessionId: string) => Promise<void>;
   purgeAllLocalData?: (options?: { moveAppToTrash?: boolean }) => Promise<void>;
   saveTemplatesToDisk: (templatesJson: string) => Promise<void>;
@@ -94,7 +119,13 @@ export interface PlatformBridge {
   showMainWindow?: () => Promise<void>;
   minimizeMainWindow?: () => Promise<void>;
   updateGlobalShortcut: (shortcut: string) => Promise<void>;
-  setOverlayVisible: (visible: boolean, expanded?: boolean) => Promise<void>;
+  updateCaptureShortcut?: (shortcut: string) => Promise<void>;
+  setOverlayVisible: (visible: boolean, expanded?: boolean, heightOverride?: number) => Promise<void>;
+  captureScreenKeyframe?: (sessionId: string) => Promise<CapturedKeyframeResult>;
+  startInteractiveSnip?: (sessionId: string) => Promise<CapturedKeyframeResult | null>;
+  readKeyframeBase64?: (imagePath: string) => Promise<string>;
+  deleteKeyframeFile?: (imagePath: string) => Promise<void>;
+  getLocalAssetUrl?: (filePath: string) => string;
   prewarmAudioPermission?: () => Promise<'granted' | 'denied' | 'unsupported'>;
   openExternalUrl: (url: string) => Promise<void>;
   getMcpInstallPaths: () => Promise<{ dataDir: string; defaultMcpEntry: string }>;
@@ -153,10 +184,11 @@ export function isTauriEnvironment(): boolean {
 }
 
 const DB_NAME = 'voice-kitchen-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_WAV_BLOBS = 'wav-blobs';
 const STORE_WAV_CHUNKS = 'wav-chunks';
 const STORE_SESSIONS = 'sessions';
+const STORE_KEYFRAMES = 'keyframes';
 
 let cachedDbPromise: Promise<IDBDatabase> | null = null;
 
@@ -176,6 +208,9 @@ async function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_SESSIONS)) {
         db.createObjectStore(STORE_SESSIONS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_KEYFRAMES)) {
+        db.createObjectStore(STORE_KEYFRAMES);
       }
     };
     req.onblocked = () => {
@@ -405,6 +440,60 @@ export async function deleteWavFromBrowserDb(sessionId: string): Promise<void> {
   });
 }
 
+export async function saveKeyframeToBrowserDb(key: string, dataUrl: string): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_KEYFRAMES, 'readwrite');
+    tx.objectStore(STORE_KEYFRAMES).put(dataUrl, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+  });
+}
+
+export async function loadKeyframeFromBrowserDb(key: string): Promise<string | null> {
+  if (typeof indexedDB === 'undefined') return null;
+  const db = await openDb();
+  return await new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_KEYFRAMES, 'readonly');
+    const req = tx.objectStore(STORE_KEYFRAMES).get(key);
+    req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function deleteKeyframeFromBrowserDb(key: string): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_KEYFRAMES, 'readwrite');
+    tx.objectStore(STORE_KEYFRAMES).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function deleteSessionKeyframesFromBrowserDb(sessionId: string): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  const db = await openDb();
+  const prefix = `web-kf://${sessionId}/`;
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_KEYFRAMES, 'readwrite');
+    const store = tx.objectStore(STORE_KEYFRAMES);
+    const req = store.getAllKeys();
+    req.onsuccess = () => {
+      for (const k of (req.result as unknown[]) ?? []) {
+        if (typeof k === 'string' && k.startsWith(prefix)) {
+          store.delete(k);
+        }
+      }
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 export function triggerBrowserDownload(
   filename: string,
   data: Blob | Uint8Array | string,
@@ -421,7 +510,7 @@ export function triggerBrowserDownload(
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
   return true;
 }
 

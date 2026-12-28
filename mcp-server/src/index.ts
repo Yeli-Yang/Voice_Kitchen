@@ -121,6 +121,36 @@ interface LiveQueueEntry {
   sourceText?: string;
 }
 
+const RECENTLY_PUSHED_TTL_MS = 5_000;
+const recentlyPushed = new Map<string, { sourceText?: string; pushedAt: number }>();
+
+function recentlyPushedKey(sessionId: string, segmentId: string): string {
+  return `${sessionId}:${segmentId}`;
+}
+
+function pruneRecentlyPushed(now: number): void {
+  for (const [key, entry] of recentlyPushed) {
+    if (now - entry.pushedAt >= RECENTLY_PUSHED_TTL_MS) {
+      recentlyPushed.delete(key);
+    }
+  }
+}
+
+function isRecentlyPushedUnchanged(
+  sessionId: string,
+  segmentId: string,
+  currentText: string,
+  now: number,
+): boolean {
+  const entry = recentlyPushed.get(recentlyPushedKey(sessionId, segmentId));
+  if (!entry) return false;
+  if (now - entry.pushedAt >= RECENTLY_PUSHED_TTL_MS) {
+    recentlyPushed.delete(recentlyPushedKey(sessionId, segmentId));
+    return false;
+  }
+  return entry.sourceText === undefined || entry.sourceText === currentText;
+}
+
 function readLiveQueue(sessionId: string): LiveQueueEntry[] {
   const sessionDir = join(SESSIONS_DIR, sessionId);
   if (!existsSync(sessionDir)) return [];
@@ -156,13 +186,21 @@ function readLiveQueue(sessionId: string): LiveQueueEntry[] {
 
 function readSession(sessionId: string): SessionJson | null {
   if (!/^[a-zA-Z0-9_-]{3,64}$/.test(sessionId)) return null;
-  const file = join(SESSIONS_DIR, sessionId, 'session.json');
-  if (!existsSync(file)) return null;
-  try {
-    return JSON.parse(readFileSync(file, 'utf8')) as SessionJson;
-  } catch {
-    return null;
+  const sessionDir = join(SESSIONS_DIR, sessionId);
+  if (!existsSync(sessionDir)) return null;
+  const file = join(sessionDir, 'session.json');
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      return JSON.parse(readFileSync(file, 'utf8')) as SessionJson;
+    } catch {
+      if (attempt < 4 && existsSync(sessionDir)) {
+        sleepSyncMs(25 * attempt);
+        continue;
+      }
+      return null;
+    }
   }
+  return null;
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -207,7 +245,7 @@ function isRecordingSessionActive(
 
 const server = new McpServer({
   name: 'voice-kitchen-mcp',
-  version: '1.5.6',
+  version: '1.6.0',
 });
 
 server.tool(
@@ -236,6 +274,8 @@ server.tool(
               } catch {
                 // session may have been deleted concurrently
               }
+              const now = Date.now();
+              pruneRecentlyPushed(now);
               const queueMap = new Map(readLiveQueue(s.id).map((q) => [q.segmentId, q]));
               const pendingSegmentCount = (s.segments || []).filter((seg) => {
                 if (seg.speakerId === 'system') return false;
@@ -244,8 +284,13 @@ server.tool(
                   return false;
                 }
                 const queued = queueMap.get(seg.id);
-                if (!queued) return true;
-                return queued.sourceText !== undefined && queued.sourceText !== seg.text;
+                if (queued) {
+                  return queued.sourceText !== undefined && queued.sourceText !== seg.text;
+                }
+                if (isRecentlyPushedUnchanged(s.id, seg.id, seg.text, now)) {
+                  return false;
+                }
+                return true;
               }).length;
               const hasSummary =
                 Boolean(s.summaryMarkdown) ||
@@ -278,7 +323,7 @@ server.tool(
 server.tool(
   'get_transcript',
   '读取指定录音会话的带发言人与时间戳转写文本',
-  { sessionId: z.string().min(1) },
+  { sessionId: z.string().min(1).max(64) },
   async ({ sessionId }) => {
     if (!isValidSessionId(sessionId)) return invalidSessionResponse(sessionId);
     const session = readSession(sessionId);
@@ -311,7 +356,7 @@ server.tool(
 server.tool(
   'get_audio_path',
   '获取指定录音会话的 16kHz 双声道 WAV 音频本地路径',
-  { sessionId: z.string().min(1) },
+  { sessionId: z.string().min(1).max(64) },
   async ({ sessionId }) => {
     if (!isValidSessionId(sessionId)) return invalidSessionResponse(sessionId);
     const wavPath = join(SESSIONS_DIR, sessionId, 'audio.wav');
@@ -412,10 +457,10 @@ server.tool(
   'save_summary',
   '将 Agent 生成的 Markdown 总结写入独立的 summary.json / summary.md（单写者隔离，不与桌面端 session.json 冲突，前端自动同步并支持导出 PDF）',
   {
-    sessionId: z.string().min(1),
-    templateId: z.string().default('general-meeting'),
-    summaryMarkdown: z.string().min(1),
-    targetLanguage: z.string().optional(),
+    sessionId: z.string().min(1).max(64),
+    templateId: z.string().max(128).default('general-meeting'),
+    summaryMarkdown: z.string().min(1).max(500_000),
+    targetLanguage: z.string().max(32).optional(),
   },
   async ({ sessionId, templateId, summaryMarkdown, targetLanguage }) => {
     if (!isValidSessionId(sessionId)) return invalidSessionResponse(sessionId);
@@ -449,6 +494,8 @@ function computePendingSegmentsState(sessionId: string) {
   } catch {
     // ignore
   }
+  const now = Date.now();
+  pruneRecentlyPushed(now);
   const recordingActive = isRecordingSessionActive(sessionId, session, mtimeMs);
   const queueMap = new Map(readLiveQueue(sessionId).map((item) => [item.segmentId, item]));
   const segments = session.segments || [];
@@ -459,8 +506,13 @@ function computePendingSegmentsState(sessionId: string) {
       return false;
     }
     const queued = queueMap.get(s.id);
-    if (!queued) return true;
-    return queued.sourceText !== undefined && queued.sourceText !== s.text;
+    if (queued) {
+      return queued.sourceText !== undefined && queued.sourceText !== s.text;
+    }
+    if (isRecentlyPushedUnchanged(sessionId, s.id, s.text, now)) {
+      return false;
+    }
+    return true;
   });
   const recentContext = segments
     .map((s) => ({
@@ -481,7 +533,7 @@ function computePendingSegmentsState(sessionId: string) {
 server.tool(
   'get_pending_segments',
   '增量拉取指定会话中尚未翻译（或已拼接更新）的最新 STT 片段，并附带最近 4 条已译上文参考',
-  { sessionId: z.string().min(1) },
+  { sessionId: z.string().min(1).max(64) },
   async ({ sessionId }) => {
     if (!isValidSessionId(sessionId)) return invalidSessionResponse(sessionId);
     const state = computePendingSegmentsState(sessionId);
@@ -515,7 +567,7 @@ server.tool(
   'wait_for_pending_segments',
   '阻塞长轮询等待新字幕落盘（基于文件监听 <50ms 即时唤醒，大幅降低实时翻译延迟；若有待译片段或录音已结束则立即返回）',
   {
-    sessionId: z.string().min(1),
+    sessionId: z.string().min(1).max(64),
     timeoutMs: z.number().int().min(500).max(30_000).optional(),
   },
   async ({ sessionId, timeoutMs = 15_000 }) => {
@@ -555,6 +607,9 @@ server.tool(
     }>((resolve) => {
       let settled = false;
       let watcher: ReturnType<typeof watch> | null = null;
+      let markerWatcher: ReturnType<typeof watch> | null = null;
+      let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
       const done = (
         state: NonNullable<ReturnType<typeof computePendingSegmentsState>>,
         timedOut: boolean,
@@ -563,8 +618,17 @@ server.tool(
         settled = true;
         clearTimeout(timer);
         clearInterval(fallbackPoll);
+        if (debounceTimer) {
+          clearTimeout(debounceTimer);
+          debounceTimer = null;
+        }
         try {
           watcher?.close();
+        } catch {
+          // ignore
+        }
+        try {
+          markerWatcher?.close();
         } catch {
           // ignore
         }
@@ -575,6 +639,10 @@ server.tool(
         if (settled) return;
         const cur = computePendingSegmentsState(sessionId);
         if (!cur) {
+          // 遇到桌面端原子替换 session.json 瞬时读空且会话目录仍存在时，跳过本轮继续等待
+          if (existsSync(sessionDir)) {
+            return;
+          }
           done(initial, true);
           return;
         }
@@ -583,17 +651,39 @@ server.tool(
         }
       };
 
+      const scheduleCheck = () => {
+        if (settled) return;
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null;
+          checkNow();
+        }, 30);
+      };
+
       try {
         watcher = watch(sessionDir, (_ev, filename) => {
           if (!filename || String(filename).includes('session.json')) {
-            setTimeout(checkNow, 30);
+            scheduleCheck();
           }
         });
         watcher.on('error', () => {
-          checkNow();
+          scheduleCheck();
         });
       } catch {
         // fallback to lightweight interval if fs.watch unsupported
+      }
+
+      try {
+        markerWatcher = watch(DATA_DIR, (_ev, filename) => {
+          if (!filename || String(filename).includes('active_recording.json')) {
+            scheduleCheck();
+          }
+        });
+        markerWatcher.on('error', () => {
+          scheduleCheck();
+        });
+      } catch {
+        // ignore if DATA_DIR watch is unavailable
       }
 
       const fallbackPoll = setInterval(checkNow, 400);
@@ -631,14 +721,17 @@ server.tool(
   'push_live_translations',
   '将 Agent 翻译好的片段写回 Voice Kitchen 实时队列，悬浮窗与主界面会即时刷新译文',
   {
-    sessionId: z.string().min(1),
-    translations: z.array(
-      z.object({
-        segmentId: z.string().min(1),
-        translation: z.string().min(1),
-        sourceText: z.string().optional(),
-      }),
-    ),
+    sessionId: z.string().min(1).max(64),
+    translations: z
+      .array(
+        z.object({
+          segmentId: z.string().min(1).max(128),
+          translation: z.string().min(1).max(20_000),
+          sourceText: z.string().max(20_000).optional(),
+        }),
+      )
+      .min(1)
+      .max(200),
   },
   async ({ sessionId, translations }) => {
     if (!isValidSessionId(sessionId)) return invalidSessionResponse(sessionId);
@@ -648,15 +741,24 @@ server.tool(
     }
     const session = readSession(sessionId);
     const segTextMap = new Map((session?.segments || []).map((s) => [s.id, s.text]));
-    const batchItems: LiveQueueEntry[] = translations.map((item) => ({
-      segmentId: item.segmentId,
-      translation: item.translation,
-      sourceText: item.sourceText ?? segTextMap.get(item.segmentId),
-    }));
+    const now = Date.now();
+    pruneRecentlyPushed(now);
+    const batchItems: LiveQueueEntry[] = translations.map((item) => {
+      const resolvedSource = item.sourceText ?? segTextMap.get(item.segmentId);
+      recentlyPushed.set(recentlyPushedKey(sessionId, item.segmentId), {
+        sourceText: resolvedSource,
+        pushedAt: now,
+      });
+      return {
+        segmentId: item.segmentId,
+        translation: item.translation,
+        sourceText: resolvedSource,
+      };
+    });
     const batchSeq = String(++writeSeq).padStart(6, '0');
     const batchFile = join(
       sessionDir,
-      `live_queue.batch.${Date.now()}.${process.pid}.${batchSeq}.json`,
+      `live_queue.batch.${now}.${process.pid}.${batchSeq}.json`,
     );
     atomicWriteFileSync(batchFile, JSON.stringify(batchItems, null, 2));
     return {

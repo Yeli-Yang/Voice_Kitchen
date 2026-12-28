@@ -9,6 +9,10 @@ type PurifyLike = {
 let cachedPurifier: PurifyLike | null = null;
 let hooksRegistered = false;
 
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|bmp|avif);base64,[a-z0-9+/=\s]+$/i;
+const ALLOWED_SAFE_URI_RE =
+  /^(?:https?:|mailto:|#|data:image\/(?:png|jpe?g|gif|webp|bmp|avif);base64,)/i;
+
 function getPurifier(): PurifyLike | null {
   if (cachedPurifier) return cachedPurifier;
   const raw = createDOMPurify as unknown as PurifyLike & ((win: Window) => PurifyLike);
@@ -25,7 +29,7 @@ function getPurifier(): PurifyLike | null {
     cachedPurifier.addHook('afterSanitizeAttributes', (node) => {
       if (node.tagName === 'IMG') {
         const src = (node.getAttribute('src') || '').trim();
-        if (!/^data:image\//i.test(src)) {
+        if (!SAFE_DATA_IMAGE_RE.test(src)) {
           node.removeAttribute('src');
           node.setAttribute('alt', '[已拦截外部图片以防数据外泄]');
         }
@@ -64,7 +68,7 @@ export function renderSafeMarkdown(markdown: string): string {
   }
   return purifier.sanitize(rawHtml, {
     USE_PROFILES: { html: true },
-    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|#)/i,
+    ALLOWED_URI_REGEXP: ALLOWED_SAFE_URI_RE,
     FORBID_TAGS: [
       'script',
       'style',

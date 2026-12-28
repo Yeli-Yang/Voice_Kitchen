@@ -27,8 +27,11 @@ export async function exportSessionMarkdownFile(
   ]);
 }
 
-export function exportSessionSummaryPdf(session: RecordingSession): void {
-  exportSummaryToPdf(session);
+export async function exportSessionSummaryPdf(
+  session: RecordingSession,
+  bridge: PlatformBridge = getPlatformBridge(),
+): Promise<void> {
+  await exportSummaryToPdf(session, bridge);
 }
 
 /**
@@ -40,5 +43,5 @@ export async function persistSessionById(
 ): Promise<void> {
   const latest = useAppStore.getState().sessions.find((s) => s.id === sessionId);
   if (!latest) return;
-  await bridge.saveSessionData(sessionId, JSON.stringify(latest, null, 2));
+  await bridge.saveSessionData(sessionId, JSON.stringify(latest));
 }

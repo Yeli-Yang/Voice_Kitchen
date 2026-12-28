@@ -8,6 +8,7 @@ import type {
   ExternalSearchProviderId,
   RecordingSession,
   SearchProviderConfig,
+  SessionKeyframe,
   SttProviderConfig,
   SttProviderId,
   SummaryTemplate,
@@ -18,19 +19,22 @@ import type {
   WebSearchCitation,
 } from '../types/domain';
 import { STT_PROVIDERS } from '../config/stt-providers';
-import { AI_PROVIDERS, DEFAULT_AI_PROVIDER } from '../config/ai-providers';
+import { AI_PROVIDERS, DEFAULT_AI_PROVIDER, getAiProviderMeta } from '../config/ai-providers';
 import { BUILTIN_TEMPLATES } from '../config/templates';
 import { normalizeLanguageCode, normalizeSourceLanguageCode } from '../config/languages';
-import { EXTERNAL_SEARCH_PROVIDERS, LLM_NATIVE_SEARCH_ID } from '../services/ai/web-search';
 import {
   getEffectiveAiChain,
   getEffectiveSttChain,
   inferCustomAiFormat,
   detectKnownSearchBaseType,
+  isAiConfigComplete,
+  isSearchConfigComplete,
+  isSttConfigComplete,
   type ProviderStoreSlice,
 } from '../services/provider-registry';
+import { isTauriEnvironment } from '../services/platform/platform-bridge';
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
+import { persist } from 'zustand/middleware';
 import {
   DEFAULT_WEB_SEARCH_SETTINGS,
   createInitialAiConfigs,
@@ -38,7 +42,7 @@ import {
   createInitialSttConfigs,
   getDefaultSttProvider,
   partializeAppState,
-  safeLocalStorage,
+  smartPersistStorage,
 } from './persistence';
 import { mergeHydratedAppState, mergePersistedTemplates } from './migrations';
 
@@ -74,7 +78,7 @@ export function evaluateStoreCapabilities(
   } else if (sttReady) {
     modeLabel = '仅 STT 模式（实时字幕 + Markdown 导出）';
   } else if (aiReady && aiMultimodal) {
-    modeLabel = '音频多模态 Model 模式（直传音频翻译与总结）';
+    modeLabel = '音频多模态 Model 模式（支持实时音频直译；会后总结请搭配 STT）';
   } else if (claudeMcpEnabled) {
     modeLabel = 'MCP 协同模式（本地 Agent 联动）';
   } else if (aiReady) {
@@ -207,6 +211,13 @@ interface AppState {
     },
   ) => void;
   renameSpeaker: (sessionId: string, speakerId: string, newName: string) => void;
+  addSessionKeyframe: (sessionId: string, keyframe: SessionKeyframe) => void;
+  updateSessionKeyframe: (
+    sessionId: string,
+    keyframeId: string,
+    patch: Partial<Pick<SessionKeyframe, 'aiAnalysis' | 'caption'>>,
+  ) => void;
+  deleteSessionKeyframe: (sessionId: string, keyframeId: string) => void;
   deleteSession: (sessionId: string) => void;
   clearSessions: (keepIds?: string[]) => void;
 }
@@ -226,12 +237,42 @@ export const useAppStore = create<AppState>()(
       activeSttId: getDefaultSttProvider(),
       sttConfigs: createInitialSttConfigs(),
       updateSttConfig: (id, patch) =>
-        set((state) => ({
-          sttConfigs: {
-            ...state.sttConfigs,
-            [id]: { ...state.sttConfigs[id], ...patch },
-          },
-        })),
+        set((state) => {
+          const merged: SttProviderConfig = { ...state.sttConfigs[id], ...patch };
+          const credTouched =
+            patch.apiKey !== undefined ||
+            patch.apiSecret !== undefined ||
+            patch.appId !== undefined ||
+            patch.region !== undefined ||
+            patch.endpoint !== undefined ||
+            patch.command !== undefined;
+          const credsMissing =
+            credTouched &&
+            !isSttConfigComplete(
+              id,
+              { ...merged, model: merged.model || '__check__' },
+              isTauriEnvironment(),
+            );
+          const nextConfig: SttProviderConfig = credsMissing
+            ? {
+                ...merged,
+                cachedModels: undefined,
+                verified: undefined,
+                verifiedAt: undefined,
+                lastCheckMessage: undefined,
+                lastCheckError: undefined,
+              }
+            : merged;
+          return {
+            sttConfigs: {
+              ...state.sttConfigs,
+              [id]: nextConfig,
+            },
+            ...(credsMissing
+              ? { sttFailoverChain: state.sttFailoverChain.filter((k) => k !== id) }
+              : {}),
+          };
+        }),
       customSttProviders: [],
       addCustomSttProvider: (name) => {
         const id = `custom-stt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -242,7 +283,6 @@ export const useAppStore = create<AppState>()(
               id,
               name: name?.trim() || `自定义 STT ${state.customSttProviders.length + 1}`,
               config: {
-                enabled: true,
                 apiKey: '',
                 appId: '',
                 apiSecret: '',
@@ -257,17 +297,50 @@ export const useAppStore = create<AppState>()(
         return id;
       },
       updateCustomSttProvider: (id, patch) =>
-        set((state) => ({
-          customSttProviders: state.customSttProviders.map((item) =>
-            item.id === id
+        set((state) => {
+          let credsMissing = false;
+          const nextCustom = state.customSttProviders.map((item) => {
+            if (item.id !== id) return item;
+            if (!patch.config) {
+              return patch.name !== undefined ? { ...item, name: patch.name } : item;
+            }
+            const merged: SttProviderConfig = { ...item.config, ...patch.config };
+            const credTouched =
+              patch.config.apiKey !== undefined ||
+              patch.config.endpoint !== undefined;
+            if (
+              credTouched &&
+              !isSttConfigComplete(
+                'custom-api',
+                { ...merged, model: merged.model || '__check__' },
+                isTauriEnvironment(),
+              )
+            ) {
+              credsMissing = true;
+            }
+            const nextConfig: SttProviderConfig = credsMissing
               ? {
-                  ...item,
-                  ...(patch.name !== undefined ? { name: patch.name } : {}),
-                  ...(patch.config ? { config: { ...item.config, ...patch.config } } : {}),
+                  ...merged,
+                  cachedModels: undefined,
+                  verified: undefined,
+                  verifiedAt: undefined,
+                  lastCheckMessage: undefined,
+                  lastCheckError: undefined,
                 }
-              : item,
-          ),
-        })),
+              : merged;
+            return {
+              ...item,
+              ...(patch.name !== undefined ? { name: patch.name } : {}),
+              config: nextConfig,
+            };
+          });
+          return {
+            customSttProviders: nextCustom,
+            ...(credsMissing
+              ? { sttFailoverChain: state.sttFailoverChain.filter((k) => k !== id) }
+              : {}),
+          };
+        }),
       deleteCustomSttProvider: (id) =>
         set((state) => ({
           customSttProviders: state.customSttProviders.filter((item) => item.id !== id),
@@ -291,12 +364,46 @@ export const useAppStore = create<AppState>()(
       activeAiId: DEFAULT_AI_PROVIDER,
       aiConfigs: createInitialAiConfigs(),
       updateAiConfig: (id, patch) =>
-        set((state) => ({
-          aiConfigs: {
-            ...state.aiConfigs,
-            [id]: { ...state.aiConfigs[id], ...patch },
-          },
-        })),
+        set((state) => {
+          const merged: AiProviderConfig = { ...state.aiConfigs[id], ...patch };
+          const credTouched = patch.apiKey !== undefined || patch.endpoint !== undefined;
+          const credsMissing =
+            credTouched &&
+            !isAiConfigComplete(
+              id,
+              { ...merged, model: merged.model || '__check__' },
+              isTauriEnvironment(),
+            );
+          const meta = getAiProviderMeta(id);
+          const nextConfig: AiProviderConfig = credsMissing
+            ? {
+                ...merged,
+                cachedModels: undefined,
+                detectedAudioMultimodal: undefined,
+                detectedAudioMultimodalModel: undefined,
+                detectedAudioMultimodalSource: undefined,
+                supportsAudioMultimodalOverride: meta.supportsAudioMultimodal,
+                verified: undefined,
+                verifiedAt: undefined,
+                lastCheckMessage: undefined,
+                lastCheckError: undefined,
+              }
+            : merged;
+          return {
+            aiConfigs: {
+              ...state.aiConfigs,
+              [id]: nextConfig,
+            },
+            ...(credsMissing
+              ? {
+                  aiFailoverChain: state.aiFailoverChain.filter((k) => k !== id),
+                  ...(state.settings.translationAiProviderKey === id
+                    ? { settings: { ...state.settings, translationAiProviderKey: '' } }
+                    : {}),
+                }
+              : {}),
+          };
+        }),
       customAiProviders: [],
       addCustomAiProvider: (formatOrName, maybeName) => {
         const isExplicitFormat = formatOrName === 'openai' || formatOrName === 'claude';
@@ -311,7 +418,6 @@ export const useAppStore = create<AppState>()(
               name: customName?.trim() || `自定义 Model ${state.customAiProviders.length + 1}`,
               format,
               config: {
-                enabled: true,
                 apiKey: '',
                 endpoint: '',
                 model: '',
@@ -324,8 +430,9 @@ export const useAppStore = create<AppState>()(
         return id;
       },
       updateCustomAiProvider: (id, patch) =>
-        set((state) => ({
-          customAiProviders: state.customAiProviders.map((item) => {
+        set((state) => {
+          let credsMissing = false;
+          const nextCustom = state.customAiProviders.map((item) => {
             if (item.id !== id) return item;
             const nextEndpoint = patch.config?.endpoint ?? item.config.endpoint;
             const nextFormat: CustomApiFormat =
@@ -333,18 +440,58 @@ export const useAppStore = create<AppState>()(
               (patch.config?.endpoint !== undefined && nextEndpoint.trim()
                 ? inferCustomAiFormat(nextEndpoint)
                 : item.format);
+            const merged: AiProviderConfig = {
+              ...item.config,
+              ...(patch.config ?? {}),
+              customFormat: nextFormat,
+            };
+            const credTouched =
+              patch.config?.apiKey !== undefined || patch.config?.endpoint !== undefined;
+            const baseId: AiProviderId =
+              nextFormat === 'claude' ? 'custom-claude' : 'custom-openai';
+            if (
+              credTouched &&
+              !isAiConfigComplete(
+                baseId,
+                { ...merged, model: merged.model || '__check__' },
+                isTauriEnvironment(),
+              )
+            ) {
+              credsMissing = true;
+            }
+            const nextConfig: AiProviderConfig = credsMissing
+              ? {
+                  ...merged,
+                  cachedModels: undefined,
+                  detectedAudioMultimodal: undefined,
+                  detectedAudioMultimodalModel: undefined,
+                  detectedAudioMultimodalSource: undefined,
+                  supportsAudioMultimodalOverride: false,
+                  verified: undefined,
+                  verifiedAt: undefined,
+                  lastCheckMessage: undefined,
+                  lastCheckError: undefined,
+                }
+              : merged;
             return {
               ...item,
               ...(patch.name !== undefined ? { name: patch.name } : {}),
               format: nextFormat,
-              config: {
-                ...item.config,
-                ...(patch.config ?? {}),
-                customFormat: nextFormat,
-              },
+              config: nextConfig,
             };
-          }),
-        })),
+          });
+          return {
+            customAiProviders: nextCustom,
+            ...(credsMissing
+              ? {
+                  aiFailoverChain: state.aiFailoverChain.filter((k) => k !== id),
+                  ...(state.settings.translationAiProviderKey === id
+                    ? { settings: { ...state.settings, translationAiProviderKey: '' } }
+                    : {}),
+                }
+              : {}),
+          };
+        }),
       deleteCustomAiProvider: (id) =>
         set((state) => ({
           customAiProviders: state.customAiProviders.filter((item) => item.id !== id),
@@ -369,28 +516,25 @@ export const useAppStore = create<AppState>()(
       searchConfigs: createInitialSearchConfigs(),
       updateSearchConfig: (id, patch) =>
         set((state) => {
-          const nextConfigs = {
-            ...state.searchConfigs,
-            [id]: { ...state.searchConfigs[id], ...patch },
-          };
-          const headKey = state.searchFailoverChain[0];
-          const syncLegacy =
-            headKey === id || (!headKey && state.settings.webSearch.externalProvider === id);
+          const merged: SearchProviderConfig = { ...state.searchConfigs[id], ...patch };
+          const credTouched = patch.apiKey !== undefined || patch.endpoint !== undefined;
+          const credsMissing = credTouched && !isSearchConfigComplete(id, merged);
+          const nextConfig: SearchProviderConfig = credsMissing
+            ? {
+                ...merged,
+                verified: undefined,
+                verifiedAt: undefined,
+                lastCheckMessage: undefined,
+                lastCheckError: undefined,
+              }
+            : merged;
           return {
-            searchConfigs: nextConfigs,
-            ...(syncLegacy
-              ? {
-                  settings: {
-                    ...state.settings,
-                    webSearch: {
-                      ...state.settings.webSearch,
-                      externalProvider: id,
-                      apiKey: nextConfigs[id].apiKey,
-                      endpoint: nextConfigs[id].endpoint,
-                      maxResults: nextConfigs[id].maxResults,
-                    },
-                  },
-                }
+            searchConfigs: {
+              ...state.searchConfigs,
+              [id]: nextConfig,
+            },
+            ...(credsMissing
+              ? { searchFailoverChain: state.searchFailoverChain.filter((k) => k !== id) }
               : {}),
           };
         }),
@@ -416,8 +560,9 @@ export const useAppStore = create<AppState>()(
         return id;
       },
       updateCustomSearchProvider: (id, patch) =>
-        set((state) => ({
-          customSearchProviders: state.customSearchProviders.map((item) => {
+        set((state) => {
+          let credsMissing = false;
+          const nextCustom = state.customSearchProviders.map((item) => {
             if (item.id !== id) return item;
             const nextEndpoint = patch.config?.endpoint ?? item.config.endpoint;
             const detectedBase =
@@ -426,14 +571,37 @@ export const useAppStore = create<AppState>()(
                 : null;
             const nextBaseType: ExternalSearchProviderId =
               patch.baseType ?? detectedBase ?? item.baseType;
+            const merged: SearchProviderConfig = patch.config
+              ? { ...item.config, ...patch.config }
+              : item.config;
+            const credTouched =
+              patch.config?.apiKey !== undefined || patch.config?.endpoint !== undefined;
+            if (credTouched && !isSearchConfigComplete(nextBaseType, merged)) {
+              credsMissing = true;
+            }
+            const nextConfig: SearchProviderConfig = credsMissing
+              ? {
+                  ...merged,
+                  verified: undefined,
+                  verifiedAt: undefined,
+                  lastCheckMessage: undefined,
+                  lastCheckError: undefined,
+                }
+              : merged;
             return {
               ...item,
               ...(patch.name !== undefined ? { name: patch.name } : {}),
               baseType: nextBaseType,
-              ...(patch.config ? { config: { ...item.config, ...patch.config } } : {}),
+              config: nextConfig,
             };
-          }),
-        })),
+          });
+          return {
+            customSearchProviders: nextCustom,
+            ...(credsMissing
+              ? { searchFailoverChain: state.searchFailoverChain.filter((k) => k !== id) }
+              : {}),
+          };
+        }),
       deleteCustomSearchProvider: (id) =>
         set((state) => ({
           customSearchProviders: state.customSearchProviders.filter((item) => item.id !== id),
@@ -441,53 +609,16 @@ export const useAppStore = create<AppState>()(
         })),
       searchFailoverChain: [],
       setSearchFailoverChain: (chain) =>
-        set((state) => {
-          const deduped = Array.from(new Set(chain));
-          const headKey = deduped.find((k) => k !== LLM_NATIVE_SEARCH_ID) ?? deduped[0];
-          const customHead = state.customSearchProviders.find((c) => c.id === headKey);
-          const builtinHead = EXTERNAL_SEARCH_PROVIDERS.find((p) => p.id === headKey);
-          const builtinCfg = builtinHead ? state.searchConfigs[builtinHead.id] : undefined;
-          const nextMode: 'auto' | 'external-only' =
-            deduped[0] === LLM_NATIVE_SEARCH_ID ? 'auto' : 'external-only';
-          const nextWebSearch =
-            deduped.length === 0
-              ? { ...DEFAULT_WEB_SEARCH_SETTINGS }
-              : customHead
-                ? {
-                    ...state.settings.webSearch,
-                    mode: nextMode,
-                    externalProvider: customHead.baseType,
-                    apiKey: customHead.config.apiKey,
-                    endpoint: customHead.config.endpoint,
-                    maxResults: customHead.config.maxResults || 5,
-                  }
-                : builtinHead && builtinCfg
-                  ? {
-                      ...state.settings.webSearch,
-                      mode: nextMode,
-                      externalProvider: builtinHead.id,
-                      apiKey: builtinCfg.apiKey,
-                      endpoint: builtinCfg.endpoint,
-                      maxResults: builtinCfg.maxResults || 5,
-                    }
-                  : {
-                      ...state.settings.webSearch,
-                      mode: nextMode,
-                    };
-          return {
-            searchFailoverChain: deduped,
-            settings: {
-              ...state.settings,
-              webSearch: nextWebSearch,
-            },
-          };
-        }),
+        set(() => ({
+          searchFailoverChain: Array.from(new Set(chain)),
+        })),
 
       settings: {
         theme: 'system',
         autoStart: false,
         minimizeToTray: true,
         globalShortcut: 'CommandOrControl+Shift+R',
+        screenCaptureShortcut: 'Alt+A',
         showFloatingPill: true,
         minimizeMainOnRecord: true,
         captureSystemAudio: true,
@@ -506,6 +637,7 @@ export const useAppStore = create<AppState>()(
         onboardingDismissed: false,
         updateCheckIntervalHours: 12,
         translationAiProviderKey: '',
+        visionAiProviderKey: '',
         summaryThinkingEnabled: false,
         glossaryGroups: [],
         enabledGlossaryPresets: [],
@@ -652,14 +784,19 @@ export const useAppStore = create<AppState>()(
       },
       appendSegment: (sessionId, segment) =>
         set((state) => ({
-          sessions: state.sessions.map((s) =>
-            s.id === sessionId
-              ? {
-                  ...s,
-                  segments: [...s.segments, segment].sort((a, b) => a.startMs - b.startMs),
-                }
-              : s,
-          ),
+          sessions: state.sessions.map((s) => {
+            if (s.id !== sessionId) return s;
+            const prev = s.segments;
+            const last = prev[prev.length - 1];
+            const nextSegments =
+              !last || last.startMs <= segment.startMs
+                ? [...prev, segment]
+                : [...prev, segment].sort((a, b) => a.startMs - b.startMs);
+            return {
+              ...s,
+              segments: nextSegments,
+            };
+          }),
         })),
       mergeLastSegment: (
         sessionId,
@@ -870,6 +1007,38 @@ export const useAppStore = create<AppState>()(
               : s,
           ),
         })),
+      addSessionKeyframe: (sessionId, keyframe) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId
+              ? { ...s, keyframes: [...(s.keyframes ?? []), keyframe] }
+              : s,
+          ),
+        })),
+      updateSessionKeyframe: (sessionId, keyframeId, patch) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  keyframes: (s.keyframes ?? []).map((kf) =>
+                    kf.id === keyframeId ? { ...kf, ...patch } : kf,
+                  ),
+                }
+              : s,
+          ),
+        })),
+      deleteSessionKeyframe: (sessionId, keyframeId) =>
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  keyframes: (s.keyframes ?? []).filter((kf) => kf.id !== keyframeId),
+                }
+              : s,
+          ),
+        })),
       deleteSession: (sessionId) =>
         set((state) => ({
           sessions: state.sessions.filter((s) => s.id !== sessionId),
@@ -892,7 +1061,7 @@ export const useAppStore = create<AppState>()(
     {
       name: 'voice-kitchen-storage-v1',
       version: 2,
-      storage: createJSONStorage(() => safeLocalStorage),
+      storage: smartPersistStorage,
       migrate: (persistedState: unknown) => {
         if (!persistedState || typeof persistedState !== 'object') {
           return {};

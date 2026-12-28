@@ -1,5 +1,5 @@
-import type { StateStorage } from 'zustand/middleware';
-import { AI_PROVIDERS, DEFAULT_AI_PROVIDER } from '../config/ai-providers';
+import type { PersistStorage, StateStorage, StorageValue } from 'zustand/middleware';
+import { AI_PROVIDERS } from '../config/ai-providers';
 import { DEFAULT_STT_PROVIDER, STT_PROVIDERS } from '../config/stt-providers';
 import { EXTERNAL_SEARCH_PROVIDERS } from '../services/ai/web-search';
 import { isTauriEnvironment } from '../services/platform/platform-bridge';
@@ -29,9 +29,19 @@ export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
 };
 
 const lastPersistedValues = new Map<string, string>();
+let cachedPartializeInput: PersistableAppSlice | null = null;
+let cachedPartializeOutput: PersistableAppSlice | null = null;
+let cachedPartializeIsDesktop: boolean | null = null;
+let lastWrittenStateRef: unknown = null;
+let lastWrittenVersion: number | undefined = undefined;
 
 export function clearPersistedAppCache(): void {
   lastPersistedValues.clear();
+  cachedPartializeInput = null;
+  cachedPartializeOutput = null;
+  cachedPartializeIsDesktop = null;
+  lastWrittenStateRef = null;
+  lastWrittenVersion = undefined;
 }
 
 export const safeLocalStorage: StateStorage = {
@@ -71,13 +81,11 @@ export function getDefaultSttProvider(isDesktop = isTauriEnvironment()): SttProv
 }
 
 export function createInitialSttConfigs(
-  isDesktop = isTauriEnvironment(),
+  _isDesktop = isTauriEnvironment(),
 ): Record<SttProviderId, SttProviderConfig> {
-  const defaultId = getDefaultSttProvider(isDesktop);
   const result = {} as Record<SttProviderId, SttProviderConfig>;
   for (const provider of STT_PROVIDERS) {
     result[provider.id] = {
-      enabled: provider.id === defaultId,
       apiKey: '',
       appId: '',
       apiSecret: '',
@@ -99,7 +107,6 @@ export function createInitialAiConfigs(): Record<AiProviderId, AiProviderConfig>
   const result = {} as Record<AiProviderId, AiProviderConfig>;
   for (const provider of AI_PROVIDERS) {
     result[provider.id] = {
-      enabled: provider.id === DEFAULT_AI_PROVIDER,
       apiKey: '',
       endpoint: provider.id === 'ollama' ? '' : (provider.defaultEndpoint ?? ''),
       model: '',
@@ -301,7 +308,35 @@ export interface PersistableAppSlice {
 }
 
 export function partializeAppState(state: PersistableAppSlice): PersistableAppSlice {
-  const useSessionOnly = !isTauriEnvironment() && Boolean(state.settings.sessionOnlyKeys);
+  const isDesktop = isTauriEnvironment();
+  // O(1) 引用短路：高频 sessions / activeTab 变更不触碰持久化配置切片，直接返回同一引用，彻底跳过克隆与 sessionStorage 写入
+  if (
+    cachedPartializeInput &&
+    cachedPartializeOutput &&
+    cachedPartializeIsDesktop === isDesktop &&
+    cachedPartializeInput.sttEnabled === state.sttEnabled &&
+    cachedPartializeInput.activeSttId === state.activeSttId &&
+    cachedPartializeInput.sttConfigs === state.sttConfigs &&
+    cachedPartializeInput.customSttProviders === state.customSttProviders &&
+    cachedPartializeInput.sttFailoverChain === state.sttFailoverChain &&
+    cachedPartializeInput.aiEnabled === state.aiEnabled &&
+    cachedPartializeInput.activeAiId === state.activeAiId &&
+    cachedPartializeInput.aiConfigs === state.aiConfigs &&
+    cachedPartializeInput.customAiProviders === state.customAiProviders &&
+    cachedPartializeInput.aiFailoverChain === state.aiFailoverChain &&
+    cachedPartializeInput.searchConfigs === state.searchConfigs &&
+    cachedPartializeInput.customSearchProviders === state.customSearchProviders &&
+    cachedPartializeInput.searchFailoverChain === state.searchFailoverChain &&
+    cachedPartializeInput.settings === state.settings &&
+    cachedPartializeInput.templates === state.templates &&
+    cachedPartializeInput.templatesCustomized === state.templatesCustomized &&
+    cachedPartializeInput.deletedBuiltinTemplateIds === state.deletedBuiltinTemplateIds &&
+    cachedPartializeInput.selectedTemplateId === state.selectedTemplateId
+  ) {
+    return cachedPartializeOutput;
+  }
+
+  const useSessionOnly = !isDesktop && Boolean(state.settings.sessionOnlyKeys);
   if (useSessionOnly) {
     writeSessionSecrets({
       sttConfigs: state.sttConfigs,
@@ -310,7 +345,7 @@ export function partializeAppState(state: PersistableAppSlice): PersistableAppSl
       customAiProviders: state.customAiProviders,
       searchConfigs: state.searchConfigs,
       customSearchProviders: state.customSearchProviders,
-      webSearchApiKey: state.settings.webSearch?.apiKey ?? '',
+      webSearchApiKey: '',
     });
   } else if (typeof window !== 'undefined' && window.sessionStorage) {
     try {
@@ -323,7 +358,7 @@ export function partializeAppState(state: PersistableAppSlice): PersistableAppSl
   const sanitizedCustomStt = stripCustomSttCachedModels(state.customSttProviders);
   const sanitizedAi = stripCachedModels(state.aiConfigs);
   const sanitizedCustomAi = stripCustomAiCachedModels(state.customAiProviders);
-  return {
+  const nextPartial: PersistableAppSlice = {
     sttEnabled: state.sttEnabled,
     activeSttId: state.activeSttId,
     sttConfigs: useSessionOnly ? redactSttConfigs(sanitizedStt) : sanitizedStt,
@@ -343,18 +378,64 @@ export function partializeAppState(state: PersistableAppSlice): PersistableAppSl
       ? state.customSearchProviders.map((c) => ({ ...c, config: { ...c.config, apiKey: '' } }))
       : state.customSearchProviders,
     searchFailoverChain: state.searchFailoverChain,
-    settings: useSessionOnly
-      ? {
-          ...state.settings,
-          webSearch: {
-            ...state.settings.webSearch,
-            apiKey: '',
-          },
-        }
-      : state.settings,
+    settings: {
+      ...state.settings,
+      webSearch: DEFAULT_WEB_SEARCH_SETTINGS,
+    },
     templates: state.templates,
     templatesCustomized: state.templatesCustomized,
     deletedBuiltinTemplateIds: state.deletedBuiltinTemplateIds,
     selectedTemplateId: state.selectedTemplateId,
   };
+  cachedPartializeInput = {
+    sttEnabled: state.sttEnabled,
+    activeSttId: state.activeSttId,
+    sttConfigs: state.sttConfigs,
+    customSttProviders: state.customSttProviders,
+    sttFailoverChain: state.sttFailoverChain,
+    aiEnabled: state.aiEnabled,
+    activeAiId: state.activeAiId,
+    aiConfigs: state.aiConfigs,
+    customAiProviders: state.customAiProviders,
+    aiFailoverChain: state.aiFailoverChain,
+    searchConfigs: state.searchConfigs,
+    customSearchProviders: state.customSearchProviders,
+    searchFailoverChain: state.searchFailoverChain,
+    settings: state.settings,
+    templates: state.templates,
+    templatesCustomized: state.templatesCustomized,
+    deletedBuiltinTemplateIds: state.deletedBuiltinTemplateIds,
+    selectedTemplateId: state.selectedTemplateId,
+  };
+  cachedPartializeOutput = nextPartial;
+  cachedPartializeIsDesktop = isDesktop;
+  return nextPartial;
 }
+
+/**
+ * 带引用短路的持久化存储适配器：当 partializeAppState 返回同一缓存引用时，直接跳过 JSON.stringify 与 localStorage.setItem。
+ */
+export const smartPersistStorage: PersistStorage<unknown> = {
+  getItem: (name): StorageValue<unknown> | null => {
+    const raw = safeLocalStorage.getItem(name);
+    if (typeof raw !== 'string' || !raw) return null;
+    try {
+      return JSON.parse(raw) as StorageValue<unknown>;
+    } catch {
+      return null;
+    }
+  },
+  setItem: (name, value) => {
+    if (value.state === lastWrittenStateRef && value.version === lastWrittenVersion) {
+      return;
+    }
+    lastWrittenStateRef = value.state;
+    lastWrittenVersion = value.version;
+    safeLocalStorage.setItem(name, JSON.stringify(value));
+  },
+  removeItem: (name) => {
+    lastWrittenStateRef = null;
+    lastWrittenVersion = undefined;
+    safeLocalStorage.removeItem(name);
+  },
+};

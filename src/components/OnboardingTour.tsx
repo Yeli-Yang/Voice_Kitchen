@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
   ArrowRight,
+  Camera,
   Check,
   Cpu,
   Download,
@@ -48,12 +49,28 @@ export function OnboardingTour() {
 
   const [stepIndex, setStepIndex] = useState(0);
   const [rect, setRect] = useState<SpotlightRect | null>(null);
+  const [isMobileViewport, setIsMobileViewport] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(max-width: 767px)').matches,
+  );
   const dialogCardRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (ev: MediaQueryListEvent) => setIsMobileViewport(ev.matches);
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   const steps = useMemo<TourStep[]>(() => {
     const isDesktop = bridge.isDesktop;
     const isMac = bridge.platformName === 'macos';
     const isWin = bridge.platformName === 'windows';
+    const utilityAnchor = isMobileViewport ? '右上角顶栏' : '左下角';
 
     return [
       {
@@ -85,12 +102,12 @@ export function OnboardingTour() {
       },
       {
         id: 'recording',
-        badge: '录音室 · 核心工作台',
+        badge: '录音 · 核心工作台',
         title: '双轨分离录音、实时字幕与悬浮窗',
         targetSelector: '[data-tour="studio-bottom-bar"]',
         navTab: 'studio',
         icon: Mic,
-        summary: '在「录音室」点击底部红色按钮即可开录，无固定时长上限并自动防丢失保存。',
+        summary: '在「录音」点击底部红色按钮即可开录，无固定时长上限并自动防丢失保存。',
         bullets: [
           {
             label: '声道自由切换',
@@ -109,6 +126,34 @@ export function OnboardingTour() {
             text: '停止录音后可直接修改错别字、重命名发言人，或点击「重新转写」补全更精准的转写稿。',
           },
         ],
+      },
+      {
+        id: 'vision-assistant',
+        badge: '新能力 · 屏幕视觉分析与图文总结',
+        title: '一键抓屏解读，沉淀图文战报',
+        targetSelector: '[data-tour="studio-bottom-bar"]',
+        navTab: 'studio',
+        icon: Camera,
+        summary: '会议中看到报错、架构图或 PPT 时，随时抓屏结合近 30 秒语音流式解读，并自动沉淀进会后图文总结。',
+        bullets: [
+          {
+            label: isWin
+              ? 'Windows 智能框选（Alt+A）'
+              : isMac
+                ? 'macOS 窗口框选（⌥A）'
+                : 'Web 屏幕 / 截图裁剪（Alt+A）',
+            text: isWin
+              ? '按 Alt+A 或点「抓屏」瞬间定屏，自动识别窗口与控件元素（滚轮可切层级，拖拽自由裁剪）。'
+              : isMac
+                ? '按 Option+A 或点「抓屏」瞬间定屏，自动识别可见窗口或自由拖拽裁剪（纯语音录音仍无需录屏权限）。'
+                : '点「抓屏」或按 Alt+A 截取屏幕画面并拖拽框选（移动端自动唤起系统图片/截图选择器）。',
+          },
+          {
+            label: '听画结合 + 关键帧图文报告',
+            text: '自动附带近 30 秒实时字幕流式解读，并在「AI总结」内联渲染关键帧截图，支持导出独立图文 HTML 与 PDF。',
+          },
+        ],
+        tip: '默认复用主用 Model，也可以在「设置 → 视觉分析 Model」单独指定视觉模型。',
       },
       {
         id: 'stt',
@@ -158,7 +203,7 @@ export function OnboardingTour() {
             label: '本地保存 API Key',
             text: isDesktop
               ? '所有 API Key 仅保存在本机。'
-              : 'Web 版可在左下角「设置」中开启「仅本次会话保存 API Key」。',
+              : `Web 版可在${utilityAnchor}「设置」中开启「仅本次会话保存 API Key」。`,
           },
         ],
       },
@@ -219,7 +264,7 @@ export function OnboardingTour() {
         bullets: [
           {
             label: '开箱即用的内置模板',
-            text: '内置「通用会议」「技术支持」「ELI5」三套常用模板。',
+            text: '内置「通用会议」「技术支持」「ELI5」「疑难排查 Prompt」四套常用模板。',
           },
           {
             label: '自由新建与编辑',
@@ -255,7 +300,7 @@ export function OnboardingTour() {
         targetSelector: '[data-tour="nav-about"]',
         navTab: 'about',
         icon: ShieldCheck,
-        summary: '点击左下角「关于」图标可查看版本与更新，也能随时重看这份新手指引。',
+        summary: `点击${utilityAnchor}「关于」图标可查看版本与更新，也能随时重看这份新手指引。`,
         bullets: [
           {
             label: isDesktop ? 'SHA-256 安全更新' : '自动检测新版',
@@ -268,14 +313,14 @@ export function OnboardingTour() {
             text: isWin
               ? 'Windows 卸载时可一键清除应用缓存、配置与开机自启项，完整保留已导出的 WAV / Markdown / PDF。'
               : isMac
-                ? 'macOS 可点击左下角「设置」图标进入「一键纯净卸载」，清理应用数据并将 App 移入废纸篓，完整保留导出文件夹。'
-                : 'Web 版无需安装；可在左下角「设置」图标中开启「仅本次会话保存 API Key」，或通过浏览器站点设置清理本地数据。',
+                ? `macOS 可点击${utilityAnchor}「设置」图标进入「一键纯净卸载」，清理应用数据并将 App 移入废纸篓，完整保留导出文件夹。`
+                : `Web 版无需安装；可在${utilityAnchor}「设置」图标中开启「仅本次会话保存 API Key」，或通过浏览器站点设置清理本地数据。`,
           },
         ],
-        tip: '以后想再看一遍？随时点击左下角「关于」图标中的「重新查看新手指引」即可。',
+        tip: `以后想再看一遍？随时点击${utilityAnchor}「关于」图标中的「重新查看新手指引」即可。`,
       },
     ];
-  }, [bridge.isDesktop, bridge.platformName]);
+  }, [bridge.isDesktop, bridge.platformName, isMobileViewport]);
 
   const currentStep = steps[stepIndex] ?? steps[0];
 
@@ -328,14 +373,34 @@ export function OnboardingTour() {
       }
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) {
-        setRect(null);
+        setRect((prev) => (prev === null ? prev : null));
         return;
       }
-      setRect({
-        top: r.top,
-        left: r.left,
-        width: r.width,
-        height: r.height,
+      setRect((prev) => {
+        if (
+          prev &&
+          Math.abs(prev.top - r.top) < 0.5 &&
+          Math.abs(prev.left - r.left) < 0.5 &&
+          Math.abs(prev.width - r.width) < 0.5 &&
+          Math.abs(prev.height - r.height) < 0.5
+        ) {
+          return prev;
+        }
+        return {
+          top: r.top,
+          left: r.left,
+          width: r.width,
+          height: r.height,
+        };
+      });
+    };
+
+    let rafPending = 0;
+    const scheduleMeasure = () => {
+      if (rafPending) return;
+      rafPending = window.requestAnimationFrame(() => {
+        rafPending = 0;
+        measure();
       });
     };
 
@@ -346,23 +411,24 @@ export function OnboardingTour() {
     const observer =
       typeof MutationObserver !== 'undefined'
         ? new MutationObserver(() => {
-            measure();
+            scheduleMeasure();
           })
         : null;
     if (observer && document.body) {
       observer.observe(document.body, { childList: true, subtree: true });
     }
-    window.addEventListener('resize', measure);
-    window.addEventListener('scroll', measure, true);
+    window.addEventListener('resize', scheduleMeasure);
+    window.addEventListener('scroll', scheduleMeasure, true);
 
     return () => {
       cancelled = true;
+      if (rafPending) window.cancelAnimationFrame(rafPending);
       clearTimeout(t1);
       clearTimeout(t2);
       clearTimeout(t3);
       observer?.disconnect();
-      window.removeEventListener('resize', measure);
-      window.removeEventListener('scroll', measure, true);
+      window.removeEventListener('resize', scheduleMeasure);
+      window.removeEventListener('scroll', scheduleMeasure, true);
     };
   }, [onboardingDismissed, currentStep, stepIndex]);
 

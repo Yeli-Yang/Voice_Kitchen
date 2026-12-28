@@ -307,7 +307,7 @@ export function ShortcutRecorder({
       >
         <div className="flex items-center gap-1.5 flex-wrap min-h-[22px]">
           {recording ? (
-            <span className="text-xs font-medium animate-pulse" style={{ color: 'var(--vk-accent)' }}>
+            <span className="text-xs font-medium animate-pulse motion-reduce:animate-none" style={{ color: 'var(--vk-accent)' }}>
               请直接按下组合键…（Esc 取消{allowClear ? ' / Backspace 清除' : ''}）
             </span>
           ) : tokens.length > 0 ? (

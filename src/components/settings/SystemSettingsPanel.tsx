@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
 import { getPlatformBridge } from '../../services/platform';
+import { getEffectiveAiChain } from '../../services/provider-registry';
 import { useAppStore } from '../../store/app-store';
+import { useProviderSlice } from '../../store/useProviderSlice';
 import {
   clearPersistedAppCache,
   createInitialAiConfigs,
@@ -18,9 +20,11 @@ import {
   AppleSwitch,
 } from '../SpringPrimitives';
 import { ShortcutRecorder } from '../ShortcutRecorder';
+import { clearAllProviderVerifyCaches } from './useAutoVerify';
 
 export function SystemSettingsPanel() {
   const bridge = getPlatformBridge();
+  const providerSlice = useProviderSlice();
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const clearSessions = useAppStore((s) => s.clearSessions);
@@ -34,6 +38,10 @@ export function SystemSettingsPanel() {
   const [confirmPurge, setConfirmPurge] = useState(false);
 
   const isMac = bridge.platformName === 'macos';
+  const eligibleVisionModels = getEffectiveAiChain(providerSlice, bridge.isDesktop).filter(
+    (entry) => entry.baseId !== 'claude-code-mcp',
+  );
+  const effectiveCaptureShortcut = settings.screenCaptureShortcut ?? 'Alt+A';
   const isBusy =
     recordingStatus !== 'idle' ||
     importingAudio ||
@@ -50,8 +58,9 @@ export function SystemSettingsPanel() {
       await bridge.setAutoStart(false).catch(() => {});
       await bridge.purgeAllLocalData?.({ moveAppToTrash: isMac });
       clearPersistedAppCache();
+      clearAllProviderVerifyCaches();
       useAppStore.setState((prev) => ({
-        sttConfigs: createInitialSttConfigs(bridge.isDesktop),
+        sttConfigs: createInitialSttConfigs(),
         customSttProviders: [],
         sttFailoverChain: [],
         activeSttId: getDefaultSttProvider(bridge.isDesktop),
@@ -68,6 +77,7 @@ export function SystemSettingsPanel() {
           autoStart: false,
           glossaryGroups: [],
           translationAiProviderKey: '',
+          visionAiProviderKey: '',
           webSearch: { ...DEFAULT_WEB_SEARCH_SETTINGS },
         },
       }));
@@ -107,6 +117,13 @@ export function SystemSettingsPanel() {
     updateSettings({ globalShortcut: next });
   };
 
+  const commitCaptureShortcut = async (next: string) => {
+    setErrMsg(null);
+    setStatusMsg(null);
+    await bridge.updateCaptureShortcut?.(next);
+    updateSettings({ screenCaptureShortcut: next });
+  };
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 6 }}
@@ -128,6 +145,24 @@ export function SystemSettingsPanel() {
               { value: 'dark', label: '深色' },
             ]}
             onChange={(val) => updateSettings({ theme: val as 'system' | 'light' | 'dark' })}
+          />
+        </div>
+
+        <div className="block p-3.5 rounded-xl border space-y-1.5" style={{ borderColor: 'var(--vk-border)' }}>
+          <span className="font-semibold block">视觉分析 Model（抓屏专用）</span>
+          <AppleSelect
+            ariaLabel="视觉分析 Model"
+            size="md"
+            className="w-full"
+            value={settings.visionAiProviderKey || ''}
+            options={[
+              { value: '', label: '沿用主用 Model（默认）' },
+              ...eligibleVisionModels.map((m) => ({
+                value: m.key,
+                label: `${m.name}${m.config.model ? ` · ${m.config.model}` : ''}`,
+              })),
+            ]}
+            onChange={(val) => updateSettings({ visionAiProviderKey: val })}
           />
         </div>
 
@@ -288,15 +323,31 @@ export function SystemSettingsPanel() {
               </div>
             )}
 
-            <div className="md:col-span-2">
-              <ShortcutRecorder
-                label="全局开始/停止录音快捷键"
-                value={settings.globalShortcut}
-                defaultValue="CommandOrControl+Shift+R"
-                placeholder="未设置（点击录入组合键）"
-                onCommit={commitGlobalShortcut}
-              />
-            </div>
+            <ShortcutRecorder
+              label="全局开始/停止录音快捷键"
+              value={settings.globalShortcut}
+              defaultValue="CommandOrControl+Shift+R"
+              placeholder="未设置（点击录入组合键）"
+              conflictShortcuts={
+                effectiveCaptureShortcut
+                  ? [{ shortcut: effectiveCaptureShortcut, label: '一键抓屏分析' }]
+                  : []
+              }
+              onCommit={commitGlobalShortcut}
+            />
+
+            <ShortcutRecorder
+              label="一键抓屏分析快捷键"
+              value={effectiveCaptureShortcut}
+              defaultValue="Alt+A"
+              placeholder="已关闭（点击录入组合键）"
+              conflictShortcuts={
+                settings.globalShortcut
+                  ? [{ shortcut: settings.globalShortcut, label: '开始/停止录音' }]
+                  : []
+              }
+              onCommit={commitCaptureShortcut}
+            />
 
             <div
               className="md:col-span-2 p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3"

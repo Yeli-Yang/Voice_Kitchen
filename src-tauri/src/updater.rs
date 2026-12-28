@@ -1,3 +1,4 @@
+use crate::integrity::{parse_sha256sums_for_asset, Sha256};
 use crate::logger;
 use crate::storage;
 use crate::AppRuntimeState;
@@ -51,21 +52,70 @@ pub struct UpdateDownloadProgress {
     pub percent: u8,
 }
 
-fn parse_semver_tuple(raw: &str) -> (u64, u64, u64) {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedSemver {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Vec<String>,
+}
+
+fn parse_semver(raw: &str) -> ParsedSemver {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
-    let main_part = trimmed.split('-').next().unwrap_or(trimmed);
+    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let (main_part, pre_part) = match without_build.split_once('-') {
+        Some((m, p)) => (m, Some(p)),
+        None => (without_build, None),
+    };
     let mut nums = main_part
         .split('.')
         .map(|part| part.trim().parse::<u64>().unwrap_or(0));
-    (
-        nums.next().unwrap_or(0),
-        nums.next().unwrap_or(0),
-        nums.next().unwrap_or(0),
-    )
+    let prerelease = pre_part
+        .map(|p| {
+            p.split('.')
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    ParsedSemver {
+        major: nums.next().unwrap_or(0),
+        minor: nums.next().unwrap_or(0),
+        patch: nums.next().unwrap_or(0),
+        prerelease,
+    }
+}
+
+fn compare_prerelease_id(a: &str, b: &str) -> Ordering {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(na), Ok(nb)) => na.cmp(&nb),
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
+    }
 }
 
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
-    parse_semver_tuple(a).cmp(&parse_semver_tuple(b))
+    let va = parse_semver(a);
+    let vb = parse_semver(b);
+    let core_cmp = (va.major, va.minor, va.patch).cmp(&(vb.major, vb.minor, vb.patch));
+    if core_cmp != Ordering::Equal {
+        return core_cmp;
+    }
+    match (va.prerelease.is_empty(), vb.prerelease.is_empty()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => {
+            for (ia, ib) in va.prerelease.iter().zip(vb.prerelease.iter()) {
+                let c = compare_prerelease_id(ia, ib);
+                if c != Ordering::Equal {
+                    return c;
+                }
+            }
+            va.prerelease.len().cmp(&vb.prerelease.len())
+        }
+    }
 }
 
 pub fn is_allowed_update_url(raw: &str) -> bool {
@@ -85,165 +135,9 @@ pub fn is_allowed_update_url(raw: &str) -> bool {
     host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com"
 }
 
-/// 零依赖 FIPS 180-4 流式 SHA-256 实现，用于校验下载的安装包完整性。
-struct Sha256 {
-    state: [u32; 8],
-    buf: [u8; 64],
-    buf_len: usize,
-    total_bits: u64,
-}
-
-impl Sha256 {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-    ];
-
-    fn new() -> Self {
-        Self {
-            state: [
-                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-            ],
-            buf: [0u8; 64],
-            buf_len: 0,
-            total_bits: 0,
-        }
-    }
-
-    fn compress(&mut self, block: &[u8; 64]) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                block[i * 4],
-                block[i * 4 + 1],
-                block[i * 4 + 2],
-                block[i * 4 + 3],
-            ]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(Self::K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-        self.state[0] = self.state[0].wrapping_add(a);
-        self.state[1] = self.state[1].wrapping_add(b);
-        self.state[2] = self.state[2].wrapping_add(c);
-        self.state[3] = self.state[3].wrapping_add(d);
-        self.state[4] = self.state[4].wrapping_add(e);
-        self.state[5] = self.state[5].wrapping_add(f);
-        self.state[6] = self.state[6].wrapping_add(g);
-        self.state[7] = self.state[7].wrapping_add(h);
-    }
-
-    fn update(&mut self, mut data: &[u8]) {
-        self.total_bits = self.total_bits.wrapping_add((data.len() as u64) * 8);
-        if self.buf_len > 0 {
-            let need = 64 - self.buf_len;
-            let take = need.min(data.len());
-            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
-            self.buf_len += take;
-            data = &data[take..];
-            if self.buf_len == 64 {
-                let block = self.buf;
-                self.compress(&block);
-                self.buf_len = 0;
-            }
-        }
-        while data.len() >= 64 {
-            let mut block = [0u8; 64];
-            block.copy_from_slice(&data[..64]);
-            self.compress(&block);
-            data = &data[64..];
-        }
-        if !data.is_empty() {
-            self.buf[..data.len()].copy_from_slice(data);
-            self.buf_len = data.len();
-        }
-    }
-
-    fn finalize_hex(mut self) -> String {
-        let total_bits = self.total_bits;
-        self.buf[self.buf_len] = 0x80;
-        self.buf_len += 1;
-        if self.buf_len > 56 {
-            for b in &mut self.buf[self.buf_len..64] {
-                *b = 0;
-            }
-            let block = self.buf;
-            self.compress(&block);
-            self.buf = [0u8; 64];
-            self.buf_len = 0;
-        } else {
-            for b in &mut self.buf[self.buf_len..56] {
-                *b = 0;
-            }
-        }
-        self.buf[56..64].copy_from_slice(&total_bits.to_be_bytes());
-        let block = self.buf;
-        self.compress(&block);
-
-        let mut out = String::with_capacity(64);
-        for word in self.state {
-            use std::fmt::Write as _;
-            let _ = write!(&mut out, "{word:08x}");
-        }
-        out
-    }
-}
-
-pub fn parse_sha256sums_for_asset(sums_text: &str, asset_name: &str) -> Option<String> {
-    let target = asset_name.trim();
-    for line in sums_text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let Some(hash) = parts.next() else {
-            continue;
-        };
-        let Some(name_raw) = parts.next() else {
-            continue;
-        };
-        let clean_name = name_raw.trim_start_matches('*');
-        let base_name = clean_name.rsplit(['/', '\\']).next().unwrap_or(clean_name);
-        if base_name == target && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Some(hash.to_ascii_lowercase());
-        }
-    }
-    None
+fn is_voicekitchen_installer_asset(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.starts_with("voicekitchen") || lower.starts_with("voice-kitchen")
 }
 
 fn sanitize_installer_filename(raw: &str) -> Result<String, String> {
@@ -258,6 +152,9 @@ fn sanitize_installer_filename(raw: &str) -> Result<String, String> {
     {
         return Err("无效的安装包文件名".into());
     }
+    if !is_voicekitchen_installer_asset(name) {
+        return Err("安装包文件名必须以 VoiceKitchen 开头，已拒绝非本产品安装包".into());
+    }
     let lower = name.to_ascii_lowercase();
     if !lower.ends_with(".exe") && !lower.ends_with(".dmg") {
         return Err("仅支持下载 .exe 或 .dmg 安装包".into());
@@ -270,21 +167,28 @@ pub fn select_release_asset(
     target_os: &str,
     target_arch: &str,
 ) -> Option<(String, String, u64)> {
+    let vk_assets: Vec<&ReleaseAsset> = assets
+        .iter()
+        .filter(|a| is_voicekitchen_installer_asset(&a.name))
+        .collect();
+
     if target_os == "windows" {
-        let picked = assets
+        let picked = vk_assets
             .iter()
+            .copied()
             .find(|a| a.name.to_ascii_lowercase().ends_with("x64-setup.exe"))
             .or_else(|| {
-                assets
+                vk_assets
                     .iter()
+                    .copied()
                     .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
             });
         return picked.map(|a| (a.name.clone(), a.browser_download_url.clone(), a.size));
     }
 
     if target_os == "macos" {
-        let dmgs: Vec<&ReleaseAsset> = assets
-            .iter()
+        let dmgs: Vec<&ReleaseAsset> = vk_assets
+            .into_iter()
             .filter(|a| a.name.to_ascii_lowercase().ends_with(".dmg"))
             .collect();
         let picked = if target_arch == "aarch64" {
@@ -415,15 +319,16 @@ $postWaitAt = Get-Date; \
 $candidates = @({candidates}); \
 $launched = $false; \
 while ((Get-Date) -lt $deadline) {{ \
-  $busy = Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.ProcessName -match '(?i)(VoiceKitchen.*setup|VoiceKitchen.*uninstall|^Au_$)' }}; \
+  $postElapsed = ((Get-Date) - $postWaitAt).TotalSeconds; \
+  $busy = Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.ProcessName -match '(?i)(VoiceKitchen.*setup|VoiceKitchen.*uninstall)' -or ($postElapsed -lt 15 -and $_.ProcessName -match '(?i)^Au_$') }}; \
   if (-not $busy) {{ \
     foreach ($exe in $candidates) {{ \
       if ($exe -and (Test-Path -LiteralPath $exe)) {{ \
         $mtimeSec = [int64]([DateTimeOffset](Get-Item -LiteralPath $exe).LastWriteTimeUtc).ToUnixTimeSeconds(); \
-        $elapsed = ((Get-Date) - $postWaitAt).TotalSeconds; \
-        if ($preMtimeSec -eq 0 -or $mtimeSec -gt $preMtimeSec -or $elapsed -ge 6) {{ \
+        if ($preMtimeSec -eq 0 -or $mtimeSec -gt $preMtimeSec -or $postElapsed -ge 6) {{ \
           Start-Sleep -Milliseconds 800; \
-          if (-not (Get-Process -Name 'voice-kitchen' -ErrorAction SilentlyContinue)) {{ \
+          $alreadyRunning = Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.ProcessName -match '(?i)^(voice-kitchen|VoiceKitchen)$' }}; \
+          if (-not $alreadyRunning) {{ \
             Start-Process -FilePath $exe \
           }}; \
           $launched = $true; \
@@ -705,6 +610,12 @@ mod tests {
         assert_eq!(compare_versions("v1.1.1", "1.1.1"), Ordering::Equal);
         assert_eq!(compare_versions("1.1.0", "1.1.1"), Ordering::Less);
         assert_eq!(compare_versions("v2.0.0-beta.1", "1.9.9"), Ordering::Greater);
+        // SemVer pre-release ordering: stable > pre-release, numeric prerelease identifiers compared numerically
+        assert_eq!(compare_versions("1.5.6", "1.5.6-beta.1"), Ordering::Greater);
+        assert_eq!(compare_versions("1.5.6-beta.1", "1.5.6"), Ordering::Less);
+        assert_eq!(compare_versions("1.5.6-beta.10", "1.5.6-beta.2"), Ordering::Greater);
+        assert_eq!(compare_versions("1.5.6-rc.1", "1.5.6-beta.9"), Ordering::Greater);
+        assert_eq!(compare_versions("1.5.6+build.1", "1.5.6+build.2"), Ordering::Equal);
     }
 
     #[test]
@@ -780,6 +691,16 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  VoiceKitchen_1
             select_release_asset(&assets, "macos", "x86_64").map(|a| a.0),
             Some("VoiceKitchen_1.2.0_x64.dmg".into())
         );
+
+        // Must reject unrelated VisionKitchen installer assets
+        let foreign_assets = vec![ReleaseAsset {
+            name: "VisionKitchen_1.0.0_x64-setup.exe".into(),
+            browser_download_url: "https://github.com/org/repo/vision.exe".into(),
+            size: 100,
+        }];
+        assert_eq!(select_release_asset(&foreign_assets, "windows", "x86_64"), None);
+        assert!(sanitize_installer_filename("VisionKitchen_1.0.0_x64-setup.exe").is_err());
+        assert!(sanitize_installer_filename("VoiceKitchen_1.5.6_x64-setup.exe").is_ok());
     }
 
     #[test]
@@ -792,7 +713,9 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  VoiceKitchen_1
         assert!(script.contains("$pidToWait = 4242;"));
         assert!(script.contains("$preMtimeSec = 1700000000;"));
         assert!(script.contains("Get-Process -Id $pidToWait"));
-        assert!(script.contains("VoiceKitchen.*setup|VoiceKitchen.*uninstall|^Au_$"));
+        assert!(script.contains("VoiceKitchen.*setup|VoiceKitchen.*uninstall"));
+        assert!(script.contains("$postElapsed -lt 15 -and $_.ProcessName -match '(?i)^Au_$'"));
+        assert!(script.contains("^(voice-kitchen|VoiceKitchen)$"));
         assert!(script.contains("C:\\Users\\O''Neil\\VoiceKitchen\\voice-kitchen.exe"));
         assert!(script.contains("VoiceKitchen\\voice-kitchen.exe"));
         assert!(script.contains("Start-Process -FilePath $exe"));

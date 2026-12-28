@@ -90,6 +90,18 @@ fn is_sensitive_key(key: &str) -> bool {
     lower.contains("apikey")
         || lower.contains("api_key")
         || lower.contains("api-key")
+        || lower.contains("appkey")
+        || lower.contains("app_key")
+        || lower.contains("app-key")
+        || lower.contains("accesskey")
+        || lower.contains("access_key")
+        || lower.contains("access-key")
+        || lower.contains("private_key")
+        || lower.contains("private-key")
+        || lower.contains("privatekey")
+        || lower.contains("apisecret")
+        || lower.contains("api_secret")
+        || lower.contains("api-secret")
         || lower.contains("secret")
         || lower.contains("token")
         || lower.contains("password")
@@ -99,6 +111,10 @@ fn is_sensitive_key(key: &str) -> bool {
         || lower.contains("credential")
         || lower.contains("subscription-key")
         || lower.contains("subscription_key")
+        || lower == "sig"
+        || lower == "signature"
+        || lower.ends_with("_sig")
+        || lower.ends_with("-sig")
 }
 
 fn redact_prefix_token(input: &str, prefix: &str, min_tail: usize) -> String {
@@ -166,12 +182,21 @@ fn redact_query_secrets(input: &str) -> String {
     const KEYS: &[&str] = &[
         "api_key=",
         "apikey=",
+        "appkey=",
+        "app_key=",
+        "accesskey=",
+        "access_key=",
+        "subscription-key=",
+        "subscription_key=",
         "key=",
         "token=",
         "access_token=",
         "secret=",
         "password=",
         "auth=",
+        "authorization=",
+        "signature=",
+        "sig=",
     ];
     let mut out = String::with_capacity(input.len());
     let lower = input.to_ascii_lowercase();
@@ -214,17 +239,22 @@ fn redact_query_secrets(input: &str) -> String {
 }
 
 pub fn redact_str(raw: &str) -> String {
-    let mut s = if raw.len() > MAX_STRING_LEN {
-        let mut cut = MAX_STRING_LEN;
+    // 防止极端超大日志造成 O(N) 正则/扫描开销：先按 64KB 软上限截断，再完整脱敏，最后按 4000 字节输出截断。
+    // 严格遵守“先脱敏再截断”，杜绝跨 4000 字节边界的 Key 因尾部被截短而绕过 min_tail 泄露前缀。
+    const MAX_SCAN_BYTES: usize = 64 * 1024;
+    let scan_slice = if raw.len() > MAX_SCAN_BYTES {
+        let mut cut = MAX_SCAN_BYTES;
         while cut > 0 && !raw.is_char_boundary(cut) {
             cut -= 1;
         }
-        format!("{}...(truncated {} bytes)", &raw[..cut], raw.len() - cut)
+        &raw[..cut]
     } else {
-        raw.to_string()
+        raw
     };
-    s = redact_bearer_tokens(&s);
+
+    let mut s = redact_bearer_tokens(scan_slice);
     s = redact_prefix_token(&s, "sk-", 12);
+    s = redact_prefix_token(&s, "sk_", 10);
     s = redact_prefix_token(&s, "AIza", 12);
     s = redact_prefix_token(&s, "ghp_", 12);
     s = redact_prefix_token(&s, "github_pat_", 12);
@@ -234,7 +264,19 @@ pub fn redact_str(raw: &str) -> String {
     s = redact_prefix_token(&s, "tvly-", 10);
     s = redact_prefix_token(&s, "xi_", 10);
     s = redact_query_secrets(&s);
-    s
+
+    if s.len() > MAX_STRING_LEN {
+        let mut cut = MAX_STRING_LEN;
+        while cut > 0 && !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let omitted = raw.len().saturating_sub(cut);
+        format!("{}...(truncated {} bytes)", &s[..cut], omitted)
+    } else if raw.len() > MAX_SCAN_BYTES {
+        format!("{}...(truncated {} bytes)", s, raw.len() - scan_slice.len())
+    } else {
+        s
+    }
 }
 
 pub fn redact_value(val: &Value) -> Value {
@@ -710,27 +752,30 @@ pub fn log_dir_string() -> String {
 }
 
 #[tauri::command]
-pub fn write_log_entries(entries: Vec<FrontendLogEntry>) {
+pub async fn write_log_entries(entries: Vec<FrontendLogEntry>) {
     if entries.is_empty() {
         return;
     }
-    let Some(state) = LOGGER_STATE.get() else {
-        return;
-    };
-    if let Ok(mut guard) = state.lock() {
-        for entry in entries.into_iter().take(200) {
-            guard.write_record(
-                entry.ts.as_deref(),
-                &entry.level,
-                "web",
-                &entry.module,
-                entry.event.as_deref().unwrap_or(""),
-                &entry.msg,
-                entry.session_id.as_deref(),
-                entry.data,
-            );
+    let _ = tokio::task::spawn_blocking(move || {
+        let Some(state) = LOGGER_STATE.get() else {
+            return;
+        };
+        if let Ok(mut guard) = state.lock() {
+            for entry in entries.into_iter().take(200) {
+                guard.write_record(
+                    entry.ts.as_deref(),
+                    &entry.level,
+                    "web",
+                    &entry.module,
+                    entry.event.as_deref().unwrap_or(""),
+                    &entry.msg,
+                    entry.session_id.as_deref(),
+                    entry.data,
+                );
+            }
         }
-    }
+    })
+    .await;
 }
 
 #[tauri::command]
@@ -771,6 +816,41 @@ mod tests {
         assert_eq!(redacted["apiKey"], "[REDACTED]");
         assert_eq!(redacted["nested"]["authorization"], "[REDACTED]");
         assert_eq!(redacted["nested"]["status"], 429);
+    }
+
+    #[test]
+    fn redacts_before_truncating_and_covers_chinese_cloud_and_elevenlabs_keys() {
+        // Key straddling the 4000-byte truncation boundary must be redacted BEFORE truncation
+        let padding = "a".repeat(MAX_STRING_LEN - 6);
+        let boundary_raw = format!("{padding}sk-supersecret1234567890abcdef");
+        let clean_boundary = redact_str(&boundary_raw);
+        assert!(!clean_boundary.contains("supersecret"));
+        assert!(!clean_boundary.contains("1234567890"));
+        assert!(clean_boundary.contains("sk-[REDACTED]") || clean_boundary.contains("truncated"));
+
+        // ElevenLabs sk_ and Azure/Chinese cloud query parameters
+        let raw = "eleven=sk_1234567890abcdef1234 url=https://speech.microsoft.com/ws?subscription-key=az_secret_val&sig=hmac_sig_val&appkey=ali_app_key";
+        let clean = redact_str(raw);
+        assert!(clean.contains("sk_[REDACTED]"));
+        assert!(clean.contains("subscription-key=[REDACTED]"));
+        assert!(clean.contains("sig=[REDACTED]"));
+        assert!(clean.contains("appkey=[REDACTED]"));
+        assert!(!clean.contains("az_secret_val"));
+        assert!(!clean.contains("hmac_sig_val"));
+        assert!(!clean.contains("ali_app_key"));
+
+        // Sensitive JSON keys
+        let obj = json!({
+            "appKey": "ali-app-123",
+            "accessKey": "ak-456",
+            "private_key": "-----BEGIN PRIVATE KEY-----",
+            "signal": "normal-field"
+        });
+        let redacted = redact_value(&obj);
+        assert_eq!(redacted["appKey"], "[REDACTED]");
+        assert_eq!(redacted["accessKey"], "[REDACTED]");
+        assert_eq!(redacted["private_key"], "[REDACTED]");
+        assert_eq!(redacted["signal"], "normal-field");
     }
 
     #[test]

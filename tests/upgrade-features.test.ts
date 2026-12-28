@@ -494,7 +494,6 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
       opts: {
         providerId: 'deepseek',
         config: {
-          enabled: true,
           apiKey: 'ds-key',
           endpoint: 'https://api.deepseek.com/v1/chat/completions',
           model: 'deepseek-flash',
@@ -533,7 +532,6 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
       opts: {
         providerId: 'gemini',
         config: {
-          enabled: true,
           apiKey: 'gem-key',
           endpoint: 'https://generativelanguage.googleapis.com/v1beta',
           model: 'gemini-2.5-flash',
@@ -582,7 +580,6 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
       opts: {
         providerId: 'claude',
         config: {
-          enabled: true,
           apiKey: 'sk-ant',
           endpoint: 'https://api.anthropic.com/v1/messages',
           model: 'claude-sonnet-4-20250514',
@@ -630,7 +627,6 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
       opts: {
         providerId: 'deepseek',
         config: {
-          enabled: true,
           apiKey: 'ds-key',
           endpoint: 'https://api.deepseek.com/v1/chat/completions',
           model: 'deepseek-chat',
@@ -745,7 +741,6 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
       opts: {
         providerId: 'openai',
         config: {
-          enabled: true,
           apiKey: 'sk-test',
           endpoint: 'https://api.openai.com/v1/chat/completions',
           model: 'gpt-4o-mini',
@@ -792,7 +787,6 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
         opts: {
           providerId: 'deepseek',
           config: {
-            enabled: true,
             apiKey: 'ds-key',
             endpoint: 'https://api.deepseek.com/v1/chat/completions',
             model: 'deepseek-flash',
@@ -1161,7 +1155,6 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
       opts: {
         providerId: 'openai',
         config: {
-          enabled: true,
           apiKey: 'sk-test',
           endpoint: 'https://api.openai.com/v1/chat/completions',
           model: 'gpt-4o-mini',

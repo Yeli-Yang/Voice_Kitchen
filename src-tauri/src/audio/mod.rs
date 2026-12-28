@@ -1,4 +1,6 @@
 pub mod macos_loopback;
+pub mod resampler;
+pub mod ring_buffer;
 pub mod vad;
 pub mod windows_loopback;
 
@@ -9,6 +11,8 @@ use base64::Engine;
 use cpal::traits::DeviceTrait;
 use cpal::{Device, SampleFormat as CpalSampleFormat, Stream, SupportedStreamConfig};
 use hound::{SampleFormat, WavSpec, WavWriter};
+use resampler::StatefulResampler;
+use ring_buffer::AudioRingBuffer;
 use serde::Serialize;
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -240,8 +244,8 @@ pub struct AudioCaptureManager {
     pub capture_system_enabled: Arc<AtomicBool>,
     pub last_output_device_name: Arc<Mutex<Option<String>>>,
     pub buffer: Arc<Mutex<Option<ActiveSessionBuffer>>>,
-    pub incoming_mic: Arc<Mutex<Vec<f32>>>,
-    pub incoming_sys: Arc<Mutex<Vec<f32>>>,
+    pub incoming_mic: Arc<AudioRingBuffer>,
+    pub incoming_sys: Arc<AudioRingBuffer>,
 }
 
 impl AudioCaptureManager {
@@ -256,22 +260,17 @@ impl AudioCaptureManager {
             capture_system_enabled: Arc::new(AtomicBool::new(true)),
             last_output_device_name: Arc::new(Mutex::new(None)),
             buffer: Arc::new(Mutex::new(None)),
-            incoming_mic: Arc::new(Mutex::new(Vec::new())),
-            incoming_sys: Arc::new(Mutex::new(Vec::new())),
+            // 131,072 samples ≈ 8.2 秒 @ 16kHz 缓冲容量，完全无锁无堆分配承接 RT 音频回调
+            incoming_mic: Arc::new(AudioRingBuffer::with_capacity_pow2(131_072)),
+            incoming_sys: Arc::new(AudioRingBuffer::with_capacity_pow2(131_072)),
         }
     }
 
     pub fn drain_incoming_samples(&self) -> (Vec<f32>, Vec<f32>) {
-        let mic = self
-            .incoming_mic
-            .lock()
-            .map(|mut g| std::mem::take(&mut *g))
-            .unwrap_or_default();
-        let sys = self
-            .incoming_sys
-            .lock()
-            .map(|mut g| std::mem::take(&mut *g))
-            .unwrap_or_default();
+        let mut mic = Vec::new();
+        let mut sys = Vec::new();
+        self.incoming_mic.drain_into(&mut mic);
+        self.incoming_sys.drain_into(&mut sys);
         (mic, sys)
     }
 
@@ -403,59 +402,21 @@ impl AudioCaptureManager {
     }
 }
 
-/// 将任意输入采样率与声道数的 PCM 采样抗混叠降采样为统一 16kHz 单声道 f32：
-/// - 16kHz 输入（如蓝牙 HFP）：零重采样直通
-/// - 48kHz 输入（最常见系统/麦克风采集）：3-tap 低通加权 [0.25, 0.5, 0.25] 抽取防混叠
-/// - 其余高采样率（如 44.1kHz / 96kHz）：按目标步长做窗口均值抗混叠重采样
+/// 将任意输入采样率与声道数的 PCM 采样通过统一有状态抗混叠重采样器转为 16kHz 单声道 f32。
 pub fn resample_to_16k_mono(samples: &[f32], src_rate: u32, src_channels: usize) -> Vec<f32> {
     if samples.is_empty() || src_channels == 0 || src_rate == 0 {
         return Vec::new();
     }
-    let mono_len = samples.len() / src_channels;
-    let mut mono = Vec::with_capacity(mono_len);
-    for frame in samples.chunks_exact(src_channels) {
-        let sum: f32 = frame.iter().copied().sum();
-        mono.push(sum / src_channels as f32);
-    }
-    if src_rate == RECORDING_SAMPLE_RATE || mono.is_empty() {
-        return mono;
-    }
-    if src_rate == 48000 {
-        let out_len = mono.len() / 3;
-        let mut out = Vec::with_capacity(out_len);
-        for i in 0..out_len {
-            let base = i * 3;
-            let s = mono[base] * 0.25 + mono[base + 1] * 0.5 + mono[base + 2] * 0.25;
-            out.push(s);
-        }
-        return out;
-    }
-    let ratio = src_rate as f64 / RECORDING_SAMPLE_RATE as f64;
-    let out_len = ((mono.len() as f64) / ratio).max(1.0) as usize;
-    let mut out = Vec::with_capacity(out_len);
-    if ratio > 1.0 {
-        // 降采样：窗口均值低通抗混叠，防止 44.1kHz / 96kHz 抽点产生高频混叠杂音
-        for i in 0..out_len {
-            let start = (i as f64 * ratio).floor() as usize;
-            let end = (((i + 1) as f64 * ratio).ceil() as usize).min(mono.len());
-            if start >= mono.len() {
-                out.push(*mono.last().unwrap_or(&0.0));
-                continue;
-            }
-            let slice_end = end.max(start + 1).min(mono.len());
-            let slice = &mono[start..slice_end];
-            let sum: f32 = slice.iter().copied().sum();
-            out.push(sum / slice.len() as f32);
-        }
-    } else {
-        for i in 0..out_len {
-            let pos = i as f64 * ratio;
-            let idx = (pos.floor() as usize).min(mono.len() - 1);
-            let next = (idx + 1).min(mono.len() - 1);
-            let frac = (pos - idx as f64) as f32;
-            out.push(mono[idx] * (1.0 - frac) + mono[next] * frac);
-        }
-    }
+    let mut resampler = StatefulResampler::new(src_rate, RECORDING_SAMPLE_RATE);
+    let mut mono_scratch = Vec::with_capacity(samples.len() / src_channels);
+    let mut out = Vec::with_capacity(
+        ((samples.len() / src_channels) as u64)
+            .saturating_mul(u64::from(RECORDING_SAMPLE_RATE))
+            .div_ceil(u64::from(src_rate)) as usize
+            + 4,
+    );
+    resampler.process_interleaved_to_mono(samples, src_channels, &mut mono_scratch, &mut out);
+    resampler.flush(&mut out);
     out
 }
 
@@ -485,11 +446,7 @@ pub fn push_captured_samples(
     } else {
         &mgr.incoming_sys
     };
-    if let Ok(mut guard) = target.try_lock() {
-        guard.extend_from_slice(resampled);
-    } else if let Ok(mut guard) = target.lock() {
-        guard.extend_from_slice(resampled);
-    }
+    let _ = target.push_slice(resampled);
 }
 
 pub fn emit_audio_error(app: &AppHandle, message: impl Into<String>) {
@@ -516,38 +473,6 @@ pub fn emit_audio_status(app: &AppHandle, message: impl Into<String>) {
 
 fn emit_echo_gate_state(app: &AppHandle, enabled: bool) {
     let _ = app.emit("vk-audio-echo-gate", enabled);
-}
-
-/// 跨回调保留 48kHz -> 16kHz 的 0~2 帧余数，防止 macOS 512 帧回调每次丢弃 2 帧导致每小时 ~14s 漂移与爆音
-fn resample_callback_to_16k_mono(
-    samples: &[f32],
-    src_rate: u32,
-    src_channels: usize,
-    rem_48k: &mut Vec<f32>,
-) -> Vec<f32> {
-    if src_rate == 48000 && src_channels > 0 {
-        let mono_len = samples.len() / src_channels;
-        if mono_len == 0 {
-            return Vec::new();
-        }
-        let mut combined = Vec::with_capacity(rem_48k.len() + mono_len);
-        combined.extend_from_slice(rem_48k);
-        for frame in samples.chunks_exact(src_channels) {
-            let sum: f32 = frame.iter().copied().sum();
-            combined.push(sum / src_channels as f32);
-        }
-        let out_len = combined.len() / 3;
-        let used = out_len * 3;
-        rem_48k.clear();
-        rem_48k.extend_from_slice(&combined[used..]);
-        let mut out = Vec::with_capacity(out_len);
-        for i in 0..out_len {
-            let base = i * 3;
-            out.push(combined[base] * 0.25 + combined[base + 1] * 0.5 + combined[base + 2] * 0.25);
-        }
-        return out;
-    }
-    resample_to_16k_mono(samples, src_rate, src_channels)
 }
 
 pub fn build_input_stream_for_format(
@@ -579,12 +504,20 @@ pub fn build_input_stream_for_format(
     let stream = match fmt {
         CpalSampleFormat::F32 => {
             let mgr_cb = mgr.clone();
-            let mut rem_48k = Vec::with_capacity(3);
+            let mut resampler = StatefulResampler::new(rate, RECORDING_SAMPLE_RATE);
+            let mut mono_scratch = Vec::with_capacity(4096);
+            let mut out_scratch = Vec::with_capacity(4096);
             device.build_input_stream(
                 &cfg,
                 move |data: &[f32], _| {
-                    let resampled = resample_callback_to_16k_mono(data, rate, channels, &mut rem_48k);
-                    push_captured_samples(&mgr_cb, generation, is_mic, &resampled);
+                    out_scratch.clear();
+                    resampler.process_interleaved_to_mono(
+                        data,
+                        channels,
+                        &mut mono_scratch,
+                        &mut out_scratch,
+                    );
+                    push_captured_samples(&mgr_cb, generation, is_mic, &out_scratch);
                 },
                 err_cb,
                 None,
@@ -592,17 +525,23 @@ pub fn build_input_stream_for_format(
         }
         CpalSampleFormat::I16 => {
             let mgr_cb = mgr.clone();
-            let mut rem_48k = Vec::with_capacity(3);
+            let mut resampler = StatefulResampler::new(rate, RECORDING_SAMPLE_RATE);
+            let mut float_scratch = Vec::with_capacity(4096 * channels.max(1));
+            let mut mono_scratch = Vec::with_capacity(4096);
+            let mut out_scratch = Vec::with_capacity(4096);
             device.build_input_stream(
                 &cfg,
                 move |data: &[i16], _| {
-                    let floats: Vec<f32> = data
-                        .iter()
-                        .map(|&s| s as f32 / i16::MAX as f32)
-                        .collect();
-                    let resampled =
-                        resample_callback_to_16k_mono(&floats, rate, channels, &mut rem_48k);
-                    push_captured_samples(&mgr_cb, generation, is_mic, &resampled);
+                    float_scratch.clear();
+                    float_scratch.extend(data.iter().map(|&s| s as f32 / i16::MAX as f32));
+                    out_scratch.clear();
+                    resampler.process_interleaved_to_mono(
+                        &float_scratch,
+                        channels,
+                        &mut mono_scratch,
+                        &mut out_scratch,
+                    );
+                    push_captured_samples(&mgr_cb, generation, is_mic, &out_scratch);
                 },
                 err_cb,
                 None,
@@ -610,17 +549,24 @@ pub fn build_input_stream_for_format(
         }
         CpalSampleFormat::U16 => {
             let mgr_cb = mgr.clone();
-            let mut rem_48k = Vec::with_capacity(3);
+            let mut resampler = StatefulResampler::new(rate, RECORDING_SAMPLE_RATE);
+            let mut float_scratch = Vec::with_capacity(4096 * channels.max(1));
+            let mut mono_scratch = Vec::with_capacity(4096);
+            let mut out_scratch = Vec::with_capacity(4096);
             device.build_input_stream(
                 &cfg,
                 move |data: &[u16], _| {
-                    let floats: Vec<f32> = data
-                        .iter()
-                        .map(|&s| (s as f32 / u16::MAX as f32) * 2.0 - 1.0)
-                        .collect();
-                    let resampled =
-                        resample_callback_to_16k_mono(&floats, rate, channels, &mut rem_48k);
-                    push_captured_samples(&mgr_cb, generation, is_mic, &resampled);
+                    float_scratch.clear();
+                    float_scratch
+                        .extend(data.iter().map(|&s| (s as f32 / u16::MAX as f32) * 2.0 - 1.0));
+                    out_scratch.clear();
+                    resampler.process_interleaved_to_mono(
+                        &float_scratch,
+                        channels,
+                        &mut mono_scratch,
+                        &mut out_scratch,
+                    );
+                    push_captured_samples(&mgr_cb, generation, is_mic, &out_scratch);
                 },
                 err_cb,
                 None,
@@ -835,7 +781,6 @@ pub async fn start_audio_capture(
         std::thread::spawn(move || {
             let mut last_header_flush = Instant::now();
             let mut was_paused_loop = false;
-            let mut limit_emitted = false;
             while mgr_tick.running.load(Ordering::SeqCst)
                 && mgr_tick.generation.load(Ordering::SeqCst) == my_gen
             {
@@ -896,11 +841,9 @@ pub async fn start_audio_capture(
                                 Ok(true) => {
                                     buf.limit_reached = true;
                                     let _ = buf.wav_writer.flush();
-                                    if !limit_emitted {
-                                        fatal_limit_msg = Some(
-                                            "已接近标准 WAV 单文件 4GB 格式上限（约 17 小时），为保护本次录音完整无损，已自动停止录音并保存全部音频与字幕".into(),
-                                        );
-                                    }
+                                    fatal_limit_msg = Some(
+                                        "已接近标准 WAV 单文件 4GB 格式上限（约 17 小时），为保护本次录音完整无损，已自动停止录音并保存全部音频与字幕".into(),
+                                    );
                                 }
                                 Ok(false) => {
                                     // 每 2.5s 刷新一次 WAV 文件头，防止托盘退出/崩溃导致长度字段为 0
@@ -909,11 +852,9 @@ pub async fn start_audio_capture(
                                             buf.limit_reached = true;
                                             buf.write_mic.clear();
                                             buf.write_sys.clear();
-                                            if !limit_emitted {
-                                                fatal_limit_msg = Some(format!(
-                                                    "磁盘空间不足或写入受限（{e}），为保护本次录音不被损坏，已立即自动停止录音并保存已录制的全部音频与字幕"
-                                                ));
-                                            }
+                                            fatal_limit_msg = Some(format!(
+                                                "磁盘空间不足或写入受限（{e}），为保护本次录音不被损坏，已立即自动停止录音并保存已录制的全部音频与字幕"
+                                            ));
                                         }
                                         last_header_flush = Instant::now();
                                     }
@@ -923,11 +864,9 @@ pub async fn start_audio_capture(
                                     buf.write_mic.clear();
                                     buf.write_sys.clear();
                                     let _ = buf.wav_writer.flush();
-                                    if !limit_emitted {
-                                        fatal_limit_msg = Some(format!(
-                                            "磁盘空间不足或写入失败（{e}），为保护本次录音不被损坏，已立即自动停止录音并保存已录制的全部音频与字幕"
-                                        ));
-                                    }
+                                    fatal_limit_msg = Some(format!(
+                                        "磁盘空间不足或写入失败（{e}），为保护本次录音不被损坏，已立即自动停止录音并保存已录制的全部音频与字幕"
+                                    ));
                                 }
                             }
                         }
@@ -963,12 +902,18 @@ pub async fn start_audio_capture(
                                 if !sys_16k.is_empty() {
                                     buf.stream_accum_sys.extend_from_slice(&sys_16k);
                                 }
-                                // 每约 120ms (1920 samples @ 16kHz) 推送一次实时流式 PCM 帧
+                                // 每约 120ms (1920 samples @ 16kHz) 推送一次实时流式 PCM 帧；
+                                // Windows WASAPI Loopback 在系统静默时不触发回调，主动为开启的空载轨补齐等长零帧保持双轨时间轴与流式 STT 心跳锁步
                                 if buf.stream_accum_mic.len() >= 1920
                                     || buf.stream_accum_sys.len() >= 1920
                                 {
-                                    let mic_pcm = std::mem::take(&mut buf.stream_accum_mic);
-                                    let sys_pcm = std::mem::take(&mut buf.stream_accum_sys);
+                                    let mut mic_pcm = std::mem::take(&mut buf.stream_accum_mic);
+                                    let mut sys_pcm = std::mem::take(&mut buf.stream_accum_sys);
+                                    if buf.capture_system && sys_pcm.is_empty() && !mic_pcm.is_empty() {
+                                        sys_pcm = vec![0.0_f32; mic_pcm.len()];
+                                    } else if buf.capture_mic && mic_pcm.is_empty() && !sys_pcm.is_empty() {
+                                        mic_pcm = vec![0.0_f32; sys_pcm.len()];
+                                    }
                                     pcm_frame_payload = Some(PcmFramePayload {
                                         session_id: buf.session_id.clone(),
                                         mic_i16_base64: encode_16k_f32_to_i16_base64(&mic_pcm),
@@ -992,14 +937,20 @@ pub async fn start_audio_capture(
                 if let Some(frame) = pcm_frame_payload {
                     let _ = app.emit("vk-audio-pcm", frame);
                 }
-                if let Some(msg) = fatal_limit_msg {
-                    limit_emitted = true;
-                    let _ = app.emit("vk-audio-fatal-pressure", msg);
-                }
                 if let Some((sid, chunks)) = vad_chunks {
                     for chunk in chunks {
                         emit_vad_chunk(&app, &sid, chunk);
                     }
+                }
+                if let Some(msg) = fatal_limit_msg {
+                    let _ = app.emit("vk-audio-fatal-pressure", msg);
+                    // 触及磁盘满或 4GB WAV 上限时，由 Rust 侧立即异步封尾保存并释放采集设备，避免前端无响应时持续空转
+                    let mgr_finalize = mgr_tick.clone();
+                    let app_finalize = app.clone();
+                    std::thread::spawn(move || {
+                        let _ = mgr_finalize.finalize_active_capture_sync(Some(&app_finalize));
+                    });
+                    break;
                 }
             }
         });

@@ -21,7 +21,12 @@ import {
   LocalBadge,
 } from '../SpringPrimitives';
 import { ProviderDetailHeader, ProviderListItem } from './ProviderShell';
-import { clearProviderVerifyCache, useSearchAutoVerify } from './useAutoVerify';
+import {
+  clearProviderManuallyRemoved,
+  clearProviderVerifyCache,
+  markProviderManuallyRemoved,
+  useSearchAutoVerify,
+} from './useAutoVerify';
 
 export function SearchProvidersPanel() {
   const bridge = getPlatformBridge();
@@ -80,7 +85,7 @@ export function SearchProvidersPanel() {
     searxng: 'SearXNG 协议',
   };
 
-  const { checking, recheckNow } = useSearchAutoVerify({
+  const { checking, recheckNow, flushAutoVerify } = useSearchAutoVerify({
     providerKey: current.key,
     baseType: current.baseType,
     config: current.config,
@@ -107,9 +112,11 @@ export function SearchProvidersPanel() {
 
   const toggleInChain = () => {
     if (inChainIdx >= 0) {
+      markProviderManuallyRemoved('search', current.key);
       setSearchFailoverChain(searchFailoverChain.filter((k) => k !== current.key));
     } else {
       if (!isCurrentComplete) return;
+      clearProviderManuallyRemoved('search', current.key);
       setSearchFailoverChain([...searchFailoverChain, current.key]);
     }
     if (recordingStatus !== 'idle' || summarizingSessionId) {
@@ -134,6 +141,7 @@ export function SearchProvidersPanel() {
       updateSearchConfig(current.baseType as ExternalSearchProviderId, cleared);
     }
     clearProviderVerifyCache('search', current.key);
+    clearProviderManuallyRemoved('search', current.key);
     if (inChainIdx >= 0) {
       setSearchFailoverChain(searchFailoverChain.filter((k) => k !== current.key));
       if (recordingStatus !== 'idle' || summarizingSessionId) {
@@ -176,7 +184,7 @@ export function SearchProvidersPanel() {
                 name={item.name}
                 subtitle={
                   isItemNative
-                    ? '使用当前 Model 原生联网'
+                    ? '使用当前大模型原生联网'
                     : item.isCustom
                       ? item.config.endpoint || '自定义 Endpoint'
                       : sMeta.shortDesc
@@ -243,9 +251,10 @@ export function SearchProvidersPanel() {
           onClearConfig={handleClearConfig}
           inChainIdx={inChainIdx}
           canAddToChain={isCurrentComplete}
+          masterDisabled={isNative ? !slice.aiEnabled || nativeCapableModels.length === 0 : false}
           addDisabledReason={
             isNative
-              ? '当前 Model Fallback 链中暂无支持原生联网的模型'
+              ? '当前大模型 Fallback 链中暂无支持原生联网的模型'
               : current.isCustom && !current.config.endpoint.trim()
                 ? '请先填写自定义搜索 Endpoint 后再加入 Fallback'
                 : current.baseType === 'searxng'
@@ -258,6 +267,7 @@ export function SearchProvidersPanel() {
             const fallbackKey =
               allProviders.find((p) => p.key !== current.key)?.key ?? LLM_NATIVE_SEARCH_ID;
             clearProviderVerifyCache('search', current.key);
+            clearProviderManuallyRemoved('search', current.key);
             deleteCustomSearchProvider(current.key);
             setSelectedKey(fallbackKey);
           }}
@@ -283,7 +293,7 @@ export function SearchProvidersPanel() {
         {isNative ? (
           <div className="space-y-3 text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
             <p className="leading-relaxed">
-              直接调用当前 Model 原生联网检索（Gemini / OpenAI / Claude / xAI / DeepSeek / 通义 Qwen-Omni），无需额外配置 API Key。
+              直接调用当前大模型原生联网检索（Gemini / OpenAI / Claude / xAI / DeepSeek / 通义 Qwen-Omni），无需额外配置 API Key。
             </p>
             <div
               className="px-3 py-2.5 rounded-xl border space-y-1.5"
@@ -292,7 +302,7 @@ export function SearchProvidersPanel() {
               <div className="font-semibold" style={{ color: 'var(--vk-text-primary)' }}>
                 {nativeCapableModels.length > 0
                   ? `已就绪支持原生联网的模型 (${nativeCapableModels.length})：`
-                  : '当前 Model Fallback 链中暂无支持原生联网的已配置模型'}
+                  : '当前大模型 Fallback 链中暂无支持原生联网的已配置模型'}
               </div>
               {nativeCapableModels.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5">
@@ -308,7 +318,7 @@ export function SearchProvidersPanel() {
                 </div>
               ) : (
                 <div className="text-[11px]" style={{ color: 'var(--vk-text-tertiary)' }}>
-                  可在「Model」配置支持原生联网的模型，或在 Fallback 链中添加外置搜索引擎。
+                  可在「服务配置 → 大模型」配置支持原生联网的模型，或在 Fallback 链中添加外置搜索引擎。
                 </div>
               )}
             </div>
@@ -354,6 +364,7 @@ export function SearchProvidersPanel() {
                 type="text"
                 value={current.config.endpoint}
                 onChange={(e) => handlePatch({ endpoint: e.target.value })}
+                onBlur={flushAutoVerify}
                 placeholder={
                   current.isCustom
                     ? '完整搜索 Endpoint（支持 Querit / Tavily / 博查 / Brave / SearXNG）'

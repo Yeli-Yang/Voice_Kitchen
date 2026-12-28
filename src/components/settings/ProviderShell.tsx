@@ -234,7 +234,13 @@ export function ProviderDetailHeader(props: {
         <button
           type="button"
           disabled={addBlocked}
-          title={addBlocked ? addDisabledReason : undefined}
+          title={
+            addBlocked
+              ? addDisabledReason
+              : inChainIdx >= 0
+                ? '点击移出 Fallback 链'
+                : undefined
+          }
           onClick={onToggleChain}
           className="vk-pressable inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border disabled:opacity-45"
           style={{

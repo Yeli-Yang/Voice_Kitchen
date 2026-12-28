@@ -1,5 +1,6 @@
+use crate::audio::resampler::StatefulResampler;
 use crate::audio::{MAX_WAV_FRAMES_16K, RECORDING_SAMPLE_RATE};
-use crate::storage::session_dir_checked;
+use crate::storage::{atomic_replace_file, session_dir_checked};
 use crate::AppRuntimeState;
 use hound::{SampleFormat, WavSpec, WavWriter};
 use serde::Serialize;
@@ -28,68 +29,6 @@ pub struct ImportedAudioResult {
     pub duration_ms: u64,
     pub channels: u16,
     pub file_name: String,
-}
-
-struct StatefulLinearResampler {
-    ratio: f64,
-    phase: f64,
-    prev_sample: Option<f32>,
-}
-
-impl StatefulLinearResampler {
-    fn new(src_rate: u32, target_rate: u32) -> Self {
-        let ratio = if src_rate == 0 || target_rate == 0 || src_rate == target_rate {
-            1.0
-        } else {
-            src_rate as f64 / target_rate as f64
-        };
-        Self {
-            ratio,
-            phase: 0.0,
-            prev_sample: None,
-        }
-    }
-
-    fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
-        if input.is_empty() {
-            return;
-        }
-        if (self.ratio - 1.0).abs() < 1e-9 {
-            out.extend_from_slice(input);
-            self.prev_sample = input.last().copied();
-            return;
-        }
-        let len = input.len();
-        let mut pos = self.phase;
-        if self.ratio > 1.0 {
-            // 降采样：跨块窗口均值低通抗混叠，防止 44.1kHz/48kHz/96kHz 抽点产生高频混叠杂音
-            while pos < len as f64 {
-                let win_start = (pos.floor() as isize).max(0) as usize;
-                let win_end = ((pos + self.ratio).ceil() as usize).clamp(win_start + 1, len);
-                let slice = &input[win_start..win_end];
-                let sum: f32 = slice.iter().copied().sum();
-                out.push(sum / slice.len() as f32);
-                pos += self.ratio;
-            }
-        } else {
-            while pos < len as f64 {
-                if pos < 0.0 {
-                    let s0 = self.prev_sample.unwrap_or(input[0]);
-                    let s1 = input[0];
-                    let frac = (pos + 1.0) as f32;
-                    out.push(s0 * (1.0 - frac) + s1 * frac);
-                } else {
-                    let idx = (pos.floor() as usize).min(len - 1);
-                    let next = (idx + 1).min(len - 1);
-                    let frac = (pos - idx as f64) as f32;
-                    out.push(input[idx] * (1.0 - frac) + input[next] * frac);
-                }
-                pos += self.ratio;
-            }
-        }
-        self.phase = pos - len as f64;
-        self.prev_sample = input.last().copied();
-    }
 }
 
 /// 快速抽样判定外部立体声 WAV 是否为真正独立的双轨音频（如 Voice Kitchen 导出的左=我方、右=对方录音）：
@@ -246,8 +185,8 @@ pub fn transcode_audio_file_to_16k_wav(
             .map_err(|e| format!("初始化 WAV 写入器失败: {e}"))?;
 
         let mut sample_buf: Option<SampleBuffer<f32>> = None;
-        let mut resampler_l: Option<StatefulLinearResampler> = None;
-        let mut resampler_r: Option<StatefulLinearResampler> = None;
+        let mut resampler_l: Option<StatefulResampler> = None;
+        let mut resampler_r: Option<StatefulResampler> = None;
         let mut last_rate: u32 = 0;
 
         let mut ch_l_buf: Vec<f32> = Vec::new();
@@ -303,12 +242,12 @@ pub fn transcode_audio_file_to_16k_wav(
 
             if last_rate != src_rate {
                 last_rate = src_rate;
-                resampler_l = Some(StatefulLinearResampler::new(
+                resampler_l = Some(StatefulResampler::new(
                     src_rate,
                     RECORDING_SAMPLE_RATE,
                 ));
                 if out_channels == 2 {
-                    resampler_r = Some(StatefulLinearResampler::new(
+                    resampler_r = Some(StatefulResampler::new(
                         src_rate,
                         RECORDING_SAMPLE_RATE,
                     ));
@@ -375,6 +314,32 @@ pub fn transcode_audio_file_to_16k_wav(
             }
         }
 
+        // 冲刷有状态重采样器末尾残留帧
+        out_l.clear();
+        out_r.clear();
+        if let Some(ref mut rl) = resampler_l {
+            rl.flush(&mut out_l);
+        }
+        if out_channels == 2 {
+            if let Some(ref mut rr) = resampler_r {
+                rr.flush(&mut out_r);
+            }
+            let n = out_l.len().min(out_r.len());
+            frames_written = frames_written.saturating_add(n as u64);
+            for i in 0..n {
+                let l = (out_l[i].clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                let r = (out_r[i].clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                writer.write_sample(l).map_err(|e| e.to_string())?;
+                writer.write_sample(r).map_err(|e| e.to_string())?;
+            }
+        } else if !out_l.is_empty() {
+            frames_written = frames_written.saturating_add(out_l.len() as u64);
+            for &s in &out_l {
+                let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                writer.write_sample(v).map_err(|e| e.to_string())?;
+            }
+        }
+
         if frames_written == 0 {
             return Err("音频文件内容为空或无法解码有效采样".into());
         }
@@ -390,13 +355,8 @@ pub fn transcode_audio_file_to_16k_wav(
         }
     };
 
-    if fs::rename(&tmp_path, dest_wav_path).is_err() {
-        let _ = fs::remove_file(dest_wav_path);
-        fs::rename(&tmp_path, dest_wav_path).map_err(|e| {
-            let _ = fs::remove_file(&tmp_path);
-            format!("保存导入音频失败: {e}")
-        })?;
-    }
+    atomic_replace_file(&tmp_path, dest_wav_path)
+        .map_err(|e| format!("保存导入音频失败: {e}"))?;
 
     let wav_size_bytes = fs::metadata(dest_wav_path).map(|m| m.len()).unwrap_or(0);
     let duration_ms = frames_written

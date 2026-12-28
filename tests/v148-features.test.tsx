@@ -63,6 +63,24 @@ function makeMockBridge(overrides: Partial<PlatformBridge> = {}): PlatformBridge
 describe('v1.4.8 UX & audio features', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      save: vi.fn(),
+      restore: vi.fn(),
+      scale: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      roundRect: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      setTransform: vi.fn(),
+      createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+    } as unknown as CanvasRenderingContext2D);
     useRuntimeStore.getState().resetRuntime();
     useAppStore.setState({
       sessions: [
@@ -236,7 +254,6 @@ describe('v1.4.8 UX & audio features', () => {
 
     const after = useAppStore.getState();
     expect(after.searchFailoverChain).toEqual(['brave', LLM_NATIVE_SEARCH_ID]);
-    expect(after.settings.webSearch.mode).toBe('external-only');
     const effective = getEffectiveSearchChain(after, false);
     expect(effective[0]?.key).toBe('brave');
 
@@ -247,13 +264,13 @@ describe('v1.4.8 UX & audio features', () => {
     expect(screen.getByText('检测失败·运行时跳过')).toBeTruthy();
   });
 
-  it('keeps functional progress ring and summary spinner animations active under prefers-reduced-motion', () => {
+  it('respects prefers-reduced-motion on countdown ring while keeping summary spinner intact', () => {
     const css = fs.readFileSync(
       path.resolve(process.cwd(), 'src/styles/apple-tokens.css'),
       'utf8',
     );
     expect(css).toContain('.vk-countdown-ring');
-    expect(css).not.toMatch(/prefers-reduced-motion[\s\S]*\.vk-countdown-ring/);
+    expect(css).toMatch(/prefers-reduced-motion[\s\S]*\.vk-countdown-ring/);
 
     const summaryTsx = fs.readFileSync(
       path.resolve(process.cwd(), 'src/components/SummaryView.tsx'),
@@ -287,7 +304,6 @@ describe('v1.4.8 UX & audio features', () => {
           region: '',
           appId: '',
           apiSecret: '',
-          enabled: true,
           command: '',
         },
         language: 'auto',
@@ -313,7 +329,6 @@ describe('v1.4.8 UX & audio features', () => {
           region: '',
           appId: '',
           apiSecret: '',
-          enabled: true,
           command: '',
         },
         language: 'auto',

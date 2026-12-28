@@ -1,14 +1,23 @@
 import { evaluateStoreCapabilities, useAppStore } from '../../store/app-store';
 import { useRuntimeStore } from '../../store/runtime-store';
 import type { RecordingSession } from '../../types/domain';
-import { encodeMono16kWav, encodeStereoWav, resampleLinear } from '../audio/wav-encoder';
+import {
+  encodeMono16kWav,
+  encodeStereoWav,
+  floatToInt16,
+  parseWavDataHeader,
+  readWavSample,
+  resampleLinear,
+} from '../audio/wav-encoder';
 import { persistSessionById } from '../export/session-export';
 import { logInfo, logWarn } from '../logger';
 import { getPlatformBridge } from '../platform';
+import { putWavChunkToBrowserDb } from '../platform/platform-bridge';
 import { getEffectiveSttChain } from '../provider-registry';
 import { retranscribeSession } from './retranscribe';
 
-const MAX_IMPORT_WAV_DURATION_MS = 17 * 60 * 60 * 1000;
+const MAX_WEB_DECODE_DURATION_MS = 90 * 60 * 1000; // Web 端 AudioContext 全量解码诚实上限（90 分钟）
+const MAX_WEB_STREAM_WAV_DURATION_MS = 4 * 60 * 60 * 1000; // Web 端 Blob.slice 流式导入 WAV 上限（4 小时）
 
 const SUPPORTED_IMPORT_EXT_RE = /\.(wav|mp3)$/i;
 
@@ -86,7 +95,12 @@ export async function decodeBrowserAudioFileTo16kWav(file: File): Promise<{
   }
 
   const rawBuf = await file.arrayBuffer();
-  const audioCtx = new AudioContext();
+  let audioCtx: AudioContext;
+  try {
+    audioCtx = new AudioContext({ sampleRate: 16000 });
+  } catch {
+    audioCtx = new AudioContext();
+  }
   let decoded: AudioBuffer;
   try {
     decoded = await audioCtx.decodeAudioData(rawBuf);
@@ -102,8 +116,10 @@ export async function decodeBrowserAudioFileTo16kWav(file: File): Promise<{
   if (durationMs <= 0 || decoded.length === 0) {
     throw new Error('音频文件内容为空，无法导入');
   }
-  if (durationMs > MAX_IMPORT_WAV_DURATION_MS) {
-    throw new Error('导入失败：音频时长超过标准 WAV 4GB 格式上限（约 17 小时），请分段后导入');
+  if (durationMs > MAX_WEB_DECODE_DURATION_MS) {
+    throw new Error(
+      '导入失败：浏览器端 MP3/非标音频解码上限为 90 分钟以防标签页内存溢出，超长音频请使用桌面端导入或转为标准 WAV 后导入',
+    );
   }
 
   const isWav = /\.wav$/i.test(file.name);
@@ -142,6 +158,142 @@ export async function decodeBrowserAudioFileTo16kWav(file: File): Promise<{
     wavBytes,
     durationMs,
     channels: 1,
+    fileName: file.name,
+  };
+}
+
+/**
+ * Web 端标准 PCM `.wav` 文件流式切片导入：
+ * 使用 Blob.slice 分片读取、抽样判定双轨独立性、重采样至 16kHz 立体声 Int16 PCM 并直接写入 IndexedDB STORE_WAV_CHUNKS，
+ * 全程避免一次性 arrayBuffer() 或 AudioContext.decodeAudioData 造成长录音 OOM。
+ */
+async function streamImportWebWavToBrowserDb(
+  sessionId: string,
+  file: File,
+): Promise<{
+  wavSizeBytes: number;
+  durationMs: number;
+  channels: 1 | 2;
+  fileName: string;
+} | null> {
+  if (!/\.wav$/i.test(file.name) || typeof indexedDB === 'undefined') {
+    return null;
+  }
+  const headBuf = await file.slice(0, Math.min(file.size, 4096)).arrayBuffer();
+  const hdr = parseWavDataHeader(new Uint8Array(headBuf));
+  if (!hdr || hdr.sampleRate <= 0) return null;
+
+  const bytesPerSample = Math.max(1, Math.floor(hdr.bitsPerSample / 8));
+  const blockAlign = hdr.channels * bytesPerSample;
+  if (blockAlign <= 0) return null;
+
+  const endByte = Math.min(file.size, hdr.dataOffset + hdr.dataSize);
+  const dataBytes = Math.max(0, endByte - hdr.dataOffset);
+  const totalSrcFrames = Math.floor(dataBytes / blockAlign);
+  if (totalSrcFrames <= 0) {
+    throw new Error('音频文件内容为空，无法导入');
+  }
+  const durationMs = Math.round((totalSrcFrames / hdr.sampleRate) * 1000);
+  if (durationMs > MAX_WEB_STREAM_WAV_DURATION_MS) {
+    throw new Error('导入失败：浏览器端流式导入 WAV 上限为 4 小时，超长音频请使用桌面端导入');
+  }
+
+  let preserveDual = false;
+  if (hdr.channels >= 2) {
+    const sampleWinFrames = Math.min(totalSrcFrames, Math.max(1000, Math.floor(hdr.sampleRate / 2)));
+    const winCount = 12;
+    const sampledL = new Float32Array(sampleWinFrames * winCount);
+    const sampledR = new Float32Array(sampleWinFrames * winCount);
+    let writePos = 0;
+    for (let w = 0; w < winCount; w++) {
+      const startFrame =
+        totalSrcFrames <= sampleWinFrames
+          ? 0
+          : Math.floor(((totalSrcFrames - sampleWinFrames) * w) / (winCount - 1));
+      const sliceStart = hdr.dataOffset + startFrame * blockAlign;
+      const sliceEnd = Math.min(endByte, sliceStart + sampleWinFrames * blockAlign);
+      const buf = await file.slice(sliceStart, sliceEnd).arrayBuffer();
+      const view = new DataView(buf);
+      const count = Math.floor(buf.byteLength / blockAlign);
+      for (let i = 0; i < count && writePos < sampledL.length; i++) {
+        const base = i * blockAlign;
+        sampledL[writePos] = readWavSample(view, base, hdr.audioFormat, hdr.bitsPerSample);
+        sampledR[writePos] = readWavSample(
+          view,
+          base + bytesPerSample,
+          hdr.audioFormat,
+          hdr.bitsPerSample,
+        );
+        writePos += 1;
+      }
+      if (totalSrcFrames <= sampleWinFrames) break;
+    }
+    if (writePos > 0) {
+      preserveDual = detectIndependentStereoChannels(
+        sampledL.subarray(0, writePos),
+        sampledR.subarray(0, writePos),
+        hdr.sampleRate,
+      );
+    }
+  }
+
+  const rawSliceLimit = 2 * 1024 * 1024;
+  const alignedStep = Math.max(blockAlign, rawSliceLimit - (rawSliceLimit % blockAlign));
+  let seq = 0;
+  let totalPcmBytes = 0;
+
+  for (let offset = hdr.dataOffset; offset < endByte; offset += alignedStep) {
+    const sliceEnd = Math.min(endByte, offset + alignedStep);
+    const buf = await file.slice(offset, sliceEnd).arrayBuffer();
+    const view = new DataView(buf);
+    const frames = Math.floor(buf.byteLength / blockAlign);
+    if (frames <= 0) continue;
+
+    let left16k: Float32Array;
+    let right16k: Float32Array;
+    if (preserveDual) {
+      const rawL = new Float32Array(frames);
+      const rawR = new Float32Array(frames);
+      for (let i = 0; i < frames; i++) {
+        const base = i * blockAlign;
+        rawL[i] = readWavSample(view, base, hdr.audioFormat, hdr.bitsPerSample);
+        rawR[i] = readWavSample(view, base + bytesPerSample, hdr.audioFormat, hdr.bitsPerSample);
+      }
+      left16k = hdr.sampleRate === 16000 ? rawL : resampleLinear(rawL, hdr.sampleRate, 16000);
+      right16k = hdr.sampleRate === 16000 ? rawR : resampleLinear(rawR, hdr.sampleRate, 16000);
+    } else {
+      const monoRaw = new Float32Array(frames);
+      const chCount = Math.max(1, hdr.channels);
+      for (let i = 0; i < frames; i++) {
+        let sum = 0;
+        const base = i * blockAlign;
+        for (let ch = 0; ch < chCount; ch++) {
+          sum += readWavSample(view, base + ch * bytesPerSample, hdr.audioFormat, hdr.bitsPerSample);
+        }
+        monoRaw[i] = sum / chCount;
+      }
+      left16k = hdr.sampleRate === 16000 ? monoRaw : resampleLinear(monoRaw, hdr.sampleRate, 16000);
+      right16k = left16k;
+    }
+
+    const outFrames = Math.max(left16k.length, right16k.length);
+    const outBuf = new ArrayBuffer(outFrames * 4);
+    const outView = new DataView(outBuf);
+    for (let i = 0; i < outFrames; i++) {
+      const l = Math.max(-1, Math.min(1, i < left16k.length ? left16k[i] : 0));
+      const r = Math.max(-1, Math.min(1, i < right16k.length ? right16k[i] : 0));
+      outView.setInt16(i * 4, floatToInt16(l), true);
+      outView.setInt16(i * 4 + 2, floatToInt16(r), true);
+    }
+    const pcmChunk = new Uint8Array(outBuf);
+    await putWavChunkToBrowserDb(sessionId, seq++, pcmChunk);
+    totalPcmBytes += pcmChunk.byteLength;
+  }
+
+  return {
+    wavSizeBytes: 44 + totalPcmBytes,
+    durationMs,
+    channels: preserveDual ? 2 : 1,
     fileName: file.name,
   };
 }
@@ -213,12 +365,23 @@ export async function importAudioFileAndTranscribe(options?: {
         return null;
       }
       runtime.setPipelineStatus(`正在解码「${file.name}」…`, null);
-      const decoded = await decodeBrowserAudioFileTo16kWav(file);
-      webWavBytes = decoded.wavBytes;
-      wavSizeBytes = decoded.wavBytes.byteLength;
-      durationMs = decoded.durationMs;
-      channels = decoded.channels;
-      fileName = decoded.fileName;
+      const streamedWav = await streamImportWebWavToBrowserDb(sessionId, file).catch((err) => {
+        if (err instanceof Error && err.message.startsWith('导入失败')) throw err;
+        return null;
+      });
+      if (streamedWav) {
+        wavSizeBytes = streamedWav.wavSizeBytes;
+        durationMs = streamedWav.durationMs;
+        channels = streamedWav.channels;
+        fileName = streamedWav.fileName;
+      } else {
+        const decoded = await decodeBrowserAudioFileTo16kWav(file);
+        webWavBytes = decoded.wavBytes;
+        wavSizeBytes = decoded.wavBytes.byteLength;
+        durationMs = decoded.durationMs;
+        channels = decoded.channels;
+        fileName = decoded.fileName;
+      }
     }
 
     const store = useAppStore.getState();
@@ -245,9 +408,9 @@ export async function importAudioFileAndTranscribe(options?: {
     };
 
     if (webWavBytes) {
-      await bridge.saveSessionData(sessionId, JSON.stringify(newSession, null, 2), webWavBytes);
+      await bridge.saveSessionData(sessionId, JSON.stringify(newSession), webWavBytes);
     } else {
-      await bridge.saveSessionData(sessionId, JSON.stringify(newSession, null, 2));
+      await bridge.saveSessionData(sessionId, JSON.stringify(newSession));
     }
     sessionSaved = true;
 
@@ -289,7 +452,7 @@ export async function importAudioFileAndTranscribe(options?: {
   useRuntimeStore
     .getState()
     .setPipelineStatus(
-      `已导入「${importedTitle}」（尚未配置 STT，配置后可点击「重新转写」，或前往「AI总结」直传音频总结）`,
+      `已导入「${importedTitle}」（尚未配置 STT，请前往「服务配置 → 语音识别」配置后点击「重新转写」）`,
       null,
     );
   return { sessionId, title: importedTitle, transcribedCount: null };

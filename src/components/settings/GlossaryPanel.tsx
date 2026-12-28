@@ -19,7 +19,7 @@ import {
 import { getPlatformBridge } from '../../services/platform';
 import { useAppStore } from '../../store/app-store';
 import type { GlossaryGroup } from '../../types/domain';
-import { APPLE_SPRING_CRISP, AppleSwitch } from '../SpringPrimitives';
+import { APPLE_SPRING_CRISP, AppleConfirmDialog, AppleSwitch } from '../SpringPrimitives';
 
 function createGroupId(): string {
   return `glossary-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -53,6 +53,29 @@ export function GlossaryPanel() {
   const [quickTarget, setQuickTarget] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [pendingDeleteGroup, setPendingDeleteGroup] = useState<{
+    id: string;
+    name: string;
+    entryCount: number;
+  } | null>(null);
+  const [confirmClearGroup, setConfirmClearGroup] = useState(false);
+  const parseCacheRef = useRef<Map<string, ReturnType<typeof parseGlossaryImportText>>>(new Map());
+
+  const parsedByGroupId = useMemo(() => {
+    const cache = parseCacheRef.current;
+    const nextCache = new Map<string, ReturnType<typeof parseGlossaryImportText>>();
+    const byId = new Map<string, ReturnType<typeof parseGlossaryImportText>>();
+    for (const g of groups) {
+      let parsed = cache.get(g.rawText);
+      if (!parsed) {
+        parsed = parseGlossaryImportText(g.rawText);
+      }
+      nextCache.set(g.rawText, parsed);
+      byId.set(g.id, parsed);
+    }
+    parseCacheRef.current = nextCache;
+    return byId;
+  }, [groups]);
 
   const activeSelectedId = useMemo(() => {
     if (selectedGroupId && groups.some((g) => g.id === selectedGroupId)) {
@@ -67,8 +90,8 @@ export function GlossaryPanel() {
   );
 
   const selectedParsed = useMemo(
-    () => (selectedGroup ? parseGlossaryImportText(selectedGroup.rawText) : null),
-    [selectedGroup],
+    () => (selectedGroup ? parsedByGroupId.get(selectedGroup.id) ?? null : null),
+    [selectedGroup, parsedByGroupId],
   );
 
   const activeEntries = useMemo(
@@ -411,7 +434,7 @@ export function GlossaryPanel() {
           {/* 分组卡片网格（按需独立开关，点击卡片进入编辑） */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
             {groups.map((group) => {
-              const parsed = parseGlossaryImportText(group.rawText);
+              const parsed = parsedByGroupId.get(group.id) ?? parseGlossaryImportText(group.rawText);
               const isSelected = group.id === selectedGroup?.id;
               const preview = parsed.entries
                 .slice(0, 3)
@@ -528,7 +551,13 @@ export function GlossaryPanel() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDeleteGroup(selectedGroup.id)}
+                    onClick={() =>
+                      setPendingDeleteGroup({
+                        id: selectedGroup.id,
+                        name: selectedGroup.name,
+                        entryCount: selectedParsed.entries.length,
+                      })
+                    }
                     className="vk-pressable px-2 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1"
                     style={{
                       background: 'var(--vk-red-soft)',
@@ -598,7 +627,7 @@ export function GlossaryPanel() {
                   {selectedGroup.rawText.trim() && (
                     <button
                       type="button"
-                      onClick={() => handleUpdateSelected({ rawText: '' })}
+                      onClick={() => setConfirmClearGroup(true)}
                       className="vk-text-tertiary hover:underline shrink-0"
                     >
                       清空本组
@@ -623,6 +652,49 @@ export function GlossaryPanel() {
           )}
         </>
       )}
+
+      <AppleConfirmDialog
+        open={Boolean(pendingDeleteGroup)}
+        title="删除词库分组"
+        message={
+          pendingDeleteGroup
+            ? `确定永久删除词库分组「${pendingDeleteGroup.name}」${
+                pendingDeleteGroup.entryCount > 0
+                  ? `及其包含的 ${pendingDeleteGroup.entryCount} 条术语`
+                  : ''
+              }吗？此操作无法撤销。`
+            : ''
+        }
+        confirmLabel="删除分组"
+        destructive
+        onConfirm={() => {
+          if (pendingDeleteGroup) {
+            handleDeleteGroup(pendingDeleteGroup.id);
+          }
+          setPendingDeleteGroup(null);
+        }}
+        onCancel={() => setPendingDeleteGroup(null)}
+      />
+
+      <AppleConfirmDialog
+        open={confirmClearGroup && Boolean(selectedGroup)}
+        title="清空本组词条"
+        message={
+          selectedGroup && selectedParsed
+            ? `确定清空分组「${selectedGroup.name}」中的全部 ${selectedParsed.entries.length} 条词条吗？分组本身将保留，但词条内容无法撤销恢复。`
+            : ''
+        }
+        confirmLabel="清空本组"
+        destructive
+        onConfirm={() => {
+          if (selectedGroup) {
+            handleUpdateSelected({ rawText: '' });
+            setFeedback(`已清空分组「${selectedGroup.name}」的全部词条`);
+          }
+          setConfirmClearGroup(false);
+        }}
+        onCancel={() => setConfirmClearGroup(false)}
+      />
     </motion.div>
   );
 }

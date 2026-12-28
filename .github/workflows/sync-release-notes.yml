@@ -11,12 +11,14 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   sync-notes:
     name: Update Historical & Current Release Notes
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -30,7 +32,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for tag in $(node scripts/extract-release-notes.mjs --list-tags); do
+          while IFS= read -r tag; do
+            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "Skipping invalid tag format: $tag" >&2
+              continue
+            fi
             if gh release view "$tag" >/dev/null 2>&1; then
               node scripts/extract-release-notes.mjs "$tag" --with-assets > /tmp/release-notes.md
               gh release edit "$tag" --notes-file /tmp/release-notes.md
@@ -38,4 +44,4 @@ jobs:
             else
               echo "Skipping missing release $tag"
             fi
-          done
+          done < <(node scripts/extract-release-notes.mjs --list-tags)

@@ -8,6 +8,7 @@ export interface LanguageOption {
   whisperPromptHint: string;
   azureCode: string;
   tencentEngine: string;
+  iflytekLanguage: string;
   iflytekAccent: string;
 }
 
@@ -20,6 +21,7 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
     whisperPromptHint: '以下是普通话简体中文对话。',
     azureCode: 'zh-CN',
     tencentEngine: '16k_zh',
+    iflytekLanguage: 'zh_cn',
     iflytekAccent: 'mandarin',
   },
   {
@@ -30,6 +32,7 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
     whisperPromptHint: '',
     azureCode: 'en-US',
     tencentEngine: '16k_en',
+    iflytekLanguage: 'en_us',
     iflytekAccent: 'en_us',
   },
   {
@@ -40,6 +43,7 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
     whisperPromptHint: 'Trascrivi il parlato in italiano standard.',
     azureCode: 'it-IT',
     tencentEngine: '16k_it',
+    iflytekLanguage: 'it_it',
     iflytekAccent: 'it_it',
   },
   {
@@ -50,6 +54,7 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
     whisperPromptHint: '以下の日本語の会話を正確に書き起こしてください。',
     azureCode: 'ja-JP',
     tencentEngine: '16k_ja',
+    iflytekLanguage: 'ja_jp',
     iflytekAccent: 'ja_jp',
   },
 ];

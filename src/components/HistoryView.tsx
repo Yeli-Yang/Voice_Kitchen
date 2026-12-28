@@ -21,7 +21,7 @@ import {
 } from '../services/export/session-export';
 import { formatTimestamp } from '../utils/time';
 import { getPlatformBridge } from '../services/platform';
-import { retranscribeSession } from '../services/recording-controller';
+import { retranscribeSession } from '../services/recording/retranscribe';
 import { importAudioFileAndTranscribe } from '../services/recording/import-audio';
 import { evaluateStoreCapabilities, useAppStore } from '../store/app-store';
 import { useProviderSlice } from '../store/useProviderSlice';
@@ -191,7 +191,14 @@ export function HistoryView() {
 
   const executeRetranscribe = async (session: RecordingSession) => {
     setRetranscribeTarget(null);
-    if (retranscribingSessionId || recordingStatus !== 'idle' || importingAudio) return;
+    if (
+      retranscribingSessionId ||
+      recordingStatus !== 'idle' ||
+      importingAudio ||
+      finalizingSessionIds.includes(session.id)
+    ) {
+      return;
+    }
     try {
       const count = await retranscribeSession(session.id);
       setNotice(`「${session.title}」双轨重新转写完成，共生成 ${count} 条转写`);
@@ -201,7 +208,14 @@ export function HistoryView() {
   };
 
   const handleRetranscribe = (session: RecordingSession) => {
-    if (retranscribingSessionId || recordingStatus !== 'idle' || importingAudio) return;
+    if (
+      retranscribingSessionId ||
+      recordingStatus !== 'idle' ||
+      importingAudio ||
+      finalizingSessionIds.includes(session.id)
+    ) {
+      return;
+    }
     if (session.segments.length > 0) {
       setRetranscribeTarget(session);
       return;
@@ -347,7 +361,7 @@ export function HistoryView() {
             <button
               type="button"
               disabled={clearableSessions.length === 0 || clearingAll}
-              onClick={() => setConfirmClearAll((prev) => !prev)}
+              onClick={() => setConfirmClearAll(true)}
               className="vk-pressable px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1 shrink-0 disabled:opacity-40 whitespace-nowrap"
               style={{
                 borderColor: 'var(--vk-red)',
@@ -362,42 +376,6 @@ export function HistoryView() {
           </div>
         </div>
       </div>
-
-      {confirmClearAll && clearableSessions.length > 0 && (
-        <div
-          className="px-4 py-2.5 rounded-xl text-xs font-medium flex flex-wrap items-center justify-between gap-2 border"
-          style={{
-            background: 'var(--vk-red-soft)',
-            color: 'var(--vk-red)',
-            borderColor: 'var(--vk-red)',
-          }}
-        >
-          <span>
-            确定清空全部 {clearableSessions.length} 条历史录音吗？本地音频与转写记录将永久删除
-            {protectedIds.size > 0 ? '（正在录制 / 转写 / 总结中的会话会自动保留）' : ''}。
-          </span>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={clearingAll}
-              onClick={() => void handleConfirmClearAll()}
-              className="vk-pressable px-3 py-1 rounded-lg font-semibold text-white disabled:opacity-50"
-              style={{ background: 'var(--vk-red)' }}
-            >
-              {clearingAll ? '清空中…' : '确认清空'}
-            </button>
-            <button
-              type="button"
-              disabled={clearingAll}
-              onClick={() => setConfirmClearAll(false)}
-              className="vk-pressable px-2.5 py-1 rounded-lg border"
-              style={{ borderColor: 'var(--vk-border)', background: 'var(--vk-surface-solid)', color: 'var(--vk-text-primary)' }}
-            >
-              取消
-            </button>
-          </div>
-        </div>
-      )}
 
       {pendingDelete && (
         <div
@@ -501,7 +479,7 @@ export function HistoryView() {
                 className="vk-pressable px-4 py-1.5 rounded-xl text-xs font-semibold text-white"
                 style={{ background: 'var(--vk-accent)' }}
               >
-                前往录音室开始录制
+                前往录音开始录制
               </button>
             )}
           </div>
@@ -620,6 +598,7 @@ export function HistoryView() {
                       importingAudio ||
                       !caps.sttReady ||
                       Boolean(retranscribingSessionId) ||
+                      finalizingSessionIds.includes(session.id) ||
                       summarizingSessionId === session.id
                     }
                     onClick={() => handleRetranscribe(session)}
@@ -628,15 +607,17 @@ export function HistoryView() {
                     title={
                       recordingStatus !== 'idle'
                         ? '停止录音后可重新转写'
-                        : importingAudio
-                          ? '导入完成后可重新转写'
-                          : !caps.sttReady
-                            ? '请先配置语音识别服务'
-                            : retranscribingSessionId
-                              ? '正在重新转写，请稍候'
-                              : summarizingSessionId === session.id
-                                ? '总结完成后可重新转写'
-                                : undefined
+                        : finalizingSessionIds.includes(session.id)
+                          ? '正在后台完成尾句精修与翻译，几秒后可重新转写'
+                          : importingAudio
+                            ? '导入完成后可重新转写'
+                            : !caps.sttReady
+                              ? '请先配置语音识别服务'
+                              : retranscribingSessionId
+                                ? '正在重新转写，请稍候'
+                                : summarizingSessionId === session.id
+                                  ? '总结完成后可重新转写'
+                                  : undefined
                     }
                   >
                     <RefreshCw
@@ -646,7 +627,11 @@ export function HistoryView() {
                           : ''
                       }`}
                     />
-                    {retranscribingSessionId === session.id ? '转写中…' : '重新转写'}
+                    {retranscribingSessionId === session.id
+                      ? '转写中…'
+                      : finalizingSessionIds.includes(session.id)
+                        ? '收尾中…'
+                        : '重新转写'}
                   </button>
                   <button
                     type="button"
@@ -669,7 +654,7 @@ export function HistoryView() {
                   {session.summaryMarkdown ? (
                     <button
                       type="button"
-                      onClick={() => exportSessionSummaryPdf(session)}
+                      onClick={() => void exportSessionSummaryPdf(session, bridge).catch(() => {})}
                       className="vk-pressable px-2.5 py-1.5 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1"
                       style={{ background: 'var(--vk-accent)' }}
                     >
@@ -711,6 +696,20 @@ export function HistoryView() {
           })
         )}
       </div>
+
+      <AppleConfirmDialog
+        open={confirmClearAll && clearableSessions.length > 0}
+        destructive
+        title="确认清空历史录音"
+        message={`确定清空全部 ${clearableSessions.length} 条历史录音吗？本地音频与转写记录将永久删除${
+          protectedIds.size > 0 ? '（正在录制 / 收尾 / 转写 / 总结中的会话会自动保留）' : ''
+        }。`}
+        confirmLabel={clearingAll ? '清空中…' : '确认清空'}
+        onConfirm={() => void handleConfirmClearAll()}
+        onCancel={() => {
+          if (!clearingAll) setConfirmClearAll(false);
+        }}
+      />
 
       <AppleConfirmDialog
         open={Boolean(retranscribeTarget)}

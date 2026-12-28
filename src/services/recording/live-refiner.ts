@@ -494,7 +494,9 @@ export async function flushLiveRefinement(
   sessionId: string,
   onPersist?: (sessionId: string) => void,
   onRetranslate?: OnRefinedRetranslate,
+  options?: { finalClose?: boolean },
 ): Promise<void> {
+  const finalClose = options?.finalClose ?? true;
   const existing = sessionStates.get(sessionId);
   if (existing) {
     clearTimer(existing);
@@ -506,11 +508,19 @@ export async function flushLiveRefinement(
     if (existing.closed || sessionStates.get(sessionId) !== existing) {
       return;
     }
-    await runRefinementPass(sessionId, true, onPersist, onRetranslate).catch(() => {});
-    if (sessionStates.get(sessionId) === existing) {
-      sessionStates.delete(sessionId);
+    try {
+      await runRefinementPass(sessionId, true, onPersist, onRetranslate).catch(() => {});
+    } finally {
+      if (finalClose) {
+        if (sessionStates.get(sessionId) === existing) {
+          sessionStates.delete(sessionId);
+        }
+        clearRefinementPcmBuffer(sessionId);
+      } else if (sessionStates.get(sessionId) === existing && !existing.closed) {
+        existing.flushing = false;
+        existing.oldestUnrefinedAt = 0;
+      }
     }
-    clearRefinementPcmBuffer(sessionId);
     return;
   }
 
@@ -519,10 +529,15 @@ export async function flushLiveRefinement(
   try {
     await runRefinementPass(sessionId, true, onPersist, onRetranslate).catch(() => {});
   } finally {
-    if (sessionStates.get(sessionId) === flushSt) {
-      sessionStates.delete(sessionId);
+    if (finalClose) {
+      if (sessionStates.get(sessionId) === flushSt) {
+        sessionStates.delete(sessionId);
+      }
+      clearRefinementPcmBuffer(sessionId);
+    } else if (sessionStates.get(sessionId) === flushSt && !flushSt.closed) {
+      flushSt.flushing = false;
+      flushSt.oldestUnrefinedAt = 0;
     }
-    clearRefinementPcmBuffer(sessionId);
   }
 }
 

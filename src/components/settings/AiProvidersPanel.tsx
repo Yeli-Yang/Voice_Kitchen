@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { AlertCircle, Plus, X } from 'lucide-react';
 import {
@@ -28,7 +28,12 @@ import {
   WebSearchBadge,
 } from '../SpringPrimitives';
 import { ProviderDetailHeader, ProviderListItem } from './ProviderShell';
-import { clearProviderVerifyCache, useAiAutoVerify } from './useAutoVerify';
+import {
+  clearProviderManuallyRemoved,
+  clearProviderVerifyCache,
+  markProviderManuallyRemoved,
+  useAiAutoVerify,
+} from './useAutoVerify';
 
 export function AiProvidersPanel() {
   const bridge = getPlatformBridge();
@@ -41,6 +46,7 @@ export function AiProvidersPanel() {
   const deleteCustomAiProvider = useAppStore((s) => s.deleteCustomAiProvider);
   const setAiFailoverChain = useAppStore((s) => s.setAiFailoverChain);
   const translationAiProviderKey = useAppStore((s) => s.settings.translationAiProviderKey ?? '');
+  const visionAiProviderKey = useAppStore((s) => s.settings.visionAiProviderKey ?? '');
   const updateSettings = useAppStore((s) => s.updateSettings);
   const setSettingsSubTab = useAppStore((s) => s.setSettingsSubTab);
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
@@ -54,6 +60,7 @@ export function AiProvidersPanel() {
       activeAiId,
   );
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const ollamaInspectSeqRef = useRef(0);
 
   useEffect(() => {
     if (recordingStatus === 'idle' && !summarizingSessionId) {
@@ -73,7 +80,7 @@ export function AiProvidersPanel() {
   const isCurrentComplete = isAiConfigComplete(current.baseId, current.config, bridge.isDesktop);
   const inferredCustomFormat = current.isCustom ? inferCustomAiFormat(current.config.endpoint) : null;
 
-  const { checking, discovering, discoverNote, recheckNow } = useAiAutoVerify({
+  const { checking, discovering, discoverNote, recheckNow, flushAutoVerify } = useAiAutoVerify({
     providerKey: current.key,
     baseId: current.baseId,
     config: current.config,
@@ -120,10 +127,18 @@ export function AiProvidersPanel() {
     });
 
     if (current.baseId === 'ollama') {
+      const targetKey = current.key;
+      const mySeq = ++ollamaInspectSeqRef.current;
       const ollamaAudio = await inspectOllamaModelAudioSupport(current.config, selectedId, bridge).catch(
         () => null,
       );
+      if (ollamaInspectSeqRef.current !== mySeq) return;
       if (typeof ollamaAudio === 'boolean') {
+        const store = useAppStore.getState();
+        const latestCfg = current.isCustom
+          ? store.customAiProviders.find((p) => p.id === targetKey)?.config
+          : store.aiConfigs[current.baseId];
+        if (!latestCfg || latestCfg.model.trim() !== selectedId.trim()) return;
         handlePatch({
           detectedAudioMultimodal: ollamaAudio,
           detectedAudioMultimodalModel: selectedId,
@@ -136,13 +151,15 @@ export function AiProvidersPanel() {
 
   const toggleInChain = () => {
     if (inChainIdx >= 0) {
+      markProviderManuallyRemoved('ai', current.key);
       setAiFailoverChain(aiFailoverChain.filter((k) => k !== current.key));
     } else {
       if (!isCurrentComplete) return;
+      clearProviderManuallyRemoved('ai', current.key);
       setAiFailoverChain([...aiFailoverChain, current.key]);
     }
     if (recordingStatus !== 'idle' || summarizingSessionId) {
-      setFallbackNotice('当前正在录音或生成总结，Model Fallback 链的调整将在下次生效。');
+      setFallbackNotice('当前正在录音或生成总结，大模型 Fallback 链的调整将在下次生效。');
     }
   };
 
@@ -155,6 +172,7 @@ export function AiProvidersPanel() {
       translationModel: '',
       summaryThinkingEnabled: false,
       translationThinkingEnabled: false,
+      supportsAudioMultimodalOverride: meta.supportsAudioMultimodal,
       cachedModels: undefined,
       verified: undefined,
       verifiedAt: undefined,
@@ -170,14 +188,25 @@ export function AiProvidersPanel() {
       updateAiConfig(current.baseId as AiProviderId, cleared);
     }
     clearProviderVerifyCache('ai', current.key);
+    clearProviderManuallyRemoved('ai', current.key);
     if (inChainIdx >= 0) {
       setAiFailoverChain(aiFailoverChain.filter((k) => k !== current.key));
       if (recordingStatus !== 'idle' || summarizingSessionId) {
-        setFallbackNotice('当前正在录音或生成总结，Model Fallback 链的调整将在下次生效。');
+        setFallbackNotice('当前正在录音或生成总结，大模型 Fallback 链的调整将在下次生效。');
       }
     }
+    const clearedSettingsPatch: {
+      translationAiProviderKey?: string;
+      visionAiProviderKey?: string;
+    } = {};
     if (translationAiProviderKey === current.key) {
-      updateSettings({ translationAiProviderKey: '' });
+      clearedSettingsPatch.translationAiProviderKey = '';
+    }
+    if (visionAiProviderKey === current.key) {
+      clearedSettingsPatch.visionAiProviderKey = '';
+    }
+    if (Object.keys(clearedSettingsPatch).length > 0) {
+      updateSettings(clearedSettingsPatch);
     }
   };
 
@@ -195,7 +224,7 @@ export function AiProvidersPanel() {
       <div className="lg:col-span-4 vk-card p-3 space-y-2">
         <div className="flex items-center justify-between gap-1 px-1">
           <span className="vk-text-secondary text-xs font-semibold">
-            Model ({allProviders.length})
+            大模型 ({allProviders.length})
           </span>
           <button
             type="button"
@@ -258,9 +287,9 @@ export function AiProvidersPanel() {
         <ProviderDetailHeader
           name={current.name}
           customNameValue={current.rawName}
-          customNamePlaceholder="自定义 Model"
+          customNamePlaceholder="自定义大模型"
           isCustom={current.isCustom}
-          customNameAriaLabel="自定义 Model 名称"
+          customNameAriaLabel="自定义大模型名称"
           onCustomNameChange={(name) => updateCustomAiProvider(current.key, { name })}
           checking={checking}
           verified={current.config.verified}
@@ -300,11 +329,12 @@ export function AiProvidersPanel() {
           addDisabledReason="请先填写 API Key（或本地 Endpoint）与总结模型后再加入 Fallback"
           masterDisabled={!aiEnabled}
           onToggleChain={toggleInChain}
-          deleteLabel="删除自定义 Model"
+          deleteLabel="删除自定义大模型"
           onDeleteCustom={() => {
             const fallbackKey =
               allProviders.find((p) => p.key !== current.key)?.key ?? activeAiId;
             clearProviderVerifyCache('ai', current.key);
+            clearProviderManuallyRemoved('ai', current.key);
             deleteCustomAiProvider(current.key);
             setSelectedKey(fallbackKey);
           }}
@@ -317,7 +347,7 @@ export function AiProvidersPanel() {
           >
             <span className="inline-flex items-center gap-1.5">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-              Model 总开关已停用，实时翻译与 AI 总结不会调用此处配置。
+              大模型总开关已停用，实时翻译与 AI 总结不会调用此处配置。
             </span>
             <button
               type="button"
@@ -383,6 +413,7 @@ export function AiProvidersPanel() {
                   type="text"
                   value={current.config.endpoint}
                   onChange={(e) => handlePatch({ endpoint: e.target.value })}
+                  onBlur={flushAutoVerify}
                   placeholder={
                     current.isCustom
                       ? '完整 Endpoint，如 https://api.openai.com/v1/chat/completions'
@@ -521,7 +552,7 @@ export function AiProvidersPanel() {
                     title={
                       translationAiProviderKey !== current.key && !isCurrentComplete
                         ? '请先完成必要配置后再设为翻译首选'
-                        : '指定此服务商优先处理实时翻译（未启用则跟随主用 Model）'
+                        : '指定此服务商优先处理实时翻译（未启用则跟随主用大模型）'
                     }
                   >
                     {translationAiProviderKey === current.key ? '翻译首选' : '设为翻译首选'}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Camera,
   Captions,
   FileAudio,
   FileText,
@@ -36,6 +37,8 @@ interface StudioControlDockProps {
   onToggleLiveStt: () => void;
   onToggleLiveTranslate: () => void;
   onOpenPiP: () => void;
+  onCaptureScreen?: () => void;
+  captureShortcutLabel?: string;
   onToggleRecord: () => void;
   onImportAudio: () => void;
   onRetranscribe: () => void;
@@ -58,6 +61,8 @@ export function StudioControlDock({
   onToggleLiveStt,
   onToggleLiveTranslate,
   onOpenPiP,
+  onCaptureScreen,
+  captureShortcutLabel,
   onToggleRecord,
   onImportAudio,
   onRetranscribe,
@@ -185,6 +190,18 @@ export function StudioControlDock({
         <PictureInPicture2 className="w-3.5 h-3.5 shrink-0" />
         悬浮窗
       </button>
+      {onCaptureScreen && (
+        <button
+          type="button"
+          onClick={onCaptureScreen}
+          className="vk-pressable hidden sm:inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-white shadow-sm whitespace-nowrap shrink-0"
+          style={{ background: 'var(--vk-indigo)' }}
+          title={`一键抓屏实时视觉分析（快捷键 ${captureShortcutLabel || 'Alt+A'}）`}
+        >
+          <Camera className="w-3.5 h-3.5 shrink-0" />
+          抓屏
+        </button>
+      )}
     </div>
   );
 
@@ -386,6 +403,27 @@ export function StudioControlDock({
                   style={{ transformOrigin: 'bottom left' }}
                   className="vk-glass-popover absolute left-0 bottom-full mb-2 w-48 rounded-2xl p-1.5 z-40 space-y-0.5"
                 >
+                  {onCaptureScreen && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onCaptureScreen();
+                        }}
+                        className="vk-pressable w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2.5 text-left"
+                        style={{
+                          background: 'var(--vk-indigo-soft)',
+                          color: 'var(--vk-indigo)',
+                        }}
+                      >
+                        <Camera className="w-3.5 h-3.5 shrink-0" />
+                        <span>抓屏 / 选图视觉分析</span>
+                      </button>
+                      <div className="my-1 border-t" style={{ borderColor: 'var(--vk-border)' }} />
+                    </>
+                  )}
                   <button
                     type="button"
                     role="menuitem"

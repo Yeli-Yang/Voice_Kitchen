@@ -1,7 +1,7 @@
 {
   "name": "voice-kitchen",
   "private": true,
-  "version": "1.5.6",
+  "version": "1.6.0",
   "type": "module",
   "description": "Voice Kitchen - Apple Design 跨平台双轨录音、实时 STT、AI 翻译与多模态总结桌面及网页应用",
   "scripts": {
@@ -11,7 +11,7 @@
     "preview": "vite preview --port 1420",
     "tauri": "tauri",
     "build:tauri": "tauri build",
-    "typecheck": "tsc --noEmit && npm --prefix mcp-server run typecheck",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.worker.json --noEmit && npm --prefix mcp-server run typecheck",
     "test": "vitest run",
     "mcp:build": "npm --prefix mcp-server run build",
     "fetch:whisper": "node scripts/fetch-whisper-assets.mjs"

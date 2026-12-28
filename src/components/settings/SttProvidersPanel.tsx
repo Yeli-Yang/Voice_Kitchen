@@ -20,7 +20,12 @@ import {
   LocalBadge,
 } from '../SpringPrimitives';
 import { ProviderDetailHeader, ProviderListItem } from './ProviderShell';
-import { clearProviderVerifyCache, useSttAutoVerify } from './useAutoVerify';
+import {
+  clearProviderManuallyRemoved,
+  clearProviderVerifyCache,
+  markProviderManuallyRemoved,
+  useSttAutoVerify,
+} from './useAutoVerify';
 
 export function SttProvidersPanel() {
   const bridge = getPlatformBridge();
@@ -105,7 +110,7 @@ export function SttProvidersPanel() {
   const canUninstallWhisper =
     !whisperInstalling && recordingStatus === 'idle' && !retranscribingSessionId;
 
-  const { checking, discovering, discoverNote, recheckNow } = useSttAutoVerify({
+  const { checking, discovering, discoverNote, recheckNow, flushAutoVerify } = useSttAutoVerify({
     providerKey: current.key,
     baseId: current.baseId,
     config: current.config,
@@ -129,9 +134,11 @@ export function SttProvidersPanel() {
 
   const toggleInChain = () => {
     if (inChainIdx >= 0) {
+      markProviderManuallyRemoved('stt', current.key);
       setSttFailoverChain(sttFailoverChain.filter((k) => k !== current.key));
     } else {
       if (!isCurrentComplete) return;
+      clearProviderManuallyRemoved('stt', current.key);
       setSttFailoverChain([...sttFailoverChain, current.key]);
     }
     if (recordingStatus !== 'idle') {
@@ -161,6 +168,7 @@ export function SttProvidersPanel() {
       updateSttConfig(current.baseId as SttProviderId, cleared);
     }
     clearProviderVerifyCache('stt', current.key);
+    clearProviderManuallyRemoved('stt', current.key);
     if (inChainIdx >= 0) {
       setSttFailoverChain(sttFailoverChain.filter((k) => k !== current.key));
       if (recordingStatus !== 'idle') {
@@ -183,6 +191,7 @@ export function SttProvidersPanel() {
           lastCheckError: undefined,
         });
         clearProviderVerifyCache('stt', 'local-whisper');
+        clearProviderManuallyRemoved('stt', 'local-whisper');
         const latestChain = useAppStore.getState().sttFailoverChain;
         setSttFailoverChain(latestChain.filter((k) => k !== 'local-whisper'));
         setCmdMsg('已卸载本地 Whisper 引擎与模型。');
@@ -282,6 +291,7 @@ export function SttProvidersPanel() {
             const fallbackKey =
               allProviders.find((p) => p.key !== current.key)?.key ?? activeSttId;
             clearProviderVerifyCache('stt', current.key);
+            clearProviderManuallyRemoved('stt', current.key);
             deleteCustomSttProvider(current.key);
             setSelectedKey(fallbackKey);
           }}
@@ -436,6 +446,7 @@ export function SttProvidersPanel() {
                   type={field.secret ? 'password' : 'text'}
                   value={current.config[field.key]}
                   onChange={(e) => handlePatch({ [field.key]: e.target.value })}
+                  onBlur={field.key === 'endpoint' ? flushAutoVerify : undefined}
                   placeholder={field.placeholder}
                   className="vk-input w-full px-3 py-2 rounded-xl text-xs"
                 />
@@ -506,6 +517,7 @@ export function SttProvidersPanel() {
                               lastCheckMessage: '本地 Whisper 安装完成并已就绪',
                               lastCheckError: undefined,
                             });
+                            clearProviderManuallyRemoved('stt', 'local-whisper');
                             const latestChain = useAppStore.getState().sttFailoverChain;
                             if (!latestChain.includes('local-whisper')) {
                               setSttFailoverChain([...latestChain, 'local-whisper']);

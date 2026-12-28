@@ -81,7 +81,6 @@ describe('v1.2 Updater & Azure Streaming', () => {
 
   it('derives STT /models endpoints, prioritizes speech models, and unifies HTTP error formatting', () => {
     const baseCfg: SttProviderConfig = {
-      enabled: true,
       apiKey: 'sk-test',
       appId: '',
       apiSecret: '',
@@ -294,7 +293,6 @@ describe('v1.2 Updater & Azure Streaming', () => {
       opts: {
         providerId: 'openai',
         config: {
-          enabled: true,
           apiKey: 'sk-test',
           endpoint: 'https://api.openai.com/v1/chat/completions',
           model: 'gpt-4o',

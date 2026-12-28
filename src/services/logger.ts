@@ -19,17 +19,22 @@ const SENSITIVE_KEY_RE =
 const BEARER_RE = /\b(Bearer\s+)([^\s"',})]{5,})/gi;
 const SECRET_PREFIX_RE =
   /\b(sk-|AIza|ghp_|github_pat_|xoxb-|gsk_|xai-|tvly-|xi_)[A-Za-z0-9_.-]{10,}/g;
-const QUERY_SECRET_RE = /([?&;])(api_key|apikey|key|token|access_token|secret|password|auth)=([^&\s"'`)}]+)/gi;
+const BRAVE_KEY_RE = /\b(BSA)[A-Za-z0-9_-]{16,}/g;
+const TC3_CREDENTIAL_RE = /\b(Credential=)[^/,\s"'`)}]+/gi;
+const QUERY_SECRET_RE =
+  /([?&;])(api_key|apikey|key|token|access_token|secret|password|auth|authorization|sig|signature)=([^&\s"'`)}]+)/gi;
 
 export function redactLogString(raw: string): string {
-  const truncated =
-    raw.length > MAX_STRING_LEN
-      ? `${raw.slice(0, MAX_STRING_LEN)}...(truncated ${raw.length - MAX_STRING_LEN} chars)`
-      : raw;
-  return truncated
+  // 先全量脱敏再截断，防止密钥落在截断边界造成半截明文泄露
+  const redacted = raw
     .replace(BEARER_RE, '$1[REDACTED]')
     .replace(SECRET_PREFIX_RE, '$1[REDACTED]')
+    .replace(BRAVE_KEY_RE, '$1[REDACTED]')
+    .replace(TC3_CREDENTIAL_RE, '$1[REDACTED]')
     .replace(QUERY_SECRET_RE, '$1$2=[REDACTED]');
+  return redacted.length > MAX_STRING_LEN
+    ? `${redacted.slice(0, MAX_STRING_LEN)}...(truncated ${redacted.length - MAX_STRING_LEN} chars)`
+    : redacted;
 }
 
 export function serializeErrorForLog(err: unknown): Record<string, unknown> {

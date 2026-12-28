@@ -14,6 +14,7 @@ import {
   loadWavChunksFromBrowserDb,
   putWavChunkToBrowserDb,
   saveWavBlobToBrowserDb,
+  triggerBrowserDownload,
   type PlatformAudioChunkEvent,
   type PlatformPcmFrameEvent,
 } from './platform-bridge';
@@ -21,6 +22,15 @@ import {
 const CHUNK_FLUSH_THRESHOLD_BYTES = 512_000; // ~8s of 16kHz stereo Int16 (64 KB/s)
 const RECORDING_TARGET_SAMPLE_RATE = 16000;
 const MAX_MEMORY_FALLBACK_BYTES = 128 * 1024 * 1024; // 128MB 内存兜底硬上限，超限立即自动停录保数据
+
+let cachedZeroFrame = new Float32Array(4096);
+function getZeroFrame(length: number): Float32Array {
+  if (length <= cachedZeroFrame.length) {
+    return cachedZeroFrame.subarray(0, length);
+  }
+  cachedZeroFrame = new Float32Array(length);
+  return cachedZeroFrame;
+}
 
 function interleaveToStereoInt16(left: Float32Array, right: Float32Array): Uint8Array {
   const frames = Math.max(left.length, right.length);
@@ -64,9 +74,7 @@ export function createWebCaptureController() {
   let micSourceNode: MediaStreamAudioSourceNode | null = null;
   let micCompressorNode: DynamicsCompressorNode | null = null;
   let sysSourceNode: MediaStreamAudioSourceNode | null = null;
-  let sysGainNode: GainNode | null = null;
   let sysCompressorNode: DynamicsCompressorNode | null = null;
-  let sysCurrentGain = 1.8;
   let mergerNode: ChannelMergerNode | null = null;
   let processor: ScriptProcessorNode | null = null;
   let workletNode: AudioWorkletNode | null = null;
@@ -397,31 +405,16 @@ export function createWebCaptureController() {
         });
         sysStream = pickedStream;
         const sysSrc = audioCtx.createMediaStreamSource(pickedStream);
-        // 为浏览器系统内录串联 80Hz 高通 + 2.8kHz 人声临场感提升 + 自适应 AGC + 广播级软压缩限幅
-        const sysHpf = audioCtx.createBiquadFilter();
-        sysHpf.type = 'highpass';
-        sysHpf.frequency.value = 80;
-        const sysPresence = audioCtx.createBiquadFilter();
-        sysPresence.type = 'peaking';
-        sysPresence.frequency.value = 2800;
-        sysPresence.Q.value = 1.0;
-        sysPresence.gain.value = 2.5;
-        const gainNode = audioCtx.createGain();
-        sysCurrentGain = 1.8;
-        gainNode.gain.value = sysCurrentGain;
+        // 系统内录仅做温和防削波保护；高通滤波、人声增强与自适应 AGC 统一交由下游 VoiceEnhancer 执行，避免双重 DSP 放大噪声
         const comp = audioCtx.createDynamicsCompressor();
-        comp.threshold.value = -24;
-        comp.knee.value = 18;
-        comp.ratio.value = 4;
+        comp.threshold.value = -12;
+        comp.knee.value = 12;
+        comp.ratio.value = 3;
         comp.attack.value = 0.005;
         comp.release.value = 0.12;
-        sysSrc.connect(sysHpf);
-        sysHpf.connect(sysPresence);
-        sysPresence.connect(gainNode);
-        gainNode.connect(comp);
+        sysSrc.connect(comp);
         comp.connect(mergerNode, 0, 1);
         sysSourceNode = sysSrc;
-        sysGainNode = gainNode;
         sysCompressorNode = comp;
         hasSystemTrack = true;
         sysAudioTracks[0].onended = () => {
@@ -550,14 +543,14 @@ export function createWebCaptureController() {
             pendingMic.push(left);
             pendingMicLen += left.length;
           } else if (left.length > 0) {
-            pendingMic.push(new Float32Array(left.length));
+            pendingMic.push(getZeroFrame(left.length));
             pendingMicLen += left.length;
           }
           if (activeSys && right.length > 0) {
             pendingSys.push(right);
             pendingSysLen += right.length;
           } else if (right.length > 0) {
-            pendingSys.push(new Float32Array(right.length));
+            pendingSys.push(getZeroFrame(right.length));
             pendingSysLen += right.length;
           }
           pumpVadFromPending(false);
@@ -567,13 +560,6 @@ export function createWebCaptureController() {
             lastLevelEmitAt = now;
             const micRms = activeMic ? computeRms(left) : 0;
             const sysRms = activeSys ? computeRms(right) : 0;
-            if (activeSys && sysGainNode && audioCtx && sysRms > 0.004) {
-              const targetRms = 0.11;
-              const desiredGain = Math.max(1.0, Math.min(4.5, (sysCurrentGain * targetRms) / sysRms));
-              const alpha = desiredGain < sysCurrentGain ? 0.35 : 0.08;
-              sysCurrentGain = sysCurrentGain * (1 - alpha) + desiredGain * alpha;
-              sysGainNode.gain.setTargetAtTime(sysCurrentGain, audioCtx.currentTime, 0.08);
-            }
             options.onLevels(Math.min(1, micRms * 5), Math.min(1, sysRms * 5), getActiveDurationMs());
 
             // 每 15 秒巡检一次浏览器堆内存与剩余存储配额，防长时录音 OOM 崩溃
@@ -675,8 +661,6 @@ export function createWebCaptureController() {
         micCompressorNode = null;
         sysSourceNode?.disconnect();
         sysSourceNode = null;
-        sysGainNode?.disconnect();
-        sysGainNode = null;
         sysCompressorNode?.disconnect();
         sysCompressorNode = null;
         mergerNode = null;
@@ -768,8 +752,6 @@ export function createWebCaptureController() {
       micCompressorNode = null;
       sysSourceNode?.disconnect();
       sysSourceNode = null;
-      sysGainNode?.disconnect();
-      sysGainNode = null;
       sysCompressorNode?.disconnect();
       sysCompressorNode = null;
       mergerNode = null;
@@ -812,6 +794,22 @@ export function createWebCaptureController() {
           const empty = createPlaceholderWav();
           wavBlob = new Blob([empty.buffer as ArrayBuffer], { type: 'audio/wav' });
         }
+        if (storageWriteFailed && totalPcmBytes > 0) {
+          // IndexedDB 已满或写入失败时，直接触发浏览器下载保存完整应急 WAV，避免再次写满盘 IDB 导致 128MB 音频静默丢失
+          try {
+            triggerBrowserDownload(
+              `voice-kitchen-emergency-${activeSessionId}.wav`,
+              wavBlob,
+              'audio/wav',
+            );
+            savedOnStatus?.('浏览器本地存储空间不足，已自动为您下载完整应急 WAV 音频文件到本地！');
+          } catch {
+            // 若在无 DOM 环境下失败则尽力回退 IDB
+            await saveWavBlobToBrowserDb(activeSessionId, wavBlob).catch(() => {});
+          }
+          return { wavSizeBytes: wavBlob.size, durationMs };
+        }
+
         await saveWavBlobToBrowserDb(activeSessionId, wavBlob);
         if (usedIdb) {
           await clearWavChunksFromBrowserDb(activeSessionId).catch(() => {});

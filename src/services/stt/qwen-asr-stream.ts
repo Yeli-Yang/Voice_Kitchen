@@ -32,6 +32,11 @@ const DEFAULT_MAX_UTTERANCE_MS = 10500;
 const DEFAULT_INTERIM_INTERVAL_MS = 850;
 const MIN_INTERIM_SAMPLES = 11_200; // 700ms
 const MIN_FINAL_SAMPLES = 4_800; // 300ms
+const WS_KEEPALIVE_INTERVAL_MS = 5000;
+const WS_KEEPALIVE_IDLE_MS = 4500;
+const WS_KEEPALIVE_SILENCE_B64 = uint8ArrayToBase64(new Uint8Array(1600 * 2)); // 100ms 16kHz PCM16 静音帧
+const WS_DRAIN_TIMEOUT_MS = 2500;
+const MAX_CONSECUTIVE_HTTP_ERRORS = 2;
 
 function float32ToPcm16Bytes(samples: Float32Array): Uint8Array {
   const out = new ArrayBuffer(samples.length * 2);
@@ -116,17 +121,22 @@ interface HttpTrackState {
   interimBusy: boolean;
   prevRawInterim: string;
   confirmedPrefix: string;
+  consecutiveErrors: number;
 }
 
 interface WsTrackState {
   channel: 'mic' | 'sys';
   ws: WebSocket | null;
   ready: boolean;
+  draining: boolean;
   accumText: string;
   utteranceStartMs: number;
   lastTimestampMs: number;
   staging: Float32Array[];
   stagingSamples: number;
+  hasPendingAudio: boolean;
+  lastAudioSentAt: number;
+  onDrainFinal?: () => void;
 }
 
 /**
@@ -141,8 +151,11 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
   private readonly maxUtteranceMs: number;
   private readonly interimIntervalMs: number;
   private echoGateEnabled: boolean;
+  private acceptingPcm = false;
   private paused = false;
   private stopped = false;
+  private stopPromise: Promise<void> | null = null;
+  private wsKeepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private recentSysRms = 0;
   private httpTracks: Partial<Record<'mic' | 'sys', HttpTrackState>> = {};
   private wsTracks: Partial<Record<'mic' | 'sys', WsTrackState>> = {};
@@ -163,9 +176,51 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
     this.interimIntervalMs = opts.interimIntervalMs ?? DEFAULT_INTERIM_INTERVAL_MS;
   }
 
+  private clearWsKeepalive(): void {
+    if (this.wsKeepaliveTimer) {
+      clearInterval(this.wsKeepaliveTimer);
+      this.wsKeepaliveTimer = null;
+    }
+  }
+
+  private startWsKeepalive(): void {
+    if (this.wsKeepaliveTimer) return;
+    this.wsKeepaliveTimer = setInterval(() => {
+      if (this.stopped) {
+        this.clearWsKeepalive();
+        return;
+      }
+      const now = Date.now();
+      for (const track of Object.values(this.wsTracks)) {
+        if (
+          track &&
+          track.ready &&
+          !track.draining &&
+          track.ws &&
+          track.ws.readyState === WebSocket.OPEN &&
+          now - track.lastAudioSentAt >= WS_KEEPALIVE_IDLE_MS
+        ) {
+          try {
+            track.ws.send(
+              JSON.stringify({
+                type: 'input_audio_buffer.append',
+                audio: WS_KEEPALIVE_SILENCE_B64,
+              }),
+            );
+            track.lastAudioSentAt = now;
+          } catch {
+            // ignore keepalive send errors
+          }
+        }
+      }
+    }, WS_KEEPALIVE_INTERVAL_MS);
+  }
+
   async start(): Promise<void> {
     this.stopped = false;
     this.paused = false;
+    this.acceptingPcm = true;
+    this.stopPromise = null;
 
     const channels: Array<'mic' | 'sys'> = [];
     if (this.opts.captureMic) channels.push('mic');
@@ -173,24 +228,12 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
 
     if (this.isWsMode) {
       await Promise.all(channels.map((ch) => this.openWsTrack(ch)));
+      this.startWsKeepalive();
       return;
     }
 
     for (const ch of channels) {
-      this.httpTracks[ch] = {
-        channel: ch,
-        preRoll: [],
-        preRollSamples: 0,
-        activeChunks: [],
-        activeSamples: 0,
-        speaking: false,
-        startMs: 0,
-        lastVoiceMs: 0,
-        lastInterimAt: 0,
-        interimBusy: false,
-        prevRawInterim: '',
-        confirmedPrefix: '',
-      };
+      this.httpTracks[ch] = this.createHttpTrackState(ch);
     }
   }
 
@@ -210,11 +253,14 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
       channel,
       ws: null,
       ready: false,
+      draining: false,
       accumText: '',
       utteranceStartMs: 0,
       lastTimestampMs: 0,
       staging: [],
       stagingSamples: 0,
+      hasPendingAudio: false,
+      lastAudioSentAt: Date.now(),
     };
     this.wsTracks[channel] = track;
 
@@ -232,7 +278,7 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
 
       ws.onopen = () => {
         clearTimeout(timer);
-        if (this.stopped) {
+        if (this.stopped || !this.acceptingPcm) {
           ws.close();
           if (!settled) {
             settled = true;
@@ -241,6 +287,7 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
           return;
         }
         track.ready = true;
+        track.lastAudioSentAt = Date.now();
         ws.send(
           JSON.stringify({
             type: 'session.update',
@@ -267,28 +314,44 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
       };
 
       ws.onmessage = (ev) => {
-        if (this.stopped || !track.ready || this.wsTracks[channel] !== track) return;
+        if (this.stopped) return;
+        if (!track.draining && (!track.ready || this.wsTracks[channel] !== track)) return;
         const parsed = parseQwenAsrWsMessage(String(ev.data));
         if (parsed.kind === 'ignore') return;
-        const endMs = Math.max(track.utteranceStartMs + 200, track.lastTimestampMs);
         if (parsed.kind === 'interim') {
+          if (track.utteranceStartMs === 0) {
+            track.utteranceStartMs = Math.max(0, track.lastTimestampMs - 300);
+          }
           track.accumText = parsed.incremental
             ? `${track.accumText}${parsed.text}`
             : parsed.text;
-          this.opts.callbacks.onInterim(channel, track.accumText);
+          if (!track.draining) {
+            this.opts.callbacks.onInterim(channel, track.accumText);
+          }
         } else {
-          const finalText = parsed.text || track.accumText;
+          const finalText = (parsed.text || track.accumText).trim();
+          const startMs =
+            track.utteranceStartMs > 0
+              ? track.utteranceStartMs
+              : Math.max(0, track.lastTimestampMs - 500);
+          const endMs = Math.max(startMs + 200, track.lastTimestampMs);
           track.accumText = '';
+          track.utteranceStartMs = 0;
+          track.hasPendingAudio = false;
           this.opts.callbacks.onInterim(channel, '');
           if (finalText) {
-            this.opts.callbacks.onFinal(channel, finalText, track.utteranceStartMs, endMs);
+            this.opts.callbacks.onFinal(channel, finalText, startMs, endMs);
           }
-          track.utteranceStartMs = 0;
+          track.onDrainFinal?.();
         }
       };
 
       ws.onerror = () => {
         clearTimeout(timer);
+        if (track.draining) {
+          track.onDrainFinal?.();
+          return;
+        }
         if (!track.ready) {
           if (!settled) {
             settled = true;
@@ -305,12 +368,17 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
 
       ws.onclose = () => {
         clearTimeout(timer);
+        if (track.draining) {
+          track.ready = false;
+          track.onDrainFinal?.();
+          return;
+        }
         const wasReady = track.ready;
         track.ready = false;
         if (!settled) {
           settled = true;
           reject(new Error(`Qwen-ASR WebSocket (${channel}) 连接已关闭`));
-        } else if (wasReady && !this.stopped) {
+        } else if (wasReady && !this.stopped && this.acceptingPcm) {
           this.opts.callbacks.onFallback?.(
             channel,
             `Qwen-ASR 流式通道 (${channel}) 意外断开，已切换为切片识别`,
@@ -320,8 +388,96 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
     });
   }
 
+  private flushWsStaging(track: WsTrackState): boolean {
+    if (track.stagingSamples <= 0 || !track.ws || track.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    const merged = concatFloat32(track.staging);
+    track.staging = [];
+    track.stagingSamples = 0;
+    const pcm16 = float32ToPcm16Bytes(merged);
+    try {
+      track.ws.send(
+        JSON.stringify({
+          type: 'input_audio_buffer.append',
+          audio: uint8ArrayToBase64(pcm16),
+        }),
+      );
+      track.lastAudioSentAt = Date.now();
+      track.hasPendingAudio = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async closeWsTrackGracefully(channel: 'mic' | 'sys', track: WsTrackState): Promise<void> {
+    if (track.draining) return;
+    track.draining = true;
+    track.ready = false;
+
+    const ws = track.ws;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      this.flushWsStaging(track);
+      const shouldWaitFinal = track.hasPendingAudio || track.accumText.trim().length > 0;
+      try {
+        ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
+      } catch {
+        // ignore commit send failure
+      }
+      if (shouldWaitFinal) {
+        await new Promise<void>((resolve) => {
+          let finished = false;
+          const finish = () => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            track.onDrainFinal = undefined;
+            resolve();
+          };
+          const timer = setTimeout(finish, WS_DRAIN_TIMEOUT_MS);
+          track.onDrainFinal = finish;
+        });
+      }
+    }
+
+    // 超时或连接提前关闭时，若仍有未定稿的累计文本，兜底输出避免丢尾句
+    const fallbackText = track.accumText.trim();
+    if (fallbackText) {
+      const startMs =
+        track.utteranceStartMs > 0
+          ? track.utteranceStartMs
+          : Math.max(0, track.lastTimestampMs - 500);
+      const endMs = Math.max(startMs + 200, track.lastTimestampMs);
+      track.accumText = '';
+      track.utteranceStartMs = 0;
+      this.opts.callbacks.onFinal(channel, fallbackText, startMs, endMs);
+    }
+
+    this.opts.callbacks.onInterim(channel, '');
+    track.draining = false;
+    track.hasPendingAudio = false;
+    track.onDrainFinal = undefined;
+    if (this.wsTracks[channel] === track) {
+      delete this.wsTracks[channel];
+    }
+    if (ws) {
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   setEchoGateEnabled(enabled: boolean): void {
     this.echoGateEnabled = enabled;
+    if (!enabled) {
+      this.recentSysRms = 0;
+    }
   }
 
   private createHttpTrackState(channel: 'mic' | 'sys'): HttpTrackState {
@@ -338,11 +494,12 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
       interimBusy: false,
       prevRawInterim: '',
       confirmedPrefix: '',
+      consecutiveErrors: 0,
     };
   }
 
   async setCaptureChannels(captureMic: boolean, captureSystem: boolean): Promise<void> {
-    if (this.stopped) return;
+    if (this.stopped || !this.acceptingPcm) return;
     this.opts.captureMic = captureMic;
     this.opts.captureSystem = captureSystem;
     const desired: Record<'mic' | 'sys', boolean> = { mic: captureMic, sys: captureSystem };
@@ -352,22 +509,7 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
       if (this.isWsMode) {
         const existing = this.wsTracks[ch];
         if (!want && existing) {
-          existing.ready = false;
-          delete this.wsTracks[ch];
-          this.opts.callbacks.onInterim(ch, '');
-          try {
-            if (existing.ws) {
-              existing.ws.onmessage = null;
-              existing.ws.onerror = null;
-              existing.ws.onclose = null;
-              if (existing.ws.readyState === WebSocket.OPEN) {
-                existing.ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
-              }
-              existing.ws.close();
-            }
-          } catch {
-            // ignore
-          }
+          await this.closeWsTrackGracefully(ch, existing);
         } else if (want && !existing?.ready) {
           await this.openWsTrack(ch).catch(() => {
             // 轨连接失败时交由 VAD 切片识别兜底
@@ -404,26 +546,38 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
   }
 
   isTrackActive(channel: 'mic' | 'sys'): boolean {
-    if (this.stopped) return false;
+    if (this.stopped || !this.acceptingPcm) return false;
     if (this.isWsMode) {
-      return Boolean(this.wsTracks[channel]?.ready);
+      const track = this.wsTracks[channel];
+      return Boolean(track?.ready && !track.draining);
     }
     return Boolean(this.httpTracks[channel]);
   }
 
   pushPcm(micSamples: Float32Array, sysSamples: Float32Array, timestampMs: number): void {
-    if (this.stopped || this.paused) return;
+    if (!this.acceptingPcm || this.stopped || this.paused) return;
 
+    let sysRms = 0;
     if (sysSamples.length > 0) {
-      const sysRms = computeRms(sysSamples);
+      sysRms = computeRms(sysSamples);
       this.recentSysRms = Math.max(sysRms, this.recentSysRms * 0.88);
     } else {
       this.recentSysRms *= 0.88;
     }
 
     if (this.isWsMode) {
-      if (micSamples.length > 0) this.pushWsSamples('mic', micSamples, timestampMs);
-      if (sysSamples.length > 0) this.pushWsSamples('sys', sysSamples, timestampMs);
+      if (micSamples.length > 0) {
+        const micRms = computeRms(micSamples);
+        const echoBlocked =
+          this.echoGateEnabled &&
+          this.recentSysRms > 0.015 &&
+          micRms < this.recentSysRms * 0.45;
+        const effectiveMic = echoBlocked ? new Float32Array(micSamples.length) : micSamples;
+        this.pushWsSamples('mic', effectiveMic, echoBlocked ? 0 : micRms, timestampMs);
+      }
+      if (sysSamples.length > 0) {
+        this.pushWsSamples('sys', sysSamples, sysRms, timestampMs);
+      }
       return;
     }
 
@@ -435,26 +589,24 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
     }
   }
 
-  private pushWsSamples(channel: 'mic' | 'sys', samples: Float32Array, timestampMs: number): void {
+  private pushWsSamples(
+    channel: 'mic' | 'sys',
+    samples: Float32Array,
+    rms: number,
+    timestampMs: number,
+  ): void {
     const track = this.wsTracks[channel];
-    if (!track || !track.ready || !track.ws || track.ws.readyState !== WebSocket.OPEN) return;
+    if (!track || !track.ready || track.draining || !track.ws || track.ws.readyState !== WebSocket.OPEN) return;
     track.lastTimestampMs = Math.max(track.lastTimestampMs, timestampMs);
-    if (track.utteranceStartMs === 0) {
+    const speechThreshold = channel === 'sys' ? 0.0055 : SPEECH_RMS_THRESHOLD;
+    // 仅在检测到有效人声过阈时锁定起止时间戳，禁止在首帧静音锁死导致畸变
+    if (rms >= speechThreshold && track.utteranceStartMs === 0) {
       track.utteranceStartMs = Math.max(0, timestampMs - 100);
     }
     track.staging.push(samples.slice());
     track.stagingSamples += samples.length;
     if (track.stagingSamples >= 1600) {
-      const merged = concatFloat32(track.staging);
-      track.staging = [];
-      track.stagingSamples = 0;
-      const pcm16 = float32ToPcm16Bytes(merged);
-      track.ws.send(
-        JSON.stringify({
-          type: 'input_audio_buffer.append',
-          audio: uint8ArrayToBase64(pcm16),
-        }),
-      );
+      this.flushWsStaging(track);
     }
   }
 
@@ -569,6 +721,10 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
     try {
       while (this.finalQueue.length > 0) {
         const job = this.finalQueue.shift()!;
+        // 非停录阶段若该轨道已降级销毁，跳过后续积压任务交由外层切片链处理
+        if (this.acceptingPcm && !this.httpTracks[job.channel]) {
+          continue;
+        }
         try {
           const wav = encodeMono16kWav(job.samples, SAMPLE_RATE);
           const res = await transcribeAudioChunk(
@@ -581,6 +737,10 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
             },
             this.opts.bridge,
           );
+          const activeTrack = this.httpTracks[job.channel];
+          if (activeTrack) {
+            activeTrack.consecutiveErrors = 0;
+          }
           this.opts.callbacks.onInterim(job.channel, '');
           if (res.text.trim()) {
             this.opts.callbacks.onFinal(
@@ -594,10 +754,27 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
           }
         } catch (err) {
           this.opts.callbacks.onInterim(job.channel, '');
-          this.opts.callbacks.onFallback?.(
-            job.channel,
-            `Qwen-ASR 流式识别失败：${err instanceof Error ? err.message : String(err)}`,
-          );
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const activeTrack = this.httpTracks[job.channel];
+          if (activeTrack) {
+            activeTrack.consecutiveErrors += 1;
+            if (activeTrack.consecutiveErrors >= MAX_CONSECUTIVE_HTTP_ERRORS) {
+              delete this.httpTracks[job.channel];
+              this.opts.callbacks.onFallback?.(
+                job.channel,
+                `Qwen-ASR 流式识别连续失败（${errMsg}），已切换为切片识别`,
+              );
+            } else {
+              this.opts.callbacks.onStatus?.(
+                `Qwen-ASR 流式识别异常（${errMsg}），若持续失败将自动切换切片识别`,
+              );
+            }
+          } else if (this.acceptingPcm) {
+            this.opts.callbacks.onFallback?.(
+              job.channel,
+              `Qwen-ASR 流式识别失败：${errMsg}`,
+            );
+          }
         }
       }
     } finally {
@@ -606,37 +783,41 @@ export class QwenAsrStreamSession implements ActiveSttStreamSession {
   }
 
   async stop(): Promise<void> {
-    // 先把已说出的尾句压入定稿队列，再标记 stopped 阻止新音频进入
+    if (this.stopped) return;
+    if (this.stopPromise) return await this.stopPromise;
+
+    // 立刻停喂新帧，但先排空 HTTP 尾句与 WS 剩余采样/定稿回调后再彻底置 stopped = true
+    this.acceptingPcm = false;
+    this.clearWsKeepalive();
+
     for (const track of Object.values(this.httpTracks)) {
       if (track && track.speaking && track.activeSamples >= MIN_FINAL_SAMPLES) {
         this.finalizeHttpTrack(track, track.lastVoiceMs + 100);
       }
     }
-    this.stopped = true;
-    // 等待排队的尾句转写完成（最长等待 6 秒，避免停录丢最后一句）
-    if (this.finalRunning || this.finalQueue.length > 0) {
-      const deadline = Date.now() + 6000;
-      while ((this.finalRunning || this.finalQueue.length > 0) && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    }
-    for (const track of Object.values(this.wsTracks)) {
-      if (track?.ws) {
-        track.ready = false;
-        track.ws.onmessage = null;
-        track.ws.onerror = null;
-        track.ws.onclose = null;
-        try {
-          if (track.ws.readyState === WebSocket.OPEN) {
-            track.ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
-          }
-          track.ws.close();
-        } catch {
-          // ignore
+
+    this.stopPromise = (async () => {
+      // 等待排队的 HTTP 尾句转写完成（最长等待 6 秒，避免停录丢最后一句）
+      if (this.finalRunning || this.finalQueue.length > 0) {
+        const deadline = Date.now() + 6000;
+        while ((this.finalRunning || this.finalQueue.length > 0) && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 40));
         }
       }
-    }
-    this.wsTracks = {};
-    this.httpTracks = {};
+
+      // WS 模式先冲刷 staging + commit 并等待 transcription.completed（超时 2500ms 兜底 accumText）
+      const wsEntries = Object.entries(this.wsTracks).filter(
+        (entry): entry is ['mic' | 'sys', WsTrackState] => Boolean(entry[1]),
+      );
+      await Promise.all(
+        wsEntries.map(([ch, track]) => this.closeWsTrackGracefully(ch, track)),
+      );
+
+      this.stopped = true;
+      this.wsTracks = {};
+      this.httpTracks = {};
+    })();
+
+    await this.stopPromise;
   }
 }

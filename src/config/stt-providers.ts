@@ -85,7 +85,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     requiresKey: false,
     requiresModel: false,
     supportsModelDiscovery: true,
-    supportsStreaming: false,
+    supportsStreaming: true,
     fields: [
       { key: 'model', label: '量化模型', placeholder: '如 ggml-base-q5_1' },
     ],
@@ -132,7 +132,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     requiresKey: true,
     requiresModel: true,
     supportsModelDiscovery: true,
-    supportsStreaming: true,
+    supportsStreaming: false,
     docsUrl: 'https://platform.openai.com/api-keys',
     fields: [
       { key: 'apiKey', label: 'API Key', placeholder: 'sk-...', secret: true },
@@ -167,7 +167,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     requiresKey: true,
     requiresModel: true,
     supportsModelDiscovery: true,
-    supportsStreaming: true,
+    supportsStreaming: false,
     docsUrl: 'https://console.x.ai/',
     fields: [
       { key: 'apiKey', label: 'API Key', placeholder: 'xai-...', secret: true },
@@ -185,7 +185,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     requiresKey: true,
     requiresModel: true,
     supportsModelDiscovery: true,
-    supportsStreaming: true,
+    supportsStreaming: false,
     docsUrl: 'https://elevenlabs.io/app/settings/api-keys',
     fields: [
       { key: 'apiKey', label: 'API Key', placeholder: 'xi_...', secret: true },
@@ -202,7 +202,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     requiresKey: true,
     requiresModel: true,
     supportsModelDiscovery: true,
-    supportsStreaming: true,
+    supportsStreaming: false,
     docsUrl: 'https://console.mistral.ai/api-keys',
     fields: [
       { key: 'apiKey', label: 'API Key', placeholder: 'API Key', secret: true },
@@ -233,7 +233,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     category: 'cloud',
     defaultEndpoint: 'wss://iat-api.xfyun.cn/v2/iat',
     requiresKey: true,
-    supportsStreaming: true,
+    supportsStreaming: false,
     docsUrl: 'https://console.xfyun.cn/services/iat',
     fields: [
       { key: 'appId', label: 'APPID', placeholder: '开放平台 APPID' },
@@ -248,7 +248,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     category: 'cloud',
     defaultEndpoint: 'https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash',
     requiresKey: true,
-    supportsStreaming: true,
+    supportsStreaming: false,
     docsUrl: 'https://console.volcengine.com/speech/app',
     fields: [
       { key: 'appId', label: 'App ID', placeholder: '火山引擎 App ID' },
@@ -263,7 +263,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     category: 'cloud',
     defaultEndpoint: 'https://asr.tencentcloudapi.com',
     requiresKey: true,
-    supportsStreaming: true,
+    supportsStreaming: false,
     docsUrl: 'https://console.cloud.tencent.com/cam/capi',
     fields: [
       { key: 'appId', label: 'SecretId', placeholder: 'SecretId' },
@@ -281,7 +281,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     requiresKey: true,
     requiresModel: true,
     supportsModelDiscovery: true,
-    supportsStreaming: true,
+    supportsStreaming: false,
     docsUrl: 'https://bailian.console.aliyun.com/?apiKey=1',
     fields: [
       { key: 'apiKey', label: 'API Key', placeholder: 'sk-...', secret: true },

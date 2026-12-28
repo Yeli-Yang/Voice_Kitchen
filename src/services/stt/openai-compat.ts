@@ -1,6 +1,7 @@
 import { getLanguageOption } from '../../config/languages';
 import { getSttProviderMeta } from '../../config/stt-providers';
 import { formatHttpProviderError } from '../../utils/http-error';
+import { safeParseJson } from '../../utils/json';
 import { uint8ArrayToBase64 } from '../audio/wav-encoder';
 import type { PlatformBridge } from '../platform/platform-bridge';
 import type { SttTranscribeOptions, SttTranscribeResult } from './types';
@@ -56,6 +57,11 @@ export async function transcribeWithRestMultipart(
   if (!url) {
     throw new Error(`${meta.name} 缺少 Endpoint`);
   }
+  if (/^wss?:\/\//i.test(url)) {
+    throw new Error(
+      `${meta.name} 当前配置为 WebSocket 流式端点，暂不支持离线 HTTP 切片转写；请改用 HTTP(S) 端点或在 Fallback 链中添加 HTTP STT 服务商。`,
+    );
+  }
 
   const modelName = config.model.trim() || (meta.requiresModel ? '' : meta.defaultModel || 'whisper-1');
   if (!modelName) {
@@ -86,7 +92,10 @@ export async function transcribeWithRestMultipart(
     if (!resp.ok) {
       throw new Error(formatHttpProviderError(meta.name, resp.status, resp.bodyText));
     }
-    const json = JSON.parse(resp.bodyText) as { text?: string; words?: Array<{ speaker_id?: string }> };
+    const json = safeParseJson<{ text?: string; words?: Array<{ speaker_id?: string }> }>(
+      meta.name,
+      resp.bodyText,
+    );
     return {
       text: (json.text || '').trim(),
       speakerId: json.words?.[0]?.speaker_id,
@@ -117,7 +126,7 @@ export async function transcribeWithRestMultipart(
     if (!resp.ok) {
       throw new Error(formatHttpProviderError(meta.name, resp.status, resp.bodyText));
     }
-    const json = JSON.parse(resp.bodyText) as { text?: string };
+    const json = safeParseJson<{ text?: string }>(meta.name, resp.bodyText);
     return {
       text: (json.text || '').trim(),
       speakerId: extractSpeakerIdFromJson(json),
@@ -163,7 +172,7 @@ export async function transcribeWithRestMultipart(
     throw new Error(formatHttpProviderError(meta.name, resp.status, resp.bodyText));
   }
 
-  const json = JSON.parse(resp.bodyText) as { text?: string };
+  const json = safeParseJson<{ text?: string }>(meta.name, resp.bodyText);
   return {
     text: (json.text || '').trim(),
     speakerId: extractSpeakerIdFromJson(json),

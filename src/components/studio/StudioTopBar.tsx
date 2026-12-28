@@ -199,7 +199,9 @@ export function StudioTopBar({
       {/* 能力模式透明提示条（移动端已在顶部胶囊呈现，小屏隐藏以释放字幕区空间） */}
       <div className="hidden sm:flex vk-text-secondary items-center justify-between gap-2 px-1 text-xs">
         <span className="truncate">当前模式：{caps.modeLabel}</span>
-        {isDesktop && <span className="shrink-0">快捷键：{globalShortcut}</span>}
+        {isDesktop && globalShortcut.trim() && (
+          <span className="shrink-0">快捷键：{globalShortcut}</span>
+        )}
       </div>
     </>
   );

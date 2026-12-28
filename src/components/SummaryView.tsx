@@ -27,6 +27,12 @@ import {
   exportSessionSummaryPdf,
   persistSessionById,
 } from '../services/export/session-export';
+import {
+  ensureKeyframesReferencedInMarkdown,
+  exportSessionSummaryHtml,
+  loadKeyframeDataUrls,
+  resolveKeyframePlaceholdersInMarkdown,
+} from '../services/export/keyframe-report';
 import { formatTimestamp } from '../utils/time';
 import { getPlatformBridge } from '../services/platform';
 import { renderSafeMarkdown } from '../services/security/sanitize';
@@ -77,6 +83,7 @@ export function SummaryView() {
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false);
+  const [keyframeDataUrls, setKeyframeDataUrls] = useState<Record<string, string>>({});
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
@@ -190,7 +197,6 @@ export function SummaryView() {
         sessionId: activeSession.id,
         templateId: activeTemplate.id,
         targetLanguage,
-        preferMultimodal: false,
         enableWebSearch,
       });
     } catch (err) {
@@ -213,10 +219,36 @@ export function SummaryView() {
         activeSession.summaryTemplateId
       : null);
   const displayError = localError || summarizingError;
-  const renderedSummaryHtml = useMemo(
-    () => (activeSession?.summaryMarkdown ? renderSafeMarkdown(activeSession.summaryMarkdown) : ''),
-    [activeSession?.summaryMarkdown],
-  );
+  const activeKeyframesKey = (activeSession?.keyframes ?? [])
+    .map((k) => `${k.id}:${k.imagePath}`)
+    .join('|');
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeSession?.keyframes?.length) {
+      setKeyframeDataUrls({});
+      return;
+    }
+    void loadKeyframeDataUrls(activeSession.keyframes, bridge).then((urls) => {
+      if (!cancelled) setKeyframeDataUrls(urls);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSession?.id, activeKeyframesKey, bridge]);
+
+  const renderedSummaryHtml = useMemo(() => {
+    if (!activeSession?.summaryMarkdown) return '';
+    const withAll = ensureKeyframesReferencedInMarkdown(
+      activeSession.summaryMarkdown,
+      activeSession.keyframes,
+    );
+    const resolved = resolveKeyframePlaceholdersInMarkdown(
+      withAll,
+      activeSession.keyframes,
+      keyframeDataUrls,
+    );
+    return renderSafeMarkdown(resolved);
+  }, [activeSession?.summaryMarkdown, activeSession?.keyframes, keyframeDataUrls]);
 
   const isFinalizingCurrent = Boolean(
     activeSession && finalizingSessionIds.includes(activeSession.id),
@@ -338,7 +370,7 @@ export function SummaryView() {
         <div className="flex-1 overflow-y-auto space-y-2 pr-1">
           {filteredSessions.length === 0 ? (
             <div className="text-center py-8 text-xs space-y-2" style={{ color: 'var(--vk-text-tertiary)' }}>
-              <div>{sessions.length === 0 ? '暂无录音，请先在「录音室」开始录制。' : '未找到匹配的录音会话'}</div>
+              <div>{sessions.length === 0 ? '暂无录音，请先在「录音」开始录制。' : '未找到匹配的录音会话'}</div>
               {sessions.length === 0 && (
                 <button
                   type="button"
@@ -346,7 +378,7 @@ export function SummaryView() {
                   className="vk-pressable px-3 py-1 rounded-xl text-xs font-semibold text-white"
                   style={{ background: 'var(--vk-accent)' }}
                 >
-                  前往录音室
+                  前往录音
                 </button>
               )}
             </div>
@@ -489,12 +521,12 @@ export function SummaryView() {
                 {aiDisplay.status === 'disabled' ? (
                   <span className="inline-flex items-center gap-1">
                     <FileText className="w-3.5 h-3.5" style={{ color: 'var(--vk-orange)' }} />
-                    Model 总开关已停用，请前往「服务与配置 → Model」开启
+                    大模型总开关已停用，请前往「服务配置 → 大模型」开启
                   </span>
                 ) : !caps.aiReady ? (
                   <span className="inline-flex items-center gap-1">
                     <FileText className="w-3.5 h-3.5" style={{ color: 'var(--vk-text-tertiary)' }} />
-                    尚未配置 Model，请前往「服务与配置 → Model」完成设置
+                    尚未配置大模型，请前往「服务配置 → 大模型」完成设置
                   </span>
                 ) : isMcpOnly ? (
                   <span className="inline-flex items-center gap-1">
@@ -518,7 +550,7 @@ export function SummaryView() {
               </p>
             </div>
 
-            <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto shrink-0">
+            <div className="grid grid-cols-3 sm:flex items-center gap-1.5 sm:gap-2 w-full sm:w-auto shrink-0">
               <button
                 type="button"
                 disabled={!activeSession?.summaryMarkdown}
@@ -532,13 +564,13 @@ export function SummaryView() {
                     })
                     .catch(() => {});
                 }}
-                className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center justify-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
+                className="vk-pressable px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-medium border inline-flex items-center justify-center gap-1 sm:gap-1.5 disabled:opacity-40 whitespace-nowrap"
                 style={{ borderColor: 'var(--vk-border)' }}
               >
                 {copiedSummary ? (
-                  <Check className="w-3.5 h-3.5" style={{ color: 'var(--vk-green)' }} />
+                  <Check className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vk-green)' }} />
                 ) : (
-                  <Copy className="w-3.5 h-3.5" />
+                  <Copy className="w-3.5 h-3.5 shrink-0" />
                 )}
                 {copiedSummary ? '已复制' : '复制'}
               </button>
@@ -546,12 +578,36 @@ export function SummaryView() {
               <button
                 type="button"
                 disabled={!activeSession?.summaryMarkdown}
-                onClick={() => activeSession && exportSessionSummaryPdf(activeSession)}
-                className="vk-pressable px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center gap-1.5 disabled:opacity-40 whitespace-nowrap"
+                onClick={() => {
+                  if (!activeSession?.summaryMarkdown) return;
+                  void exportSessionSummaryHtml(activeSession, bridge).catch((err) => {
+                    setLocalError(err instanceof Error ? err.message : '导出图文 HTML 失败');
+                  });
+                }}
+                className="vk-pressable px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center gap-1 sm:gap-1.5 disabled:opacity-40 whitespace-nowrap"
+                style={{ borderColor: 'var(--vk-indigo)', color: 'var(--vk-indigo)' }}
+                title="导出内嵌 Base64 关键帧截图的独立 HTML 报告（可直接浏览器演示或粘贴至邮件）"
+              >
+                <FileDown className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                <span className="sm:hidden">图文 HTML</span>
+                <span className="hidden sm:inline">导出图文 HTML</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!activeSession?.summaryMarkdown}
+                onClick={() => {
+                  if (!activeSession) return;
+                  void exportSessionSummaryPdf(activeSession, bridge).catch((err) => {
+                    setLocalError(err instanceof Error ? err.message : '导出 PDF 失败');
+                  });
+                }}
+                className="vk-pressable px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center gap-1 sm:gap-1.5 disabled:opacity-40 whitespace-nowrap"
                 style={{ borderColor: 'var(--vk-border)' }}
               >
-                <FileDown className="w-4 h-4" />
-                导出 PDF
+                <FileDown className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                <span className="sm:hidden">PDF</span>
+                <span className="hidden sm:inline">导出 PDF</span>
               </button>
             </div>
           </div>
@@ -754,14 +810,14 @@ export function SummaryView() {
               className="h-full flex flex-col items-center justify-center gap-3 text-sm"
               style={{ color: 'var(--vk-text-tertiary)' }}
             >
-              <span>请先在「录音室」录制一段音频，或在左侧会话列表中选择历史录音。</span>
+              <span>请先在「录音」录制一段音频，或在左侧会话列表中选择历史录音。</span>
               <button
                 type="button"
                 onClick={() => setActiveTab('studio')}
                 className="vk-pressable px-4 py-1.5 rounded-xl text-xs font-semibold text-white"
                 style={{ background: 'var(--vk-accent)' }}
               >
-                前往录音室开始录制
+                前往录音开始录制
               </button>
             </div>
           ) : !activeSession.summaryMarkdown ? (
@@ -777,10 +833,10 @@ export function SummaryView() {
                     : !activeTemplate
                       ? '当前没有可用模板，请先前往「模板管理」新建或恢复默认模板。'
                       : aiDisplay.status === 'disabled'
-                        ? 'Model 总开关已停用，请先前往「服务与配置 → Model」开启。'
+                        ? '大模型总开关已停用，请先前往「服务配置 → 大模型」开启。'
                         : hasHttpModel
                           ? '在上方选择目标语言与模板后，点击「生成 AI 总结」即可。'
-                          : '尚未配置 Model 服务，请前往「服务与配置 → Model」填写 API Key 或选择可用模型。'}
+                          : '尚未配置大模型服务，请前往「服务配置 → 大模型」填写 API Key 或选择可用模型。'}
               </p>
             </div>
           ) : (

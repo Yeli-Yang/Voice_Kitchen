@@ -1,4 +1,5 @@
 import type { AiProviderId, WebSearchCitation } from '../../types/domain';
+import { safeParseJson } from '../../utils/json';
 import { deduplicateCitations } from './web-search';
 
 export interface AiCompletionResult {
@@ -8,7 +9,7 @@ export interface AiCompletionResult {
 }
 
 export function parseOpenAiResponsesOutput(rawText: string): AiCompletionResult {
-  const json = JSON.parse(rawText) as {
+  const json = safeParseJson<{
     status?: string;
     output_text?: string;
     output?: Array<{
@@ -23,7 +24,7 @@ export function parseOpenAiResponsesOutput(rawText: string): AiCompletionResult 
         }>;
       }>;
     }>;
-  };
+  }>('OpenAI Responses', rawText);
 
   const parts: string[] = [];
   const citations: WebSearchCitation[] = [];
@@ -119,11 +120,36 @@ export function extractClaudeTextAndCitations(json: {
   };
 }
 
+const PROMPT_FENCE_TAG_RE = /<\/?(?:transcript_data|glossary_data|recent_context)\b[^>]*>/gi;
+
 /**
- * 兜底剥离部分推理模型（如本地 Ollama / 第三方中转）可能在正文中夹带的 <think>...</think> 思考段。
+ * 为不可信外部数据（转写稿、上下文、术语表）添加 XML 数据围栏，并转义同名闭合标签以防 Prompt Injection 逃逸。
  */
-export function stripThinkingTags(raw: string): string {
-  return raw.replace(/<think>[\s\S]*?<\/think>\s*/gi, '').trim();
+export function wrapXmlDataFence(tag: string, content: string): string {
+  const targetTagRe = new RegExp(`</?${tag}\\b[^>]*>`, 'gi');
+  const safe = content
+    .replace(PROMPT_FENCE_TAG_RE, '[filtered]')
+    .replace(targetTagRe, '[filtered]');
+  return `<${tag}>\n${safe}\n</${tag}>`;
+}
+
+const CLOSED_THINKING_TAG_RE = /<(think|thought|reasoning)\b[^>]*>[\s\S]*?<\/\1>\s*/gi;
+const UNCLOSED_THINKING_TAG_RE = /<(think|thought|reasoning)\b[^>]*>[\s\S]*$/i;
+const TRAILING_PARTIAL_THINK_OPEN_RE =
+  /<(?:t(?:h(?:i(?:n(?:k)?)?|o(?:u(?:g(?:h(?:t)?)?)?)?)?)?|r(?:e(?:a(?:s(?:o(?:n(?:i(?:n(?:g)?)?)?)?)?)?)?)?)?$/i;
+
+/**
+ * 兜底剥离部分推理模型（如本地 Ollama / 第三方中转）可能在正文中夹带的 <think>/<thought>/<reasoning> 思考段。
+ * 在流式阶段（options.streaming = true）同时截断尚未闭合的思考段与尾端半截开标签，避免思维链泄露到实时字幕。
+ */
+export function stripThinkingTags(raw: string, options?: { streaming?: boolean }): string {
+  let cleaned = raw.replace(CLOSED_THINKING_TAG_RE, '');
+  if (options?.streaming) {
+    cleaned = cleaned
+      .replace(UNCLOSED_THINKING_TAG_RE, '')
+      .replace(TRAILING_PARTIAL_THINK_OPEN_RE, '');
+  }
+  return cleaned.trim();
 }
 
 /**
@@ -213,39 +239,112 @@ export function deriveOpenAiResponsesUrl(chatUrl: string): string {
   return /\/v\d+$/i.test(clean) ? `${clean}/responses` : `${clean}/v1/responses`;
 }
 
+interface SseAnnotationLike {
+  type?: string;
+  url_citation?: { url?: string; title?: string };
+  url?: string;
+  title?: string;
+}
+
+interface SseChunkLike {
+  citations?: string[];
+  search_info?: {
+    search_results?: Array<{ url?: string; title?: string }>;
+  };
+  choices?: Array<{
+    finish_reason?: string | null;
+    delta?: {
+      content?: string;
+      annotations?: SseAnnotationLike[];
+    };
+    message?: {
+      content?: string;
+      annotations?: SseAnnotationLike[];
+    };
+  }>;
+}
+
+function collectAnnotations(
+  annotations: SseAnnotationLike[] | undefined,
+  out: WebSearchCitation[],
+): void {
+  if (!Array.isArray(annotations)) return;
+  for (const ann of annotations) {
+    const uc = ann.url_citation;
+    const url = uc?.url ?? ann.url;
+    const title = uc?.title ?? ann.title;
+    if (url) {
+      out.push({ title: title || url, url });
+    }
+  }
+}
+
 /**
- * 解析标准 JSON 或 DashScope Qwen-Omni 等 SSE 流式 Chat Completions 响应。
+ * 解析标准 JSON 或 DashScope Qwen-Omni 等 SSE 流式 Chat Completions 响应，
+ * 完整保留引用来源、长度截断标志并剥离思考标签。
  */
-export function parseSseChatContent(raw: string): string {
+export function parseSseChatCompletion(
+  raw: string,
+  providerName = 'AI 服务',
+): AiCompletionResult {
   const trimmed = raw.trim();
-  if (!trimmed) return '';
+  if (!trimmed) {
+    return { text: '', citations: [], truncated: false };
+  }
 
   if (trimmed.startsWith('data:') || trimmed.includes('\ndata:')) {
     let combined = '';
+    let lastFinishReason = '';
+    const rawCitations: WebSearchCitation[] = [];
     for (const line of trimmed.split(/\r?\n/)) {
       const clean = line.trim();
       if (!clean.startsWith('data:')) continue;
       const dataStr = clean.slice(5).trim();
       if (!dataStr || dataStr === '[DONE]') continue;
       try {
-        const chunk = JSON.parse(dataStr) as {
-          choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
-        };
-        combined +=
-          chunk.choices?.[0]?.delta?.content ??
-          chunk.choices?.[0]?.message?.content ??
-          '';
+        const chunk = JSON.parse(dataStr) as SseChunkLike;
+        const choice = chunk.choices?.[0];
+        if (choice?.finish_reason) {
+          lastFinishReason = choice.finish_reason;
+        }
+        combined += choice?.delta?.content ?? choice?.message?.content ?? '';
+
+        if (Array.isArray(chunk.citations)) {
+          for (const url of chunk.citations) {
+            if (typeof url === 'string' && url) {
+              rawCitations.push({ title: url, url });
+            }
+          }
+        }
+        collectAnnotations(choice?.delta?.annotations, rawCitations);
+        collectAnnotations(choice?.message?.annotations, rawCitations);
+        if (Array.isArray(chunk.search_info?.search_results)) {
+          for (const item of chunk.search_info.search_results) {
+            if (item.url) {
+              rawCitations.push({ title: item.title || item.url, url: item.url });
+            }
+          }
+        }
       } catch {
         // 忽略非 JSON 心跳行
       }
     }
-    return combined.trim();
+    return {
+      text: stripThinkingTags(combined),
+      citations: deduplicateCitations(rawCitations),
+      truncated: lastFinishReason === 'length',
+    };
   }
 
-  const json = JSON.parse(trimmed) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  return (json.choices?.[0]?.message?.content ?? '').trim();
+  const json = safeParseJson<Parameters<typeof extractChatCitations>[0]>(providerName, trimmed);
+  return extractChatCitations(json);
+}
+
+/**
+ * 解析标准 JSON 或 DashScope Qwen-Omni 等 SSE 流式 Chat Completions 响应（向后兼容纯文本返回）。
+ */
+export function parseSseChatContent(raw: string): string {
+  return parseSseChatCompletion(raw).text;
 }
 
 export function parseSummaryTitleTag(rawText: string): { title?: string; body: string } {

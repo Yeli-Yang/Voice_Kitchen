@@ -1,7 +1,9 @@
 pub mod audio;
 pub mod audio_import;
+pub mod integrity;
 pub mod logger;
 pub mod proxy_http;
+pub mod screen_capture;
 pub mod storage;
 pub mod stt_local;
 pub mod updater;
@@ -20,6 +22,7 @@ pub struct AppRuntimeState {
     pub overlay_lock: tokio::sync::Mutex<()>,
     pub audio_manager: Arc<audio::AudioCaptureManager>,
     pub current_shortcut: std::sync::Mutex<String>,
+    pub current_capture_shortcut: std::sync::Mutex<String>,
 }
 
 /// 按需懒创建独立透明悬浮窗，避免冷启动瞬间与主窗口并发初始化双 WebView2 触发 Win11 GPU 合成黑屏。
@@ -94,6 +97,7 @@ async fn set_overlay_visible(
     state: tauri::State<'_, AppRuntimeState>,
     visible: bool,
     expanded: bool,
+    height_override: Option<f64>,
 ) -> Result<(), String> {
     state.overlay_desired_visible.store(visible, Ordering::SeqCst);
     let _guard = state.overlay_lock.lock().await;
@@ -104,14 +108,67 @@ async fn set_overlay_visible(
             let _ = overlay.hide();
             return Ok(());
         }
-        let (w, h) = if expanded { (520.0, 360.0) } else { (520.0, 96.0) };
-        let _ = overlay.set_size(Size::Logical(LogicalSize { width: w, height: h }));
+        let default_h = if expanded { 360.0 } else { 96.0 };
+        let h = height_override.unwrap_or(default_h).clamp(96.0, 640.0);
+        let _ = overlay.set_size(Size::Logical(LogicalSize { width: 520.0, height: h }));
         let _ = overlay.set_always_on_top(true);
         let _ = overlay.emit("vk-overlay-expanded", expanded);
         let _ = overlay.show();
     } else if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.emit("vk-overlay-expanded", false);
         let _ = overlay.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn update_capture_shortcut(
+    app: tauri::AppHandle,
+    state: tauri::State<AppRuntimeState>,
+    shortcut: String,
+) -> Result<(), String> {
+    let gsm = app.global_shortcut();
+    let prev_shortcut = state
+        .current_capture_shortcut
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    let next_trimmed = shortcut.trim().to_string();
+    if next_trimmed == prev_shortcut {
+        return Ok(());
+    }
+
+    if !prev_shortcut.is_empty() {
+        let _ = gsm.unregister(prev_shortcut.as_str());
+    }
+
+    if next_trimmed.is_empty() {
+        if let Ok(mut guard) = state.current_capture_shortcut.lock() {
+            *guard = String::new();
+        }
+        return Ok(());
+    }
+
+    let handle = app.clone();
+    if let Err(err) = gsm.on_shortcut(next_trimmed.as_str(), move |_app, _shortcut, event| {
+        if event.state() == ShortcutState::Pressed {
+            let _ = handle.emit("vk-capture-screen-shortcut", ());
+        }
+    }) {
+        if !prev_shortcut.is_empty() {
+            let rollback_handle = app.clone();
+            let _ = gsm.on_shortcut(prev_shortcut.as_str(), move |_app, _shortcut, event| {
+                if event.state() == ShortcutState::Pressed {
+                    let _ = rollback_handle.emit("vk-capture-screen-shortcut", ());
+                }
+            });
+        }
+        return Err(format!("注册抓屏分析快捷键失败: {err}"));
+    }
+
+    if let Ok(mut guard) = state.current_capture_shortcut.lock() {
+        *guard = next_trimmed;
     }
     Ok(())
 }
@@ -202,6 +259,13 @@ pub fn run() {
             overlay_lock: tokio::sync::Mutex::new(()),
             audio_manager,
             current_shortcut: std::sync::Mutex::new("CommandOrControl+Shift+R".to_string()),
+            current_capture_shortcut: std::sync::Mutex::new(
+                if cfg!(any(target_os = "windows", target_os = "macos")) {
+                    "Alt+A".to_string()
+                } else {
+                    String::new()
+                },
+            ),
         })
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
@@ -337,10 +401,38 @@ pub fn run() {
                 );
             }
 
+            // Windows & macOS：注册默认抓屏分析全局快捷键 Alt+A（macOS 为 Option+A；冲突时优雅降级不崩溃）
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            {
+                let capture_handle = app.handle().clone();
+                if let Err(err) = app.global_shortcut().on_shortcut(
+                    "Alt+A",
+                    move |_app, _shortcut, event| {
+                        if event.state() == ShortcutState::Pressed {
+                            let _ = capture_handle.emit("vk-capture-screen-shortcut", ());
+                        }
+                    },
+                ) {
+                    if let Ok(mut guard) = app.state::<AppRuntimeState>().current_capture_shortcut.lock() {
+                        guard.clear();
+                    }
+                    logger::warn(
+                        "shortcut",
+                        "shortcut.capture_register_failed",
+                        "Failed to register default screen capture shortcut",
+                        Some(serde_json::json!({ "shortcut": "Alt+A", "error": err.to_string() })),
+                    );
+                    let _ = app.emit(
+                        "vk-shortcut-error",
+                        format!("抓屏分析快捷键 Alt+A 被其他程序占用，请在设置中修改或点击界面抓屏按钮: {err}"),
+                    );
+                }
+            }
+
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if window.label() == "main" {
+        .on_window_event(|window, event| match window.label() {
+            "main" => {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     let state = window.state::<AppRuntimeState>();
                     if state.minimize_to_tray.load(Ordering::Relaxed) {
@@ -352,6 +444,23 @@ pub fn run() {
                     }
                 }
             }
+            "snipper" => match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let app_handle = window.app_handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = screen_capture::cleanup_pending_snip_and_restore(&app_handle, true);
+                    });
+                }
+                WindowEvent::Destroyed => {
+                    let _ = screen_capture::cleanup_pending_snip_and_restore(
+                        window.app_handle(),
+                        false,
+                    );
+                }
+                _ => {}
+            },
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             open_external_url,
@@ -360,6 +469,14 @@ pub fn run() {
             minimize_main_window,
             set_overlay_visible,
             update_global_shortcut,
+            update_capture_shortcut,
+            screen_capture::capture_screen_keyframe,
+            screen_capture::start_interactive_snip,
+            screen_capture::get_pending_snip_payload,
+            screen_capture::confirm_interactive_snip,
+            screen_capture::cancel_interactive_snip,
+            screen_capture::read_keyframe_base64,
+            screen_capture::delete_keyframe_file,
             audio::start_audio_capture,
             audio::update_capture_channels,
             audio::pause_audio_capture,
@@ -374,6 +491,7 @@ pub fn run() {
             storage::read_session_summary,
             storage::export_session_wav,
             audio_import::import_audio_file_to_session,
+            storage::read_session_wav_chunk_16k_stereo,
             storage::read_session_wav_16k_stereo_base64,
             storage::read_session_wav_16k_base64,
             storage::delete_session_data,

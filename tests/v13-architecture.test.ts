@@ -692,7 +692,6 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
       opts: {
         providerId: 'deepseek',
         config: {
-          enabled: true,
           apiKey: 'sk-test',
           endpoint: 'https://api.deepseek.com/v1/chat/completions',
           model: 'deepseek-chat',
@@ -834,7 +833,6 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
       isAiConfigComplete(
         'custom-openai',
         {
-          enabled: true,
           apiKey: '',
           endpoint: 'http://192.168.1.50:8000/v1/chat/completions',
           model: 'qwen2.5-32b',
@@ -848,7 +846,6 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
       isAiConfigComplete(
         'custom-openai',
         {
-          enabled: true,
           apiKey: '',
           endpoint: 'https://api.example.com/v1/chat/completions',
           model: 'gpt-4o',
@@ -878,7 +875,6 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
       {
         providerId: 'qwen-omni',
         config: {
-          enabled: true,
           apiKey: 'sk-test',
           endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
           model: 'qwen3-32b',
@@ -900,7 +896,6 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
         opts: {
           providerId: 'deepseek',
           config: {
-            enabled: true,
             apiKey: 'sk-test',
             endpoint: 'https://api.deepseek.com/v1/chat/completions',
             model: 'deepseek-chat',
@@ -1134,7 +1129,6 @@ describe('Decoupled Provider Registry, Multi-Custom Providers & Failover Engine'
       opts: {
         providerId: 'gemini',
         config: {
-          enabled: true,
           customFormat: 'openai',
           apiKey: 'AIzaTestKey123456',
           endpoint: 'https://generativelanguage.googleapis.com/v1beta',

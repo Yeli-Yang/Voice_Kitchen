@@ -6,5 +6,7 @@
   <string>Voice Kitchen 需要访问麦克风以录制我方发言。</string>
   <key>NSAudioCaptureUsageDescription</key>
   <string>Voice Kitchen 需要录制系统音频以采集会议对方声音（无需虚拟声卡）。</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Voice Kitchen 仅在您主动触发「一键抓屏分析」时截取屏幕画面（纯语音录音不需要此权限）。</string>
 </dict>
 </plist>

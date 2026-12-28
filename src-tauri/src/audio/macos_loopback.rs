@@ -8,10 +8,19 @@ pub fn spawn_macos_capture(
     capture_mic: bool,
     capture_system: bool,
 ) -> Result<(), String> {
+    use super::resampler::StatefulResampler;
+    use super::ring_buffer::AudioRingBuffer;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    fn now_ms_u64() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
 
     fn is_mic_active(mgr: &super::AudioCaptureManager, generation: u64, mic_gen: u64) -> bool {
         mgr.running.load(Ordering::Relaxed)
@@ -50,10 +59,12 @@ pub fn spawn_macos_capture(
     }
 
     struct TapCallbackCtx {
-        mgr: Arc<super::AudioCaptureManager>,
-        generation: u64,
+        ring: Arc<AudioRingBuffer>,
+        sample_rate: Arc<AtomicU32>,
+        last_callback_ms: Arc<AtomicU64>,
     }
 
+    // Core Audio 实时 HAL 回调：严禁堆分配、严禁阻塞互斥锁，仅向无锁环形缓冲写入原始单声道 PCM
     extern "C" fn on_tap_audio(
         ctx: *mut std::ffi::c_void,
         mono_samples: *const f32,
@@ -65,8 +76,11 @@ pub fn spawn_macos_capture(
         }
         let state = unsafe { &*(ctx as *const TapCallbackCtx) };
         let slice = unsafe { std::slice::from_raw_parts(mono_samples, count) };
-        let resampled = super::resample_to_16k_mono(slice, sample_rate.max(8000), 1);
-        super::push_captured_samples(&state.mgr, state.generation, false, &resampled);
+        state
+            .sample_rate
+            .store(sample_rate.max(8000), Ordering::Relaxed);
+        state.last_callback_ms.store(now_ms_u64(), Ordering::Relaxed);
+        let _ = state.ring.push_slice(slice);
     }
 
     extern "C" {
@@ -76,6 +90,7 @@ pub fn spawn_macos_capture(
             err_buf: *mut std::os::raw::c_char,
             err_buf_len: usize,
         ) -> *mut VkMacProcessTap;
+        fn vk_macos_tap_take_format_changed(tap: *mut VkMacProcessTap) -> u32;
         fn vk_macos_tap_stop(tap: *mut VkMacProcessTap);
     }
 
@@ -161,9 +176,13 @@ pub fn spawn_macos_capture(
             let mut err_warned = false;
             let mut reconnect_count = 0_u32;
             while is_sys_active(&mgr_sys, generation, sys_gen) {
+                let tap_ring = Arc::new(AudioRingBuffer::with_capacity_pow2(131_072));
+                let tap_rate = Arc::new(AtomicU32::new(48_000));
+                let last_cb_ms = Arc::new(AtomicU64::new(0));
                 let ctx_box = Box::new(TapCallbackCtx {
-                    mgr: mgr_sys.clone(),
-                    generation,
+                    ring: tap_ring.clone(),
+                    sample_rate: tap_rate.clone(),
+                    last_callback_ms: last_cb_ms.clone(),
                 });
                 let ctx_ptr = Box::into_raw(ctx_box);
                 let mut err_buf = [0 as std::os::raw::c_char; 512];
@@ -211,17 +230,53 @@ pub fn spawn_macos_capture(
                     mgr_sys.update_echo_gate_for_output_device(&app_sys, name);
                 }
 
+                let mut resampler = StatefulResampler::new(48_000, super::RECORDING_SAMPLE_RATE);
+                let mut raw_buf = Vec::with_capacity(4096);
+                let mut resampled_buf = Vec::with_capacity(2048);
                 let mut ticks = 0_u32;
+
                 while is_sys_active(&mgr_sys, generation, sys_gen) {
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(25));
+                    raw_buf.clear();
+                    if tap_ring.drain_into(&mut raw_buf) > 0 {
+                        let cur_rate = tap_rate.load(Ordering::Relaxed).max(8000);
+                        if resampler.src_rate() != cur_rate {
+                            resampler = StatefulResampler::new(cur_rate, super::RECORDING_SAMPLE_RATE);
+                        }
+                        resampled_buf.clear();
+                        resampler.process(&raw_buf, &mut resampled_buf);
+                        super::push_captured_samples(&mgr_sys, generation, false, &resampled_buf);
+                    }
+
                     ticks = ticks.wrapping_add(1);
-                    if ticks % 10 == 0 {
+                    if ticks % 40 == 0 {
                         let latest_out = query_default_output_name();
                         if latest_out != last_output_name {
                             last_output_name = latest_out;
                             if let Some(ref name) = last_output_name {
                                 mgr_sys.update_echo_gate_for_output_device(&app_sys, name);
                             }
+                            super::emit_audio_status(
+                                &app_sys,
+                                "检测到 macOS 默认输出设备切换，正在平滑重建系统音频内录…",
+                            );
+                            break;
+                        }
+                        let fmt_changed = unsafe { vk_macos_tap_take_format_changed(tap_ptr) };
+                        if fmt_changed != 0 {
+                            super::emit_audio_status(
+                                &app_sys,
+                                "检测到 macOS 系统音频采样率变更，正在重建内录流…",
+                            );
+                            break;
+                        }
+                        let last_seen = last_cb_ms.load(Ordering::Relaxed);
+                        if last_seen > 0 && now_ms_u64().saturating_sub(last_seen) > 3000 {
+                            super::emit_audio_status(
+                                &app_sys,
+                                "检测到 macOS 系统音频内录流中断，正在自动重连…",
+                            );
+                            break;
                         }
                     }
                 }

@@ -21,6 +21,7 @@ import {
 } from './audio/wav-encoder';
 import { getPlatformBridge } from './platform';
 import type { PlatformAudioChunkEvent } from './platform/platform-bridge';
+import { computeVisionOverlayHeight } from '../utils/overlay-layout';
 import { transcribeAudioChunk } from './stt';
 import { filterSttFillerWords } from './stt/filler-filter';
 import {
@@ -30,7 +31,7 @@ import {
   scheduleLiveRefinement,
   type RefinedRetranslateItem,
 } from './recording/live-refiner';
-import { pushRefinementPcmFrame } from './recording/pcm-ring-buffer';
+import { clearRefinementPcmBuffer, pushRefinementPcmFrame } from './recording/pcm-ring-buffer';
 import { AzureDualStreamSession } from './stt/azure-stream';
 import {
   LocalWhisperStreamSession,
@@ -85,6 +86,15 @@ let pauseResumeInFlight = false;
 let recordingLifecycleGen = 0;
 let channelSwitchInFlight = false;
 let stopRequestedDuringStart = false;
+let pendingStartStopPromise: Promise<void> | null = null;
+let resolvePendingStartStop: (() => void) | null = null;
+
+function settlePendingStartStop(): void {
+  const done = resolvePendingStartStop;
+  resolvePendingStartStop = null;
+  pendingStartStopPromise = null;
+  done?.();
+}
 let limitWarningShown = false;
 let autoStopTriggered = false;
 let currentRecordingSessionId: string | null = null;
@@ -248,12 +258,14 @@ function enqueueRefinedRetranslations(
   const headAi = aiChain[0];
   if (!headAi || headAi.baseId === 'claude-code-mcp') return;
   const session = state.sessions.find((s) => s.id === sessionId);
+  const sourceLanguage = session?.sourceLanguage ?? state.settings.sourceLanguage;
+  const targetLanguage = session?.targetLanguage ?? state.settings.targetLanguage;
   for (const item of items) {
     if (
       shouldSkipTranslation({
         text: item.text,
-        targetLanguage: state.settings.targetLanguage,
-        sourceLanguage: state.settings.sourceLanguage,
+        targetLanguage,
+        sourceLanguage,
       })
     ) {
       const seg = session?.segments.find((s) => s.id === item.segmentId);
@@ -296,6 +308,36 @@ const drainWaiters: Array<() => void> = [];
 const sessionDrainWaiters = new Map<string, Array<() => void>>();
 const finalizingPromises = new Map<string, Promise<void>>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const persistFirstScheduledAt = new Map<string, number>();
+const PERSIST_DEBOUNCE_MS = 1200;
+const PERSIST_MAX_WAIT_MS = 5000;
+
+function clearSessionQueues(sessionId: string): void {
+  const prefix = `${sessionId}:`;
+  for (const [key, timer] of Array.from(translateCoalesceTimers.entries())) {
+    if (!key.startsWith(prefix)) continue;
+    clearTimeout(timer);
+    translateCoalesceTimers.delete(key);
+    translateCoalesceJobs.delete(key);
+  }
+  for (let i = chunkQueue.length - 1; i >= 0; i--) {
+    if (chunkQueue[i].sessionId === sessionId) {
+      chunkQueue.splice(i, 1);
+    }
+  }
+  for (let i = translateQueue.length - 1; i >= 0; i--) {
+    if (translateQueue[i].sessionId === sessionId) {
+      translateQueue.splice(i, 1);
+    }
+  }
+  for (const key of Array.from(lastTranslatedSourceBySeg.keys())) {
+    if (key.startsWith(prefix)) {
+      lastTranslatedSourceBySeg.delete(key);
+    }
+  }
+  useRuntimeStore.getState().clearSessionStreamingTranslations(sessionId);
+  notifyDrainIfIdle(sessionId);
+}
 
 function clearMcpPollTimer(): void {
   if (mcpPollTimer) {
@@ -398,12 +440,21 @@ export async function waitForSessionFinalization(sessionId?: string): Promise<vo
 }
 
 function schedulePersistSession(sessionId: string): void {
+  const now = Date.now();
+  const firstAt = persistFirstScheduledAt.get(sessionId) ?? now;
+  if (!persistFirstScheduledAt.has(sessionId)) {
+    persistFirstScheduledAt.set(sessionId, firstAt);
+  }
+  const remainingMaxWait = Math.max(0, PERSIST_MAX_WAIT_MS - (now - firstAt));
+  const delayMs = Math.min(PERSIST_DEBOUNCE_MS, remainingMaxWait);
+
   const existing = persistTimers.get(sessionId);
   if (existing) clearTimeout(existing);
   const timer = setTimeout(() => {
     persistTimers.delete(sessionId);
+    persistFirstScheduledAt.delete(sessionId);
     void persistSessionMetadata(sessionId).catch(() => {});
-  }, 1200);
+  }, delayMs);
   persistTimers.set(sessionId, timer);
 }
 
@@ -413,6 +464,7 @@ async function pollMcpQueueOnce(sessionId: string): Promise<void> {
   const bridge = getPlatformBridge();
   try {
     const updates = await bridge.readSessionLiveQueue(sessionId);
+    let needImmediateFlush = false;
     if (updates.length > 0) {
       const curSession = useAppStore.getState().sessions.find((s) => s.id === sessionId);
       let appliedCount = 0;
@@ -428,7 +480,7 @@ async function pollMcpQueueOnce(sessionId: string): Promise<void> {
         appliedCount += 1;
       }
       if (appliedCount > 0) {
-        schedulePersistSession(sessionId);
+        needImmediateFlush = true;
       }
     }
     const summarySync = await bridge.readSessionSummary(sessionId);
@@ -453,8 +505,12 @@ async function pollMcpQueueOnce(sessionId: string): Promise<void> {
               autoTitle: extractTitleFromSummary(summarySync.summaryMarkdown) ?? undefined,
             },
           );
-        schedulePersistSession(sessionId);
+        needImmediateFlush = true;
       }
+    }
+    if (needImmediateFlush) {
+      // MCP 译文/总结应用后立即落盘，避免 1200ms 防抖窗口内 MCP 端反复读到旧 meta.json 形成重复翻译循环
+      await flushPersistSession(sessionId);
     }
   } catch {
     // 忽略轮询瞬时读冲突
@@ -469,13 +525,14 @@ async function flushPersistSession(sessionId: string): Promise<void> {
     clearTimeout(existing);
     persistTimers.delete(sessionId);
   }
+  persistFirstScheduledAt.delete(sessionId);
   await persistSessionMetadata(sessionId);
 }
 
 async function persistSessionMetadata(sessionId: string): Promise<void> {
   const latest = useAppStore.getState().sessions.find((s) => s.id === sessionId);
   if (latest) {
-    await getPlatformBridge().saveSessionData(sessionId, JSON.stringify(latest, null, 2));
+    await getPlatformBridge().saveSessionData(sessionId, JSON.stringify(latest));
   }
 }
 
@@ -680,6 +737,7 @@ const interimTranslateLastAt: Record<'mic' | 'sys', number> = { mic: 0, sys: 0 }
 const interimTranslateInFlight: Record<'mic' | 'sys', boolean> = { mic: false, sys: false };
 const interimTranslateLastText: Record<'mic' | 'sys', string> = { mic: '', sys: '' };
 const interimTranslateCount: Record<'mic' | 'sys', number> = { mic: 0, sys: 0 };
+const interimTranslateGen: Record<'mic' | 'sys', number> = { mic: 0, sys: 0 };
 
 function resetInterimTranslateState(channel?: 'mic' | 'sys'): void {
   const targets: Array<'mic' | 'sys'> = channel ? [channel] : ['mic', 'sys'];
@@ -687,6 +745,7 @@ function resetInterimTranslateState(channel?: 'mic' | 'sys'): void {
     interimTranslateLastAt[ch] = 0;
     interimTranslateLastText[ch] = '';
     interimTranslateCount[ch] = 0;
+    interimTranslateGen[ch] += 1;
   }
 }
 
@@ -713,6 +772,8 @@ function getEffectiveTranslationAiChain(
 function maybeTriggerSpeculativeInterimTranslation(
   channel: 'mic' | 'sys',
   text: string,
+  sessionId: string,
+  lifecycleGen: number,
 ): void {
   const trimmed = text.trim();
   // 精准控频：满 22 字、较上次预览新增 >=14 字、1800ms 节流、单句最多 2 次预览，减少 ~70% 非必要 LLM 调用
@@ -727,11 +788,14 @@ function maybeTriggerSpeculativeInterimTranslation(
   const bridge = getPlatformBridge();
   const caps = evaluateStoreCapabilities(state, bridge.isDesktop);
   if (!state.settings.liveTranslateEnabled || !caps.aiReady) return;
+  const session = state.sessions.find((s) => s.id === sessionId);
+  const sourceLanguage = session?.sourceLanguage ?? state.settings.sourceLanguage;
+  const targetLanguage = session?.targetLanguage ?? state.settings.targetLanguage;
   if (
     shouldSkipTranslation({
       text: trimmed,
-      targetLanguage: state.settings.targetLanguage,
-      sourceLanguage: state.settings.sourceLanguage,
+      targetLanguage,
+      sourceLanguage,
     })
   ) {
     return;
@@ -741,6 +805,7 @@ function maybeTriggerSpeculativeInterimTranslation(
   const primary = aiChain[0];
   if (!primary) return;
 
+  const snapInterimGen = interimTranslateGen[channel];
   interimTranslateInFlight[channel] = true;
   interimTranslateLastAt[channel] = now;
   interimTranslateLastText[channel] = trimmed;
@@ -762,14 +827,22 @@ function maybeTriggerSpeculativeInterimTranslation(
       allowThinking: Boolean(primary.config.translationThinkingEnabled),
     },
     trimmed,
-    state.settings.sourceLanguage,
-    state.settings.targetLanguage,
+    sourceLanguage,
+    targetLanguage,
     undefined,
     glossaryEntries,
   )
     .then((preview) => {
+      if (
+        lifecycleGen !== recordingLifecycleGen ||
+        currentRecordingSessionId !== sessionId ||
+        interimTranslateGen[channel] !== snapInterimGen
+      ) {
+        return;
+      }
       const cur = useRuntimeStore.getState().interimSegments[channel];
-      if (cur && preview.trim()) {
+      const prefixAnchor = trimmed.slice(0, Math.min(12, trimmed.length));
+      if (cur && preview.trim() && cur.text.trim().startsWith(prefixAnchor)) {
         useRuntimeStore.getState().setInterimSegment(channel, {
           ...cur,
           translation: preview.trim(),
@@ -818,10 +891,12 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
   }
 
   try {
+    const jobSession = state.sessions.find((s) => s.id === job.sessionId);
+    const sourceLanguage = jobSession?.sourceLanguage ?? state.settings.sourceLanguage;
+    const targetLanguage = jobSession?.targetLanguage ?? state.settings.targetLanguage;
     const recent =
-      state.sessions
-        .find((s) => s.id === job.sessionId)
-        ?.segments.filter((s) => s.id !== job.segmentId && s.startMs < job.startMs)
+      jobSession?.segments
+        .filter((s) => s.id !== job.segmentId && s.startMs < job.startMs)
         .slice(-4)
         .map((s) => ({ text: s.text, translation: s.translation })) ?? [];
     const glossaryEntries = resolveActiveGlossaryEntries({
@@ -845,21 +920,22 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
             allowThinking: Boolean(item.config.translationThinkingEnabled),
           },
           job.text,
-          state.settings.sourceLanguage,
-          state.settings.targetLanguage,
+          sourceLanguage,
+          targetLanguage,
           recent,
           glossaryEntries,
           (partial) => {
             if (!isJobStillValid()) return;
             const trimmedPartial = partial.trim();
             if (!trimmedPartial) return;
-            // 同语种回显保护：流式阶段若输出与原文一致或仅为原文前缀，不提前写入 translation 防止闪烁多余译文框
+            // 同语种回显保护：流式阶段若输出与原文一致或仅为原文前缀，不提前写入草稿防止闪烁多余译文框
             if (trimmedPartial === expectedText || expectedText.startsWith(trimmedPartial)) {
               return;
             }
-            useAppStore
+            // 流式翻译草稿先写入高频 runtime-store，定稿再一次性写入 segments，彻底消除 50Hz 复制长会话数组
+            useRuntimeStore
               .getState()
-              .updateSegmentTranslation(job.sessionId, job.segmentId, partial);
+              .setStreamingTranslation(job.sessionId, job.segmentId, partial);
           },
         );
       },
@@ -869,6 +945,7 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
           .setPipelineStatus(`实时翻译 ${from} 失败，已切换 Fallback：${to}`);
       },
     });
+    useRuntimeStore.getState().clearStreamingTranslation(job.sessionId, job.segmentId);
     if (!isJobStillValid()) {
       if (!hasNewerQueued()) {
         useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
@@ -890,6 +967,7 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
         });
     }
   } catch (err) {
+    useRuntimeStore.getState().clearStreamingTranslation(job.sessionId, job.segmentId);
     if (isJobStillValid() || !hasNewerQueued()) {
       useAppStore.getState().clearSegmentPendingTranslation(job.sessionId, job.segmentId);
     }
@@ -935,11 +1013,13 @@ export function retranslateEditedSegment(
   }
   lastTranslatedSourceBySeg.delete(segKey);
 
+  const sourceLanguage = session?.sourceLanguage ?? state.settings.sourceLanguage;
+  const targetLanguage = session?.targetLanguage ?? state.settings.targetLanguage;
   if (
     shouldSkipTranslation({
       text: trimmed,
-      targetLanguage: state.settings.targetLanguage,
-      sourceLanguage: state.settings.sourceLanguage,
+      targetLanguage,
+      sourceLanguage,
     })
   ) {
     useAppStore
@@ -979,6 +1059,7 @@ export async function startRecordingSession(): Promise<void> {
   }
   startInFlight = true;
   recordingLifecycleGen += 1;
+  const myGen = recordingLifecycleGen;
 
   const bridge = getPlatformBridge();
   const createdAt = Date.now();
@@ -1005,10 +1086,11 @@ export async function startRecordingSession(): Promise<void> {
 
   currentRecordingSessionId = sessionId;
   stopRequestedDuringStart = false;
+  pendingStartStopPromise = null;
+  resolvePendingStartStop = null;
   limitWarningShown = false;
   autoStopTriggered = false;
   resetInterimTranslateState();
-  lastTranslatedSourceBySeg.clear();
   useRuntimeStore.getState().clearAllInterimSegments();
   store.upsertSession(newSession);
   store.setActiveSessionId(sessionId);
@@ -1020,10 +1102,15 @@ export async function startRecordingSession(): Promise<void> {
 
   try {
     if (store.settings.showFloatingPill) {
-      await bridge.setOverlayVisible(true, false);
+      runtime.setOverlayExpanded(false);
+      await bridge.setOverlayVisible(
+        true,
+        false,
+        computeVisionOverlayHeight(false, runtime.screenAssistant.visible, runtime.screenAssistant.collapsed),
+      );
     }
 
-    await bridge.saveSessionData(sessionId, JSON.stringify(newSession, null, 2));
+    await bridge.saveSessionData(sessionId, JSON.stringify(newSession));
 
     const caps = evaluateStoreCapabilities(store, bridge.isDesktop);
     const sttChain = getEffectiveSttChain(store, bridge.isDesktop);
@@ -1072,6 +1159,7 @@ export async function startRecordingSession(): Promise<void> {
       bridge.isDesktop && store.settings.captureMicAudio && store.settings.captureSystemAudio;
     let latestEchoGateEnabled = initialEchoGateEnabled;
     let streamFailNotice: string | null = null;
+    let pcmRingBufferClearedOnToggle = false;
 
     await bridge.startCapture({
       sessionId,
@@ -1080,10 +1168,12 @@ export async function startRecordingSession(): Promise<void> {
       echoGateEnabled: initialEchoGateEnabled,
       streamPcmEnabled: shouldUseStreamingStt || shouldEnableAudioRefinementPcm,
       onEchoGateChange: (enabled) => {
+        if (myGen !== recordingLifecycleGen) return;
         latestEchoGateEnabled = enabled;
         activeSttStream?.setEchoGateEnabled(enabled);
       },
       onLevels: (mic, sys, durationMs) => {
+        if (myGen !== recordingLifecycleGen) return;
         const rt = useRuntimeStore.getState();
         rt.setAudioLevels(mic, sys);
         rt.setRecordingDurationMs(durationMs);
@@ -1097,15 +1187,25 @@ export async function startRecordingSession(): Promise<void> {
         }
       },
       onPcmFrame: (frame) => {
+        if (myGen !== recordingLifecycleGen) return;
         activeSttStream?.pushPcm(frame.micSamples, frame.sysSamples, frame.timestampMs);
         if (shouldEnableAudioRefinementPcm) {
-          pushRefinementPcmFrame(sessionId, frame.micSamples, frame.sysSamples, frame.timestampMs);
+          const liveAudioRefEnabled =
+            useAppStore.getState().settings.liveRefinementAudioEnabled ?? true;
+          if (liveAudioRefEnabled) {
+            pcmRingBufferClearedOnToggle = false;
+            pushRefinementPcmFrame(sessionId, frame.micSamples, frame.sysSamples, frame.timestampMs);
+          } else if (!pcmRingBufferClearedOnToggle) {
+            pcmRingBufferClearedOnToggle = true;
+            clearRefinementPcmBuffer(sessionId);
+          }
         }
       },
       onChunk: (chunk) => {
         const ch = chunk.channel === 'sys' ? 'sys' : chunk.channel === 'mic' ? 'mic' : null;
         const latestSettings = useAppStore.getState().settings;
         if (
+          myGen === recordingLifecycleGen &&
           ch &&
           latestSettings.liveSttEnabled &&
           activeSttStream?.isTrackActive(ch)
@@ -1115,13 +1215,15 @@ export async function startRecordingSession(): Promise<void> {
         enqueueAudioChunk(chunk);
       },
       onStatus: (msg) => {
+        if (myGen !== recordingLifecycleGen) return;
         useRuntimeStore.getState().setPipelineStatus(msg);
       },
       onError: (msg) => {
+        if (myGen !== recordingLifecycleGen) return;
         useRuntimeStore.getState().setPipelineStatus(null, msg);
       },
       onFatalPressure: (msg) => {
-        if (autoStopTriggered) return;
+        if (myGen !== recordingLifecycleGen || autoStopTriggered) return;
         autoStopTriggered = true;
         useRuntimeStore.getState().setPipelineStatus(null, msg);
         void stopRecordingSession({ reason: 'memory-limit', fatalMessage: msg }).catch(() => {});
@@ -1139,17 +1241,20 @@ export async function startRecordingSession(): Promise<void> {
       );
       const streamCallbacks = {
         onInterim: (channel: 'mic' | 'sys', text: string) => {
+          if (myGen !== recordingLifecycleGen) return;
           const rt = useRuntimeStore.getState();
-          const curSettings = useAppStore.getState().settings;
+          const curState = useAppStore.getState();
+          const curSettings = curState.settings;
+          const curSession = curState.sessions.find((s) => s.id === sessionId);
+          const sessionSourceLang = curSession?.sourceLanguage ?? curSettings.sourceLanguage;
           const displayInterim =
             (curSettings.filterFillerWords ?? true)
-              ? filterSttFillerWords(text, { language: curSettings.sourceLanguage })
+              ? filterSttFillerWords(text, { language: sessionSourceLang })
               : text.trim();
           if (!curSettings.liveSttEnabled || !displayInterim) {
             rt.setInterimSegment(channel, null);
             return;
           }
-          const curSession = useAppStore.getState().sessions.find((s) => s.id === sessionId);
           const speakerId = channel === 'mic' ? 'me' : 'remote';
           const speakerLabel =
             channel === 'mic'
@@ -1166,7 +1271,7 @@ export async function startRecordingSession(): Promise<void> {
             translation: prevInterim?.translation,
             updatedAt: Date.now(),
           });
-          maybeTriggerSpeculativeInterimTranslation(channel, displayInterim);
+          maybeTriggerSpeculativeInterimTranslation(channel, displayInterim, sessionId, myGen);
         },
         onFinal: (
           channel: 'mic' | 'sys',
@@ -1176,22 +1281,27 @@ export async function startRecordingSession(): Promise<void> {
           _cloudSpeakerId?: string,
           detectedLanguage?: SupportedLanguageCode,
         ) => {
-          resetInterimTranslateState(channel);
-          useRuntimeStore.getState().setInterimSegment(channel, null);
+          if (myGen === recordingLifecycleGen) {
+            resetInterimTranslateState(channel);
+            useRuntimeStore.getState().setInterimSegment(channel, null);
+          }
           const curState = useAppStore.getState();
           const curCaps = evaluateStoreCapabilities(curState, bridge.isDesktop);
           if (!curState.settings.liveSttEnabled) return;
 
+          const curSession = curState.sessions.find((s) => s.id === sessionId);
+          const sessionSourceLang = curSession?.sourceLanguage ?? curState.settings.sourceLanguage;
+          const sessionTargetLang = curSession?.targetLanguage ?? curState.settings.targetLanguage;
+
           const cleanedText =
             (curState.settings.filterFillerWords ?? true)
               ? filterSttFillerWords(text, {
-                  language: curState.settings.sourceLanguage,
+                  language: sessionSourceLang,
                   detectedLanguage,
                 })
               : text.trim();
           if (!cleanedText) return;
 
-          const curSession = curState.sessions.find((s) => s.id === sessionId);
           const role: 'me' | 'remote' = channel === 'sys' ? 'remote' : 'me';
           const speakerId = role === 'remote' ? 'remote' : 'me';
           const speakerLabel =
@@ -1212,9 +1322,9 @@ export async function startRecordingSession(): Promise<void> {
           const isMcp = !hasDedicatedHttpTrans && curAiChain[0]?.baseId === 'claude-code-mcp';
           const skipTranslate = shouldSkipTranslation({
             text: cleanedText,
-            targetLanguage: curState.settings.targetLanguage,
+            targetLanguage: sessionTargetLang,
             detectedLanguage,
-            sourceLanguage: curState.settings.sourceLanguage,
+            sourceLanguage: sessionSourceLang,
           });
           const willTranslate =
             curState.settings.liveTranslateEnabled &&
@@ -1226,9 +1336,7 @@ export async function startRecordingSession(): Promise<void> {
           const segLanguage: SupportedLanguageCode =
             detectedLanguage ??
             detectTextLanguage(cleanedText) ??
-            (curState.settings.sourceLanguage === 'auto'
-              ? curState.settings.targetLanguage
-              : curState.settings.sourceLanguage);
+            (sessionSourceLang === 'auto' ? sessionTargetLang : sessionSourceLang);
 
           commitFinalizedSttResult({
             sessionId,
@@ -1245,9 +1353,11 @@ export async function startRecordingSession(): Promise<void> {
           });
         },
         onStatus: (msg: string) => {
+          if (myGen !== recordingLifecycleGen) return;
           useRuntimeStore.getState().setPipelineStatus(msg);
         },
         onFallback: (channel: 'mic' | 'sys', reason: string) => {
+          if (myGen !== recordingLifecycleGen) return;
           useRuntimeStore.getState().setInterimSegment(channel, null);
           useRuntimeStore.getState().setPipelineStatus(reason);
         },
@@ -1329,7 +1439,11 @@ export async function startRecordingSession(): Promise<void> {
     }
     if (stopRequestedDuringStart) {
       stopRequestedDuringStart = false;
-      void stopRecordingSession().catch(() => {});
+      void stopRecordingSession()
+        .catch(() => {})
+        .finally(() => {
+          settlePendingStartStop();
+        });
     }
   } catch (err) {
     if (activeSttStream) {
@@ -1338,15 +1452,15 @@ export async function startRecordingSession(): Promise<void> {
     }
     useRuntimeStore.getState().clearAllInterimSegments();
     clearMcpPollTimer();
-    for (const t of translateCoalesceTimers.values()) clearTimeout(t);
-    translateCoalesceTimers.clear();
-    translateCoalesceJobs.clear();
-    chunkQueue.length = 0;
-    translateQueue.length = 0;
+    // 仅清理本次启动失败的 sessionId 队列与精修缓冲，绝不抹杀上一场仍在后台静默收尾的会话任务
+    clearSessionQueues(sessionId);
+    clearLiveRefinement(sessionId);
     currentRecordingSessionId = null;
     limitWarningShown = false;
     autoStopTriggered = false;
+    settlePendingStartStop();
     try {
+      useRuntimeStore.getState().setOverlayExpanded(false);
       await bridge.setOverlayVisible(false, false);
     } catch {
       // ignore
@@ -1395,7 +1509,10 @@ export async function pauseRecordingSession(): Promise<void> {
     latestRuntime.setRecordingStatus('paused');
     const activeId = currentRecordingSessionId || latestRuntime.recordingSessionId;
     if (activeId) {
-      void flushLiveRefinement(activeId, schedulePersistSession, enqueueRefinedRetranslations).catch(() => {});
+      // 暂停时做非破坏性冲刷（finalClose: false），保留精修状态、毒切片黑名单与 PCM 环形缓冲
+      void flushLiveRefinement(activeId, schedulePersistSession, enqueueRefinedRetranslations, {
+        finalClose: false,
+      }).catch(() => {});
     }
   } finally {
     pauseResumeInFlight = false;
@@ -1506,6 +1623,12 @@ export async function stopRecordingSession(options?: {
   if (runtime.recordingStatus === 'starting') {
     stopRequestedDuringStart = true;
     runtime.setPipelineStatus('正在等待授权完成后立即停止录音…');
+    if (!pendingStartStopPromise) {
+      pendingStartStopPromise = new Promise<void>((resolve) => {
+        resolvePendingStartStop = resolve;
+      });
+    }
+    await pendingStartStopPromise;
     return;
   }
   if (runtime.recordingStatus === 'idle' || stopInFlight) return;
@@ -1557,7 +1680,11 @@ export async function stopRecordingSession(options?: {
       runtime.setAudioLevels(0, 0);
       if (bridge.isDesktop && !options?.keepOverlay) {
         try {
-          await bridge.setOverlayVisible(false, false);
+          const sa = useRuntimeStore.getState().screenAssistant;
+          if (!sa.visible) {
+            useRuntimeStore.getState().setOverlayExpanded(false);
+            await bridge.setOverlayVisible(false, false);
+          }
         } catch {
           // ignore
         }
@@ -1584,7 +1711,8 @@ export async function stopRecordingSession(options?: {
             latestSession.wavSizeBytes,
         };
         useAppStore.getState().upsertSession(updated);
-        schedulePersistSession(targetSessionId);
+        // 停录第一时间立即落盘 wavPath / wavSizeBytes / durationMs，避免 1.2s 内关闭标签页丢失元数据触发孤儿全量复制
+        void flushPersistSession(targetSessionId).catch(() => {});
       }
     }
 
@@ -1629,9 +1757,12 @@ export async function stopRecordingSession(options?: {
         }
         if (sid) {
           await waitForSessionQueueDrain(sid, 30000);
-          await flushLiveRefinement(sid, schedulePersistSession, enqueueRefinedRetranslations).catch(() => {});
+          await flushLiveRefinement(sid, schedulePersistSession, enqueueRefinedRetranslations, {
+            finalClose: true,
+          }).catch(() => {});
           clearLiveRefinement(sid);
           await waitForSessionQueueDrain(sid, 15000);
+          useRuntimeStore.getState().clearSessionStreamingTranslations(sid);
           await flushPersistSession(sid);
         }
       } finally {
@@ -1675,6 +1806,8 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
 
   const wav16k = encodeMono16kWav(mono, chunk.sampleRate);
   const session = state.sessions.find((s) => s.id === chunk.sessionId);
+  const sourceLanguage = session?.sourceLanguage ?? state.settings.sourceLanguage;
+  const targetLanguage = session?.targetLanguage ?? state.settings.targetLanguage;
 
   const speakerId = role === 'remote' ? 'remote' : 'me';
   const defaultLabel = role === 'remote' ? '对方 (系统音)' : '我方 (麦克风)';
@@ -1696,7 +1829,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
             {
               providerId: item.baseId,
               config: item.config,
-              language: state.settings.sourceLanguage,
+              language: sourceLanguage,
               wav16kMono: wav16k,
               glossaryHint: glossaryHint || undefined,
             },
@@ -1714,7 +1847,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
       const cleanedText =
         (state.settings.filterFillerWords ?? true)
           ? filterSttFillerWords(res.text, {
-              language: state.settings.sourceLanguage,
+              language: sourceLanguage,
               detectedLanguage: res.detectedLanguage,
             })
           : res.text.trim();
@@ -1733,9 +1866,9 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
       const isMcp = !hasDedicatedHttpTrans && aiChain[0]?.baseId === 'claude-code-mcp';
       const skipTranslate = shouldSkipTranslation({
         text: cleanedText,
-        targetLanguage: state.settings.targetLanguage,
+        targetLanguage,
         detectedLanguage: res.detectedLanguage,
-        sourceLanguage: state.settings.sourceLanguage,
+        sourceLanguage,
       });
       const willTranslate =
         state.settings.liveTranslateEnabled &&
@@ -1747,9 +1880,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
       const segLanguage: SupportedLanguageCode =
         res.detectedLanguage ??
         detectTextLanguage(cleanedText) ??
-        (state.settings.sourceLanguage === 'auto'
-          ? state.settings.targetLanguage
-          : state.settings.sourceLanguage);
+        (sourceLanguage === 'auto' ? targetLanguage : sourceLanguage);
 
       commitFinalizedSttResult({
         sessionId: chunk.sessionId,
@@ -1790,8 +1921,8 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
               bridge,
             },
             wav16k,
-            state.settings.sourceLanguage,
-            state.settings.targetLanguage,
+            sourceLanguage,
+            targetLanguage,
           ),
         onFailover: (from, to) => {
           useRuntimeStore
@@ -1807,7 +1938,7 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
       const rawTrimmed = rawOriginalText?.trim() ?? '';
       const originalText =
         rawTrimmed && (state.settings.filterFillerWords ?? true)
-          ? filterSttFillerWords(rawTrimmed, { language: state.settings.sourceLanguage })
+          ? filterSttFillerWords(rawTrimmed, { language: sourceLanguage })
           : rawTrimmed;
       // 若原文非空但被语气词过滤清空（纯语气词切片），直接丢弃避免写入虚假占位文本
       if (rawTrimmed && !originalText) return;
@@ -1817,15 +1948,13 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
         originalText
           ? shouldSkipTranslation({
               text: originalText,
-              targetLanguage: state.settings.targetLanguage,
-              sourceLanguage: state.settings.sourceLanguage,
+              targetLanguage,
+              sourceLanguage,
             })
           : false;
       const directSegLang: SupportedLanguageCode =
         (originalText ? detectTextLanguage(originalText) : null) ??
-        (state.settings.sourceLanguage === 'auto'
-          ? state.settings.targetLanguage
-          : state.settings.sourceLanguage);
+        (sourceLanguage === 'auto' ? targetLanguage : sourceLanguage);
 
       const seg: TranscriptSegment = {
         id: `seg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
