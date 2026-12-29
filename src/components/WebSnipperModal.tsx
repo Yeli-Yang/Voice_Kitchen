@@ -56,6 +56,11 @@ export function WebSnipperModal() {
       updateDragRect(null);
       return;
     }
+    try {
+      window.focus();
+    } catch {
+      // ignore browser focus restrictions
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -85,11 +90,16 @@ export function WebSnipperModal() {
     if (reticleRef.current && e.pointerType === 'mouse') {
       const box = stageRef.current?.getBoundingClientRect();
       if (box) {
+        if (stageRef.current && stageRef.current.style.cursor !== 'none') {
+          stageRef.current.style.cursor = 'none';
+        }
         const lx = e.clientX - box.left;
         const ly = e.clientY - box.top;
         reticleRef.current.style.opacity = '1';
         reticleRef.current.style.transform = `translate3d(${lx - 14}px, ${ly - 14}px, 0)`;
       }
+    } else if (stageRef.current && stageRef.current.style.cursor !== 'crosshair') {
+      stageRef.current.style.cursor = 'crosshair';
     }
     const down = downRef.current;
     if (!down) return;
@@ -188,6 +198,7 @@ export function WebSnipperModal() {
         onPointerUp={handlePointerUp}
         onPointerLeave={() => {
           if (reticleRef.current) reticleRef.current.style.opacity = '0';
+          if (stageRef.current) stageRef.current.style.cursor = 'crosshair';
         }}
         className="relative max-w-full max-h-[82vh] rounded-xl overflow-hidden shadow-2xl border border-white/15"
         style={{ touchAction: 'none', cursor: 'crosshair' }}
@@ -225,7 +236,7 @@ export function WebSnipperModal() {
         <div
           ref={reticleRef}
           className="absolute left-0 top-0 w-7 h-7 pointer-events-none z-20"
-          style={{ opacity: 0, willChange: 'transform' }}
+          style={{ opacity: 0, willChange: 'transform', filter: 'drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45))' }}
         >
           <svg viewBox="0 0 28 28" className="w-7 h-7 overflow-visible" aria-hidden="true">
             <line x1="14" y1="2" x2="14" y2="10" stroke="#000" strokeWidth="3" strokeLinecap="round" />

@@ -277,6 +277,12 @@ export function parseExternalSearchResponse(
     for (const item of results) {
       if (!item || typeof item !== 'object') continue;
       const obj = item as Record<string, unknown>;
+      const highlightsText = Array.isArray(obj.highlights)
+        ? obj.highlights.map((h) => String(h).trim()).filter(Boolean).join(' ')
+        : '';
+      const sentenceText = Array.isArray(obj.sentence)
+        ? obj.sentence.map((s) => String(s).trim()).filter(Boolean).join(' ')
+        : '';
       collected.push({
         title: String(obj.title || obj.url || ''),
         url: String(obj.url || ''),
@@ -286,7 +292,7 @@ export function parseExternalSearchResponse(
             ? String(obj.snippet)
             : obj.description
               ? String(obj.description)
-              : undefined,
+              : highlightsText || sentenceText || undefined,
       });
     }
   } else if (provider === 'bocha') {

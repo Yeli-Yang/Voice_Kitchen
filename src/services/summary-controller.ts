@@ -1,4 +1,4 @@
-import { supportsNativeWebSearch } from '../config/ai-providers';
+import { resolveAiNativeWebSearchDetail } from '../config/ai-providers';
 import { resolveActiveGlossaryEntries } from '../config/glossaries';
 import { summarizeSessionWithAi } from './ai/ai-client';
 import { executeExternalWebSearch, LLM_NATIVE_SEARCH_ID } from './ai/web-search';
@@ -249,7 +249,7 @@ export async function runSessionSummary(params: {
           const searchNode = searchChain[i];
           try {
             if (searchNode.baseType === LLM_NATIVE_SEARCH_ID) {
-              const cap = supportsNativeWebSearch(item.baseId, item.config.model);
+              const cap = resolveAiNativeWebSearchDetail(item.baseId, item.config);
               if (!cap.supported) {
                 throw new SearchLayerError(`${item.name} 当前模型不支持原生联网检索`);
               }

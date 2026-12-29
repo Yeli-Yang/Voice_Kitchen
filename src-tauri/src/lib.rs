@@ -19,6 +19,7 @@ pub struct AppRuntimeState {
     pub minimize_to_tray: AtomicBool,
     pub main_shown: AtomicBool,
     pub overlay_desired_visible: AtomicBool,
+    pub snip_in_progress: AtomicBool,
     pub overlay_lock: tokio::sync::Mutex<()>,
     pub audio_manager: Arc<audio::AudioCaptureManager>,
     pub current_shortcut: std::sync::Mutex<String>,
@@ -30,7 +31,7 @@ fn ensure_overlay_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow,
     if let Some(existing) = app.get_webview_window("overlay") {
         return Ok(existing);
     }
-    WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+    let win = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
         .title("Voice Kitchen 悬浮窗")
         .inner_size(520.0, 96.0)
         .resizable(false)
@@ -41,7 +42,9 @@ fn ensure_overlay_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow,
         .visible(false)
         .shadow(false)
         .build()
-        .map_err(|e| format!("创建悬浮窗失败: {e}"))
+        .map_err(|e| format!("创建悬浮窗失败: {e}"))?;
+    screen_capture::configure_overlay_window_platform(&win);
+    Ok(win)
 }
 
 #[tauri::command]
@@ -112,7 +115,12 @@ async fn set_overlay_visible(
         let h = height_override.unwrap_or(default_h).clamp(96.0, 640.0);
         let _ = overlay.set_size(Size::Logical(LogicalSize { width: 520.0, height: h }));
         let _ = overlay.set_always_on_top(true);
+        screen_capture::configure_overlay_window_platform(&overlay);
         let _ = overlay.emit("vk-overlay-expanded", expanded);
+        if state.snip_in_progress.load(Ordering::SeqCst) {
+            let _ = overlay.hide();
+            return Ok(());
+        }
         let _ = overlay.show();
     } else if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.emit("vk-overlay-expanded", false);
@@ -256,6 +264,7 @@ pub fn run() {
             minimize_to_tray: AtomicBool::new(true),
             main_shown: AtomicBool::new(false),
             overlay_desired_visible: AtomicBool::new(false),
+            snip_in_progress: AtomicBool::new(false),
             overlay_lock: tokio::sync::Mutex::new(()),
             audio_manager,
             current_shortcut: std::sync::Mutex::new("CommandOrControl+Shift+R".to_string()),
@@ -303,12 +312,15 @@ pub fn run() {
                                 .store(next_visible, Ordering::SeqCst);
                             if next_visible {
                                 if let Ok(overlay) = ensure_overlay_window(&app_handle) {
-                                    if !state.overlay_desired_visible.load(Ordering::SeqCst) {
+                                    if !state.overlay_desired_visible.load(Ordering::SeqCst)
+                                        || state.snip_in_progress.load(Ordering::SeqCst)
+                                    {
                                         let _ = overlay.emit("vk-overlay-expanded", false);
                                         let _ = overlay.hide();
                                         return;
                                     }
                                     let _ = overlay.set_always_on_top(true);
+                                    screen_capture::configure_overlay_window_platform(&overlay);
                                     let _ = overlay.show();
                                 }
                             } else if let Some(overlay) = app_handle.get_webview_window("overlay") {

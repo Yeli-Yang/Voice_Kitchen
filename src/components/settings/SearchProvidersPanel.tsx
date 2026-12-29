@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { Plus, X } from 'lucide-react';
-import { supportsNativeWebSearch } from '../../config/ai-providers';
+import { resolveAiNativeWebSearchDetail } from '../../config/ai-providers';
 import { getExternalSearchProviderMeta, LLM_NATIVE_SEARCH_ID } from '../../services/ai/web-search';
 import { getPlatformBridge } from '../../services/platform';
 import {
@@ -69,7 +69,7 @@ export function SearchProvidersPanel() {
   const inChainIdx = searchFailoverChain.indexOf(current.key);
   const effectiveAiChain = getEffectiveAiChain(slice, bridge.isDesktop);
   const nativeCapableModels = effectiveAiChain.filter(
-    (ai) => supportsNativeWebSearch(ai.baseId, ai.config.model).supported,
+    (ai) => resolveAiNativeWebSearchDetail(ai.baseId, ai.config).supported,
   );
   const isCurrentComplete =
     (!current.isCustom || Boolean(current.config.endpoint.trim())) &&
@@ -293,7 +293,7 @@ export function SearchProvidersPanel() {
         {isNative ? (
           <div className="space-y-3 text-xs" style={{ color: 'var(--vk-text-secondary)' }}>
             <p className="leading-relaxed">
-              直接调用当前大模型原生联网检索（Gemini / OpenAI / Claude / xAI / DeepSeek / 通义 Qwen-Omni），无需额外配置 API Key。
+              直接调用当前大模型原生联网检索（Gemini / OpenAI / Claude / xAI / DeepSeek Flash / 通义 Qwen-Omni / Groq gpt-oss），无需额外配置 API Key。
             </p>
             <div
               className="px-3 py-2.5 rounded-xl border space-y-1.5"

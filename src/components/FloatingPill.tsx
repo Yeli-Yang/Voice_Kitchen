@@ -131,8 +131,14 @@ export function FloatingPill({
     isRemoteOverlay ? INITIAL_SCREEN_ASSISTANT_STATE : s.screenAssistant,
   );
   const localScreenToast = useRuntimeStore((s) => (isRemoteOverlay ? null : s.screenToast));
+  const localRecordingSessionId = useRuntimeStore((s) =>
+    isRemoteOverlay ? null : s.recordingSessionId,
+  );
   const localActiveSessionId = useAppStore((s) =>
     isRemoteOverlay ? '' : (s.activeSessionId ?? s.sessions[0]?.id ?? ''),
+  );
+  const webSnipPending = useRuntimeStore((s) =>
+    isPipWindow ? Boolean(s.webSnipRequest) : false,
   );
 
   useEffect(() => {
@@ -189,9 +195,20 @@ export function FloatingPill({
   const isImportingAudio = Boolean(
     isRemoteOverlay ? syncedState?.importingAudio : localImportingAudio,
   );
+  const localScopedSessionId =
+    localStatus !== 'idle' && localRecordingSessionId
+      ? localRecordingSessionId
+      : localActiveSessionId;
+  const scopedLocalScreenAssistant: ScreenAssistantState =
+    localScreenAssistant.visible &&
+    (!localScreenAssistant.sessionId ||
+      !localScopedSessionId ||
+      localScreenAssistant.sessionId === localScopedSessionId)
+      ? localScreenAssistant
+      : INITIAL_SCREEN_ASSISTANT_STATE;
   const screenAssistant: ScreenAssistantState = isRemoteOverlay
     ? (syncedState?.screenAssistant ?? INITIAL_SCREEN_ASSISTANT_STATE)
-    : localScreenAssistant;
+    : scopedLocalScreenAssistant;
   const screenToast = isRemoteOverlay ? (syncedState?.screenToast ?? null) : localScreenToast;
   const bridge = getPlatformBridge();
   const canCaptureScreen = Boolean(bridge.startInteractiveSnip || bridge.captureScreenKeyframe);
@@ -327,6 +344,10 @@ export function FloatingPill({
     const next = !expanded;
     setExpanded(next);
     useRuntimeStore.getState().setOverlayExpanded(next);
+    if (isRemoteOverlay) {
+      const { emit } = await import('@tauri-apps/api/event');
+      await emit('vk-overlay-action', next ? 'set-expanded' : 'set-collapsed');
+    }
     if (isStandaloneWindow) {
       const targetHeight = computeVisionOverlayHeight(
         next,
@@ -589,7 +610,13 @@ export function FloatingPill({
               onClick={() => {
                 setExpanded(false);
                 useRuntimeStore.getState().setOverlayExpanded(false);
-                void getPlatformBridge().setOverlayVisible(false, false);
+                if (isRemoteOverlay) {
+                  void import('@tauri-apps/api/event').then(({ emit }) =>
+                    emit('vk-overlay-action', 'hide-overlay'),
+                  );
+                } else {
+                  void getPlatformBridge().setOverlayVisible(false, false);
+                }
               }}
               className="vk-pressable p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10"
               title="隐藏悬浮窗"
@@ -600,6 +627,31 @@ export function FloatingPill({
           )}
         </div>
       </div>
+
+      {/* Document PiP 期间若主页面正处于截图框选态，给出可点击拉回主窗口的轻量引导 */}
+      {isPipWindow && webSnipPending && (
+        <div className="shrink-0 px-3 pb-2" data-no-drag="true">
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                window.focus();
+              } catch {
+                // ignore
+              }
+            }}
+            className="vk-pressable w-full px-2.5 py-1.5 rounded-xl text-[11px] font-medium border text-left flex items-center justify-between gap-2"
+            style={{
+              background: 'var(--vk-indigo-soft)',
+              color: 'var(--vk-indigo)',
+              borderColor: 'var(--vk-indigo)',
+            }}
+          >
+            <span>正在主页面框选截图区域…</span>
+            <span className="underline shrink-0">切回主窗口</span>
+          </button>
+        </div>
+      )}
 
       {/* 跨平台实时视觉分析卡片与轻提示 */}
       {(screenToast || screenAssistant.visible) && (

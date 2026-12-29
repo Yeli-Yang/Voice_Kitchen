@@ -1092,6 +1092,9 @@ export async function startRecordingSession(): Promise<void> {
   autoStopTriggered = false;
   resetInterimTranslateState();
   useRuntimeStore.getState().clearAllInterimSegments();
+  // 新录音开始时清理上一场残留的抓屏分析卡片与提示，防止展开悬浮窗时露出旧录音截图
+  runtime.dismissScreenAssistant();
+  runtime.setScreenToast(null);
   store.upsertSession(newSession);
   store.setActiveSessionId(sessionId);
   runtime.setRecordingSessionId(sessionId);
@@ -1106,7 +1109,7 @@ export async function startRecordingSession(): Promise<void> {
       await bridge.setOverlayVisible(
         true,
         false,
-        computeVisionOverlayHeight(false, runtime.screenAssistant.visible, runtime.screenAssistant.collapsed),
+        computeVisionOverlayHeight(false, false, false),
       );
     }
 

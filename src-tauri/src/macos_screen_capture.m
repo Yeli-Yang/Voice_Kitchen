@@ -211,3 +211,18 @@ void vk_mac_elevate_snipper_window(void *ns_window_ptr) {
         }
     });
 }
+
+/// 将 macOS 独立悬浮窗配置为跨桌面（All Spaces）且可悬浮于全屏应用之上的浮动层级。
+void vk_mac_configure_overlay_window(void *ns_window_ptr) {
+    if (ns_window_ptr == NULL) return;
+    vk_run_on_main_sync(^{
+        @autoreleasepool {
+            NSWindow *win = (__bridge NSWindow *)ns_window_ptr;
+            if (!win) return;
+            [win setLevel:NSFloatingWindowLevel];
+            [win setCollectionBehavior:(NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                        NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                        NSWindowCollectionBehaviorIgnoresCycle)];
+        }
+    });
+}

@@ -19,13 +19,39 @@ import {
 
 const TERMINAL_PUNCTUATION_RE = /[。！？.!?…]+["'”’）)]*\s*$/;
 
-const MIN_BATCH_SEGMENTS = 4;
-const MAX_BATCH_SEGMENTS = 6;
-const MAX_BACKLOG_SEGMENTS = MAX_BATCH_SEGMENTS * 3;
-const MAX_SEGMENT_ATTEMPTS = 2;
+export interface RefinementTimingProfile {
+  minBatchSegments: number;
+  immediateBatchSegments: number;
+  maxBatchSegments: number;
+  maxBacklogSegments: number;
+  boundaryWaitMs: number;
+  slowSpeakerMaxWaitMs: number;
+}
+
+/** 原声多模态校准节拍：攒够 4–6 句再编码上传短 MP3，节省音频 Token 并严控 75s 环形缓冲对齐 */
+export const AUDIO_REFINEMENT_PROFILE: RefinementTimingProfile = {
+  minBatchSegments: 4,
+  immediateBatchSegments: 6,
+  maxBatchSegments: 6,
+  maxBacklogSegments: 18,
+  boundaryWaitMs: 3_500,
+  slowSpeakerMaxWaitMs: 15_000,
+};
+
+/** 纯文本大模型精修节拍：无 MP3 上传开销，更早触发、更短等待，积压时单批最多 8 句快速消化且不易丢中段 */
+export const TEXT_REFINEMENT_PROFILE: RefinementTimingProfile = {
+  minBatchSegments: 2,
+  immediateBatchSegments: 4,
+  maxBatchSegments: 8,
+  maxBacklogSegments: 60,
+  boundaryWaitMs: 1_200,
+  slowSpeakerMaxWaitMs: 5_000,
+};
+
+const MAX_SEGMENT_ATTEMPTS = 3;
 const REFINE_REQUEST_TIMEOUT_MS = 25_000;
-const BOUNDARY_WAIT_MS = 3_500;
-const SLOW_SPEAKER_MAX_WAIT_MS = 15_000;
+const ERROR_RETRY_BACKOFF_MS = 1_500;
+const MAX_FLUSH_PASSES = 10;
 const CONTEXT_WINDOW_LIMIT = 3;
 /** 整批待精修有效字数不足此阈值（如“好的”“收到”）时跳过原声 MP3 编码与上传，直接纯文本精修省 Token */
 const MIN_AUDIO_REFINE_CHARS = 12;
@@ -44,9 +70,10 @@ export type OnRefinedRetranslate = (
 interface SessionRefineState {
   timer: ReturnType<typeof setTimeout> | null;
   inFlight: boolean;
-  inFlightPromise: Promise<void> | null;
+  inFlightPromise: Promise<boolean> | null;
   flushing: boolean;
   closed: boolean;
+  oldestUnrefinedId: string | null;
   oldestUnrefinedAt: number;
   rerunRequested: boolean;
   /** 本次会话中已多次失败或被模型漏掉/校验拒掉的切片 ID，跳过以避免队头死锁卡死后续整场精修 */
@@ -76,6 +103,7 @@ function getOrCreateState(sessionId: string): SessionRefineState {
       inFlightPromise: null,
       flushing: false,
       closed: false,
+      oldestUnrefinedId: null,
       oldestUnrefinedAt: 0,
       rerunRequested: false,
       skippedIds: new Set<string>(),
@@ -136,6 +164,15 @@ export function hasAudioMultimodalRefiner(
   return getRefinementAiChain(state, isDesktop).some((entry) => entry.aiMultimodal);
 }
 
+export function getRefinementTimingProfile(
+  state: ReturnType<typeof useAppStore.getState>,
+  isDesktop: boolean,
+): RefinementTimingProfile {
+  return hasAudioMultimodalRefiner(state, isDesktop)
+    ? AUDIO_REFINEMENT_PROFILE
+    : TEXT_REFINEMENT_PROFILE;
+}
+
 export function selectRefinementAudioTrack(
   targetSegments: TranscriptSegment[],
 ): { track: RefinementAudioTrack; label: string } {
@@ -151,40 +188,75 @@ export function selectRefinementAudioTrack(
   return { track: 'mixed', label: '双轨混合人声' };
 }
 
+export interface RefinementWindowResult {
+  contextSegments: TranscriptSegment[];
+  targetSegments: TranscriptSegment[];
+  /** 当前连续段右侧紧邻已精修/用户编辑/已跳过/系统屏障（属于中段闭合空洞，不会再拼接新尾句，应立刻精修） */
+  boundedByBarrier: boolean;
+  /** 本次符合条件的全部待精修句数（超过本批上限时用于判断是否需立即连续消化） */
+  totalEligibleCount: number;
+}
+
+function isSegmentRefinementEligible(
+  seg: TranscriptSegment,
+  skippedIds?: ReadonlySet<string>,
+): boolean {
+  return (
+    seg.speakerId !== 'system' &&
+    !seg.refined &&
+    !seg.userEdited &&
+    !skippedIds?.has(seg.id)
+  );
+}
+
 /**
- * 提取会话末尾连续待精修切片及其紧邻的已精修上文。
- * - 若中间夹杂用户手动编辑过的切片或已跳过切片，仅从其后开始精修，绝不跨越修改用户内容或死磕毒切片；
- * - 若因网络断连积压超过 20 句，自动快进至最新 20 句，确保慢轨始终紧跟实时语音与 75 秒原声窗。
+ * 正向提取最早一段连续待精修切片及其紧邻上文：
+ * - 正向扫描彻底消除旧版反向扫描遇到已精修/已跳过/用户编辑切片就 break 导致的「中段永久漏精修」问题；
+ * - 绝不跨越用户手动编辑、已跳过或系统提示切片合并；
+ * - 若因网络断连积压超过上限（原声模式 18 句 / 纯文本模式 60 句），快进至最新窗口防止无限滞后。
  */
 export function selectRefinementWindow(
   segments: TranscriptSegment[],
   skippedIds?: ReadonlySet<string>,
-): {
-  contextSegments: TranscriptSegment[];
-  targetSegments: TranscriptSegment[];
-} {
-  let startIdx = segments.length;
-  for (let i = segments.length - 1; i >= 0; i--) {
-    const seg = segments[i];
-    if (
-      seg.speakerId === 'system' ||
-      seg.refined ||
-      seg.userEdited ||
-      skippedIds?.has(seg.id)
-    ) {
+  options?: Pick<RefinementTimingProfile, 'maxBatchSegments' | 'maxBacklogSegments'>,
+): RefinementWindowResult {
+  const maxBatch = options?.maxBatchSegments ?? AUDIO_REFINEMENT_PROFILE.maxBatchSegments;
+  const maxBacklog = options?.maxBacklogSegments ?? AUDIO_REFINEMENT_PROFILE.maxBacklogSegments;
+
+  const eligibleIndices: number[] = [];
+  for (let i = 0; i < segments.length; i++) {
+    if (isSegmentRefinementEligible(segments[i], skippedIds)) {
+      eligibleIndices.push(i);
+    }
+  }
+
+  if (eligibleIndices.length === 0) {
+    return {
+      contextSegments: [],
+      targetSegments: [],
+      boundedByBarrier: false,
+      totalEligibleCount: 0,
+    };
+  }
+
+  const trimmedEligible =
+    eligibleIndices.length > maxBacklog
+      ? eligibleIndices.slice(eligibleIndices.length - maxBacklog)
+      : eligibleIndices;
+
+  const startIdx = trimmedEligible[0];
+  const targetSegments: TranscriptSegment[] = [];
+  let cursor = startIdx;
+  while (cursor < segments.length && targetSegments.length < maxBatch) {
+    const seg = segments[cursor];
+    if (!isSegmentRefinementEligible(seg, skippedIds)) {
       break;
     }
-    startIdx = i;
+    targetSegments.push(seg);
+    cursor += 1;
   }
 
-  if (segments.length - startIdx > MAX_BACKLOG_SEGMENTS) {
-    startIdx = segments.length - MAX_BACKLOG_SEGMENTS;
-  }
-
-  const targetSegments = segments.slice(startIdx).slice(0, MAX_BATCH_SEGMENTS);
-  if (targetSegments.length === 0) {
-    return { contextSegments: [], targetSegments: [] };
-  }
+  const boundedByBarrier = cursor < segments.length && targetSegments.length < maxBatch;
 
   const contextSegments: TranscriptSegment[] = [];
   for (let i = startIdx - 1; i >= 0 && contextSegments.length < CONTEXT_WINDOW_LIMIT; i--) {
@@ -193,22 +265,35 @@ export function selectRefinementWindow(
     contextSegments.unshift(seg);
   }
 
-  return { contextSegments, targetSegments };
+  return {
+    contextSegments,
+    targetSegments,
+    boundedByBarrier,
+    totalEligibleCount: trimmedEligible.length,
+  };
 }
 
 /**
- * 判断当前待精修切片是否具备自然句尾/换人边界，避免在说话人半句话正中间触发精修。
+ * 判断当前待精修切片是否具备触发条件（满批 / 中段闭合空洞 / 超时 / 具备自然句尾或换人边界）。
  */
 export function shouldTriggerRefinementNow(
   targetSegments: TranscriptSegment[],
   oldestUnrefinedAt: number,
   now = Date.now(),
+  options?: {
+    profile?: RefinementTimingProfile;
+    boundedByBarrier?: boolean;
+    totalEligibleCount?: number;
+  },
 ): boolean {
   if (targetSegments.length === 0) return false;
-  if (targetSegments.length >= MAX_BATCH_SEGMENTS) return true;
+  const profile = options?.profile ?? AUDIO_REFINEMENT_PROFILE;
+  if (options?.boundedByBarrier) return true;
+  if ((options?.totalEligibleCount ?? targetSegments.length) > targetSegments.length) return true;
+  if (targetSegments.length >= profile.immediateBatchSegments) return true;
   const ageMs = oldestUnrefinedAt > 0 ? now - oldestUnrefinedAt : 0;
-  if (ageMs >= SLOW_SPEAKER_MAX_WAIT_MS) return true;
-  if (targetSegments.length < MIN_BATCH_SEGMENTS) return false;
+  if (ageMs >= profile.slowSpeakerMaxWaitMs) return true;
+  if (targetSegments.length < profile.minBatchSegments) return false;
 
   const last = targetSegments[targetSegments.length - 1];
   const prev = targetSegments[targetSegments.length - 2];
@@ -220,47 +305,70 @@ export function shouldTriggerRefinementNow(
   return TERMINAL_PUNCTUATION_RE.test(last.text.trim());
 }
 
+function updateOldestUnrefinedClock(
+  st: SessionRefineState,
+  targetSegments: TranscriptSegment[],
+  now = Date.now(),
+): void {
+  if (targetSegments.length === 0) {
+    st.oldestUnrefinedId = null;
+    st.oldestUnrefinedAt = 0;
+    return;
+  }
+  const headId = targetSegments[0].id;
+  if (st.oldestUnrefinedId !== headId || st.oldestUnrefinedAt === 0) {
+    st.oldestUnrefinedId = headId;
+    st.oldestUnrefinedAt = now;
+  }
+}
+
 function runRefinementPass(
   sessionId: string,
   flushAll: boolean,
   onPersist?: (sessionId: string) => void,
   onRetranslate?: OnRefinedRetranslate,
-): Promise<void> {
+): Promise<boolean> {
   const st = getOrCreateState(sessionId);
   if (st.closed || (!flushAll && st.flushing)) {
-    return Promise.resolve();
+    return Promise.resolve(false);
   }
   if (st.inFlight) {
     if (!flushAll && !st.flushing && !st.closed) {
       st.rerunRequested = true;
     }
-    return st.inFlightPromise ?? Promise.resolve();
+    return st.inFlightPromise ?? Promise.resolve(false);
   }
 
   const state = useAppStore.getState();
   if (!(state.settings.liveRefinementEnabled ?? true)) {
-    return Promise.resolve();
+    return Promise.resolve(false);
   }
 
   const bridge = getPlatformBridge();
   const aiChain = getRefinementAiChain(state, bridge.isDesktop);
   if (aiChain.length === 0) {
-    return Promise.resolve();
+    return Promise.resolve(false);
   }
 
   const session = state.sessions.find((s) => s.id === sessionId);
-  if (!session) return Promise.resolve();
+  if (!session) return Promise.resolve(false);
 
-  const { contextSegments, targetSegments } = selectRefinementWindow(
-    session.segments,
-    st.skippedIds,
-  );
+  const profile = getRefinementTimingProfile(state, bridge.isDesktop);
+  const window = selectRefinementWindow(session.segments, st.skippedIds, profile);
+  const { contextSegments, targetSegments } = window;
   if (targetSegments.length === 0) {
-    st.oldestUnrefinedAt = 0;
-    return Promise.resolve();
+    updateOldestUnrefinedClock(st, []);
+    return Promise.resolve(false);
   }
-  if (!flushAll && targetSegments.length === 1 && Date.now() - st.oldestUnrefinedAt < SLOW_SPEAKER_MAX_WAIT_MS) {
-    return Promise.resolve();
+  updateOldestUnrefinedClock(st, targetSegments);
+  if (
+    !flushAll &&
+    !window.boundedByBarrier &&
+    window.totalEligibleCount <= 1 &&
+    targetSegments.length === 1 &&
+    Date.now() - st.oldestUnrefinedAt < profile.slowSpeakerMaxWaitMs
+  ) {
+    return Promise.resolve(false);
   }
 
   const expectedTexts: Record<string, string> = Object.fromEntries(
@@ -274,7 +382,9 @@ function runRefinementPass(
     st.attemptsById.set(seg.id, (st.attemptsById.get(seg.id) ?? 0) + 1);
   }
 
-  const task = (async () => {
+  let passErrored = false;
+
+  const task = (async (): Promise<boolean> => {
     try {
       const glossaryEntries = resolveActiveGlossaryEntries({
         glossaryGroups: state.settings.glossaryGroups,
@@ -317,24 +427,35 @@ function runRefinementPass(
         executeFailoverChain({
           items: aiChain,
           getLabel: (item) => item.name,
-          run: (item) =>
-            refineTranscriptWindow(
+          run: (item) => {
+            const useAudioForItem = Boolean(audioEnabled && item.aiMultimodal && encodedAudio);
+            // 纯文本精修优先复用轻快的「实时翻译专用模型」（若已配置），避免调用慢速重型总结模型
+            const effectiveModel =
+              !useAudioForItem && item.config.translationModel?.trim()
+                ? item.config.translationModel.trim()
+                : item.config.model;
+            const effectiveConfig =
+              effectiveModel === item.config.model
+                ? item.config
+                : { ...item.config, model: effectiveModel };
+            return refineTranscriptWindow(
               {
                 providerId: item.baseId,
-                config: item.config,
+                config: effectiveConfig,
                 bridge,
                 allowThinking: false,
               },
               {
                 contextSegments,
                 targetSegments,
-                // 慢轨专注原声合句纠错，不输出 translation（输出 Token 减半、速度翻倍）；仅改动/合句条目异步交给快译队列重翻
+                // 慢轨专注合句纠错，不输出 translation（输出 Token 减半、速度翻倍）；仅改动/合句条目异步交给快译队列重翻
                 targetLanguage: undefined,
                 glossaryEntries,
                 flushAll,
-                audio: audioEnabled && item.aiMultimodal ? encodedAudio : undefined,
+                audio: useAudioForItem ? encodedAudio : undefined,
               },
-            ),
+            );
+          },
         }),
         REFINE_REQUEST_TIMEOUT_MS,
         '慢轨精修请求超时',
@@ -376,7 +497,9 @@ function runRefinementPass(
         }
       }
 
-      // 防队头死锁：被模型漏掉、被防跨人/防乱序拦截、或多次仍未定稿的切片超过重试上限后自动跳过，确保后续字幕持续精修
+      // 防队头死锁与防误伤：
+      // 1) 若某合并操作仅因在途期间尾句被实时 STT 追加改写而被 expectedTexts 拦截，重置该操作内全部相邻句的重试计数，绝不误把前几句拉黑；
+      // 2) 仅对模型真正漏掉、或多次校验拒掉的毒切片超过重试上限后跳过。
       const pendingTailIds = new Set<string>(
         !flushAll
           ? items.filter((item) => item.pendingTail).flatMap((item) => item.sourceIds)
@@ -384,40 +507,72 @@ function runRefinementPass(
       );
       const afterSession = useAppStore.getState().sessions.find((s) => s.id === sessionId);
       const afterById = new Map((afterSession?.segments ?? []).map((s) => [s.id, s]));
+
+      const mutatedOpSegmentIds = new Set<string>();
+      for (const op of operations) {
+        const hadInFlightMutation = op.replaceIds.some((id) => {
+          const cur = afterById.get(id);
+          return Boolean(cur && cur.text !== expectedTexts[id]);
+        });
+        if (hadInFlightMutation) {
+          for (const id of op.replaceIds) {
+            mutatedOpSegmentIds.add(id);
+          }
+        }
+      }
+
+      let unexpectedUnrefinedCount = 0;
       for (const seg of targetSegments) {
         const updated = afterById.get(seg.id);
         if (!updated || updated.refined) {
           st.attemptsById.delete(seg.id);
           continue;
         }
-        // 若在途期间被新语音拼接改写了原文（expectedTexts 拦截），不算毒切片，重置重试次数留待下一轮精修
-        if (updated.text !== expectedTexts[seg.id]) {
+        if (updated.text !== expectedTexts[seg.id] || mutatedOpSegmentIds.has(seg.id)) {
           st.attemptsById.delete(seg.id);
           continue;
         }
         if (pendingTailIds.has(seg.id)) {
-          // 合法的未说完句尾留到下一批合并，但仍受最大尝试次数兜底防永久滞留
           if ((st.attemptsById.get(seg.id) ?? 0) >= MAX_SEGMENT_ATTEMPTS + 1) {
             st.skippedIds.add(seg.id);
             st.attemptsById.delete(seg.id);
           }
           continue;
         }
+        unexpectedUnrefinedCount += 1;
         if ((st.attemptsById.get(seg.id) ?? 0) >= MAX_SEGMENT_ATTEMPTS) {
           st.skippedIds.add(seg.id);
           st.attemptsById.delete(seg.id);
         }
       }
 
-      // 重置未精修计时起点；若后方仍有完整批次积压则立刻继续推进
-      const remaining = afterSession
-        ? selectRefinementWindow(afterSession.segments, st.skippedIds).targetSegments
-        : [];
-      st.oldestUnrefinedAt = remaining.length > 0 ? Date.now() : 0;
-      if (!flushAll && !st.flushing && !st.closed && remaining.length >= MAX_BATCH_SEGMENTS) {
+      if (unexpectedUnrefinedCount > 0) {
+        logWarn(
+          'summary',
+          `Live refinement pass left ${unexpectedUnrefinedCount}/${targetSegments.length} segments unrefined (returned ${items.length} items)`,
+          {
+            event: 'stt.refine_partial_coverage',
+            sessionId,
+            data: {
+              requested: targetSegments.length,
+              returnedItems: items.length,
+              unrefined: unexpectedUnrefinedCount,
+            },
+          },
+        );
+      }
+
+      // 更新未精修队头计时起点（若队头切片未变化则保留真实等待时长，绝不归零重算）
+      const afterWindow = afterSession
+        ? selectRefinementWindow(afterSession.segments, st.skippedIds, profile)
+        : null;
+      updateOldestUnrefinedClock(st, afterWindow?.targetSegments ?? []);
+      if (!flushAll && !st.flushing && !st.closed && (afterWindow?.targetSegments.length ?? 0) > 0) {
         st.rerunRequested = true;
       }
+      return true;
     } catch (err) {
+      passErrored = true;
       // 单批连续失败达上限后跳过该批队头，绝不因单点失败锁死后续整场精修
       for (const seg of targetSegments) {
         if ((st.attemptsById.get(seg.id) ?? 0) >= MAX_SEGMENT_ATTEMPTS) {
@@ -430,13 +585,32 @@ function runRefinementPass(
         event: 'stt.refine_skipped',
         sessionId,
       });
+      return false;
     } finally {
       st.inFlight = false;
       st.inFlightPromise = null;
       const isCurrent = sessionStates.get(sessionId) === st;
-      if (isCurrent && !st.flushing && !st.closed && st.rerunRequested) {
+      if (isCurrent && !st.flushing && !st.closed) {
+        const latestState = useAppStore.getState();
+        const latestSession = latestState.sessions.find((s) => s.id === sessionId);
+        const latestProfile = getRefinementTimingProfile(latestState, bridge.isDesktop);
+        const remainingCount = latestSession
+          ? selectRefinementWindow(latestSession.segments, st.skippedIds, latestProfile)
+              .targetSegments.length
+          : 0;
+        const shouldContinue = st.rerunRequested || remainingCount > 0;
         st.rerunRequested = false;
-        scheduleLiveRefinement(sessionId, onPersist, onRetranslate);
+        if (shouldContinue) {
+          if (passErrored) {
+            clearTimer(st);
+            st.timer = setTimeout(() => {
+              st.timer = null;
+              scheduleLiveRefinement(sessionId, onPersist, onRetranslate);
+            }, ERROR_RETRY_BACKOFF_MS);
+          } else {
+            scheduleLiveRefinement(sessionId, onPersist, onRetranslate);
+          }
+        }
       } else {
         st.rerunRequested = false;
       }
@@ -462,32 +636,77 @@ export function scheduleLiveRefinement(
 
   const st = getOrCreateState(sessionId);
   if (st.flushing || st.closed) return;
-  const { targetSegments } = selectRefinementWindow(session.segments, st.skippedIds);
-  if (targetSegments.length === 0) {
+  if (st.inFlight) {
+    st.rerunRequested = true;
     clearTimer(st);
-    st.oldestUnrefinedAt = 0;
     return;
   }
-  if (st.oldestUnrefinedAt === 0) {
-    st.oldestUnrefinedAt = Date.now();
+  const profile = getRefinementTimingProfile(state, bridge.isDesktop);
+  const window = selectRefinementWindow(session.segments, st.skippedIds, profile);
+  const { targetSegments } = window;
+  if (targetSegments.length === 0) {
+    clearTimer(st);
+    updateOldestUnrefinedClock(st, []);
+    return;
   }
+  updateOldestUnrefinedClock(st, targetSegments);
 
-  if (shouldTriggerRefinementNow(targetSegments, st.oldestUnrefinedAt)) {
+  if (
+    shouldTriggerRefinementNow(targetSegments, st.oldestUnrefinedAt, Date.now(), {
+      profile,
+      boundedByBarrier: window.boundedByBarrier,
+      totalEligibleCount: window.totalEligibleCount,
+    })
+  ) {
     clearTimer(st);
     void runRefinementPass(sessionId, false, onPersist, onRetranslate);
     return;
   }
 
   const delayMs =
-    targetSegments.length >= MIN_BATCH_SEGMENTS
-      ? BOUNDARY_WAIT_MS
-      : Math.max(1000, SLOW_SPEAKER_MAX_WAIT_MS - (Date.now() - st.oldestUnrefinedAt));
+    targetSegments.length >= profile.minBatchSegments
+      ? profile.boundaryWaitMs
+      : Math.max(800, profile.slowSpeakerMaxWaitMs - (Date.now() - st.oldestUnrefinedAt));
 
   clearTimer(st);
   st.timer = setTimeout(() => {
     st.timer = null;
     void runRefinementPass(sessionId, false, onPersist, onRetranslate);
   }, delayMs);
+}
+
+async function drainFlushPasses(
+  sessionId: string,
+  st: SessionRefineState,
+  onPersist?: (sessionId: string) => void,
+  onRetranslate?: OnRefinedRetranslate,
+): Promise<void> {
+  const bridge = getPlatformBridge();
+  for (let pass = 0; pass < MAX_FLUSH_PASSES; pass++) {
+    if (st.closed || sessionStates.get(sessionId) !== st) return;
+    const state = useAppStore.getState();
+    const session = state.sessions.find((s) => s.id === sessionId);
+    if (!session) return;
+    const profile = getRefinementTimingProfile(state, bridge.isDesktop);
+    const beforeWin = selectRefinementWindow(session.segments, st.skippedIds, profile);
+    if (beforeWin.targetSegments.length === 0) return;
+
+    const beforeSig = beforeWin.targetSegments.map((s) => s.id).join(',');
+    const beforeSkipped = st.skippedIds.size;
+    const ok = await runRefinementPass(sessionId, true, onPersist, onRetranslate).catch(
+      () => false,
+    );
+    if (!ok) return;
+
+    const afterSession = useAppStore.getState().sessions.find((s) => s.id === sessionId);
+    if (!afterSession) return;
+    const afterWin = selectRefinementWindow(afterSession.segments, st.skippedIds, profile);
+    if (afterWin.targetSegments.length === 0) return;
+    const afterSig = afterWin.targetSegments.map((s) => s.id).join(',');
+    if (afterSig === beforeSig && st.skippedIds.size === beforeSkipped) {
+      return;
+    }
+  }
 }
 
 export async function flushLiveRefinement(
@@ -509,7 +728,7 @@ export async function flushLiveRefinement(
       return;
     }
     try {
-      await runRefinementPass(sessionId, true, onPersist, onRetranslate).catch(() => {});
+      await drainFlushPasses(sessionId, existing, onPersist, onRetranslate);
     } finally {
       if (finalClose) {
         if (sessionStates.get(sessionId) === existing) {
@@ -518,6 +737,7 @@ export async function flushLiveRefinement(
         clearRefinementPcmBuffer(sessionId);
       } else if (sessionStates.get(sessionId) === existing && !existing.closed) {
         existing.flushing = false;
+        existing.oldestUnrefinedId = null;
         existing.oldestUnrefinedAt = 0;
       }
     }
@@ -527,7 +747,7 @@ export async function flushLiveRefinement(
   const flushSt = getOrCreateState(sessionId);
   flushSt.flushing = true;
   try {
-    await runRefinementPass(sessionId, true, onPersist, onRetranslate).catch(() => {});
+    await drainFlushPasses(sessionId, flushSt, onPersist, onRetranslate);
   } finally {
     if (finalClose) {
       if (sessionStates.get(sessionId) === flushSt) {
@@ -536,6 +756,7 @@ export async function flushLiveRefinement(
       clearRefinementPcmBuffer(sessionId);
     } else if (sessionStates.get(sessionId) === flushSt && !flushSt.closed) {
       flushSt.flushing = false;
+      flushSt.oldestUnrefinedId = null;
       flushSt.oldestUnrefinedAt = 0;
     }
   }

@@ -1,6 +1,7 @@
 import {
   resolveAiAudioMultimodal,
-  supportsNativeWebSearch,
+  resolveAiNativeWebSearchDetail,
+  resolveAiVision,
   AI_PROVIDERS,
 } from '../config/ai-providers';
 import { getSttProviderMeta, STT_PROVIDERS } from '../config/stt-providers';
@@ -62,6 +63,8 @@ export interface ResolvedAiProvider {
   isCustom: boolean;
   config: AiProviderConfig;
   aiMultimodal: boolean;
+  aiVision: boolean;
+  aiNativeWebSearch: boolean;
 }
 
 export interface ResolvedSearchProvider {
@@ -209,7 +212,7 @@ export function hasAnyNativeSearchCapableAi(
   isDesktop: boolean,
 ): boolean {
   const chain = getEffectiveAiChain(state, isDesktop);
-  return chain.some((ai) => supportsNativeWebSearch(ai.baseId, ai.config.model).supported);
+  return chain.some((ai) => resolveAiNativeWebSearchDetail(ai.baseId, ai.config).supported);
 }
 
 export function isSearchConfigComplete(
@@ -305,6 +308,8 @@ export function resolveAiProvider(
       isCustom: true,
       config: { ...custom.config, customFormat: effectiveFormat },
       aiMultimodal: resolveAiAudioMultimodal(baseId, custom.config),
+      aiVision: resolveAiVision(baseId, custom.config),
+      aiNativeWebSearch: resolveAiNativeWebSearchDetail(baseId, custom.config).supported,
     };
   }
   const builtin = AI_PROVIDERS.find((p) => p.id === key);
@@ -318,6 +323,8 @@ export function resolveAiProvider(
     isCustom: false,
     config: cfg,
     aiMultimodal: resolveAiAudioMultimodal(builtin.id, cfg),
+    aiVision: resolveAiVision(builtin.id, cfg),
+    aiNativeWebSearch: resolveAiNativeWebSearchDetail(builtin.id, cfg).supported,
   };
 }
 
@@ -413,6 +420,8 @@ export function listAllAiProviders(
       isCustom: false,
       config: cfg,
       aiMultimodal: resolveAiAudioMultimodal(p.id, cfg),
+      aiVision: resolveAiVision(p.id, cfg),
+      aiNativeWebSearch: resolveAiNativeWebSearchDetail(p.id, cfg).supported,
     };
   });
   const customs = state.customAiProviders.map((c) => {
@@ -428,6 +437,8 @@ export function listAllAiProviders(
       isCustom: true,
       config: { ...c.config, customFormat: effectiveFormat },
       aiMultimodal: resolveAiAudioMultimodal(baseId, c.config),
+      aiVision: resolveAiVision(baseId, c.config),
+      aiNativeWebSearch: resolveAiNativeWebSearchDetail(baseId, c.config).supported,
     };
   });
   return [...builtins, ...customs];

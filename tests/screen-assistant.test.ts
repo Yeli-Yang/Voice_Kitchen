@@ -11,8 +11,20 @@ import { buildSummaryPrintableHtml } from '../src/services/export/pdf-export';
 import {
   buildScreenAssistantPrompts,
   extractRecentTranscriptSnippet,
+  getEffectiveVisionAiChain,
   parseVisionAnalysisOutput,
 } from '../src/services/screen-assistant';
+import {
+  resolveAiNativeWebSearchDetail,
+  resolveAiVisionDetail,
+} from '../src/config/ai-providers';
+import {
+  inspectOllamaModelCapabilities,
+  parseDiscoveredModels,
+  probeModelNativeWebSearchSupport,
+  probeModelVisionSupport,
+} from '../src/services/ai/model-discovery';
+import { useAppStore } from '../src/store/app-store';
 import {
   runAiTextCompletionStream,
   runAiVisionCompletionStream,
@@ -265,6 +277,12 @@ describe('Cross-Platform Screen Assistant & Keyframe Report (Windows / macOS / W
     // "Hello" in base64 is "SGVsbG8=" (5 bytes)
     expect(estimateDataUrlByteSize('data:image/jpeg;base64,SGVsbG8=')).toBe(5);
     expect(estimateDataUrlByteSize('data:image/jpeg;base64,SGk=')).toBe(2);
+
+    // Web snip capture flag hides in-page FloatingPill and resets cleanly
+    useRuntimeStore.getState().setWebSnipCapturing(true);
+    expect(useRuntimeStore.getState().webSnipCapturing).toBe(true);
+    useRuntimeStore.getState().resetRuntime();
+    expect(useRuntimeStore.getState().webSnipCapturing).toBe(false);
   });
 
   it('does not silently fall back to proxyHttp on 429/500 or empty stream', async () => {
@@ -330,5 +348,213 @@ describe('Cross-Platform Screen Assistant & Keyframe Report (Windows / macOS / W
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it('resolves vision & native web search capabilities with endpoint/probe/override/rule priority', () => {
+    expect(resolveAiVisionDetail('gemini', { model: 'gemini-2.5-flash' })).toEqual({
+      supported: true,
+      source: 'rule',
+    });
+    expect(resolveAiVisionDetail('deepseek', { model: 'deepseek-chat' })).toEqual({
+      supported: false,
+      source: 'rule',
+    });
+    expect(resolveAiVisionDetail('openai', { model: 'gpt-4o-audio-preview' })).toEqual({
+      supported: false,
+      source: 'rule',
+    });
+    expect(resolveAiVisionDetail('openai', { model: 'gpt-4o-mini' })).toEqual({
+      supported: true,
+      source: 'rule',
+    });
+    // Probe result overrides rule for exact model, and invalidates when model changes
+    expect(
+      resolveAiVisionDetail('wanwu', {
+        model: 'my-custom-text-model',
+        detectedVision: false,
+        detectedVisionModel: 'my-custom-text-model',
+        detectedVisionSource: 'probe',
+        supportsVisionOverride: true,
+      }),
+    ).toEqual({ supported: false, source: 'probe' });
+    expect(
+      resolveAiVisionDetail('wanwu', {
+        model: 'another-model',
+        detectedVision: false,
+        detectedVisionModel: 'my-custom-text-model',
+        detectedVisionSource: 'probe',
+        supportsVisionOverride: true,
+      }),
+    ).toEqual({ supported: true, source: 'override' });
+
+    // Native web search probe overrides static rule when gateway rejects search params
+    const probedOff = resolveAiNativeWebSearchDetail('openai', {
+      model: 'gpt-4o',
+      detectedNativeWebSearch: false,
+      detectedNativeWebSearchModel: 'gpt-4o',
+      detectedNativeWebSearchSource: 'probe',
+    });
+    expect(probedOff.supported).toBe(false);
+    expect(probedOff.source).toBe('probe');
+  });
+
+  it('parses both vision and audio modalities from /models and Ollama /api/show, and runs lightweight vision/web-search probes safely', async () => {
+    const discovered = parseDiscoveredModels(
+      'custom-openai',
+      JSON.stringify({
+        data: [
+          { id: 'omni-pro', input_modalities: ['text', 'image', 'audio'] },
+          { id: 'vl-fast', capabilities: { vision: true, audio: false } },
+          { id: 'text-only', input_modalities: ['text'] },
+        ],
+      }),
+      'openai',
+    );
+    expect(discovered.find((m) => m.id === 'omni-pro')).toMatchObject({
+      supportsVision: true,
+      supportsAudio: true,
+      source: 'endpoint',
+    });
+    expect(discovered.find((m) => m.id === 'vl-fast')).toMatchObject({
+      supportsVision: true,
+      supportsAudio: false,
+      source: 'endpoint',
+    });
+    expect(discovered.find((m) => m.id === 'text-only')).toMatchObject({
+      supportsVision: false,
+      supportsAudio: false,
+      source: 'endpoint',
+    });
+
+    const proxyHttp = vi.fn();
+    const fakeBridge = {
+      isDesktop: true,
+      platformName: 'windows',
+      proxyHttp,
+    } as unknown as PlatformBridge;
+
+    // Ollama /api/show returns vision + no audio
+    proxyHttp.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      bodyText: JSON.stringify({ capabilities: ['completion', 'vision'] }),
+    });
+    const ollamaCaps = await inspectOllamaModelCapabilities(
+      {
+        apiKey: '',
+        endpoint: 'http://127.0.0.1:11434/v1/chat/completions',
+        model: 'qwen2.5vl:7b',
+        customFormat: 'openai',
+      },
+      'qwen2.5vl:7b',
+      fakeBridge,
+    );
+    expect(ollamaCaps).toEqual({ supportsAudio: false, supportsVision: true });
+
+    // Vision probe: 200 OK -> supported: true
+    proxyHttp.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      bodyText: JSON.stringify({ choices: [{ message: { content: 'OK' } }] }),
+    });
+    const visOk = await probeModelVisionSupport(
+      'wanwu',
+      {
+        apiKey: 'sk-test',
+        endpoint: 'https://wan.vnet.com/v1/chat/completions',
+        model: 'gpt-4o',
+        customFormat: 'openai',
+      },
+      fakeBridge,
+    );
+    expect(visOk.supported).toBe(true);
+
+    // Vision probe: 400 image_url unsupported -> supported: false
+    proxyHttp.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      bodyText: '{"error":{"message":"image_url is not supported by this model"}}',
+    });
+    const visNo = await probeModelVisionSupport(
+      'deepseek',
+      {
+        apiKey: 'sk-test',
+        endpoint: 'https://api.deepseek.com/v1/chat/completions',
+        model: 'deepseek-chat',
+        customFormat: 'openai',
+      },
+      fakeBridge,
+    );
+    expect(visNo.supported).toBe(false);
+
+    // Native web search probe: gateway rejects tool param -> supported: false
+    proxyHttp.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      bodyText: '{"error":{"message":"unknown tool type: deepseek_web_search"}}',
+    });
+    const wsNo = await probeModelNativeWebSearchSupport(
+      'deepseek',
+      {
+        apiKey: 'sk-test',
+        endpoint: 'https://api.deepseek.com/v1/chat/completions',
+        model: 'deepseek-flash',
+        customFormat: 'openai',
+      },
+      fakeBridge,
+    );
+    expect(wsNo?.supported).toBe(false);
+
+    // Native web search probe: 429 rate limit -> returns null instead of false negative
+    proxyHttp.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      bodyText: 'rate limited',
+    });
+    const wsRateLimited = await probeModelNativeWebSearchSupport(
+      'gemini',
+      {
+        apiKey: 'gm-test',
+        endpoint: 'https://generativelanguage.googleapis.com/v1beta',
+        model: 'gemini-2.5-flash',
+        customFormat: 'openai',
+      },
+      fakeBridge,
+    );
+    expect(wsRateLimited).toBeNull();
+  });
+
+  it('prioritizes vision-capable providers ahead of text-only providers in screen capture chain', () => {
+    const snap = useAppStore.getState();
+    const state = {
+      ...snap,
+      aiEnabled: true,
+      aiFailoverChain: ['deepseek', 'gemini'],
+      aiConfigs: {
+        ...snap.aiConfigs,
+        deepseek: {
+          ...snap.aiConfigs.deepseek,
+          apiKey: 'sk-deepseek',
+          model: 'deepseek-chat',
+          detectedVision: false,
+          detectedVisionModel: 'deepseek-chat',
+          detectedVisionSource: 'probe' as const,
+        },
+        gemini: {
+          ...snap.aiConfigs.gemini,
+          apiKey: 'gm-key',
+          model: 'gemini-2.5-flash',
+          detectedVision: true,
+          detectedVisionModel: 'gemini-2.5-flash',
+          detectedVisionSource: 'probe' as const,
+        },
+      },
+      settings: {
+        ...snap.settings,
+        visionAiProviderKey: '',
+      },
+    };
+    const chain = getEffectiveVisionAiChain(state, true);
+    expect(chain.map((e) => e.key)).toEqual(['gemini', 'deepseek']);
   });
 });

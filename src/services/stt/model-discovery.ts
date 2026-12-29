@@ -95,11 +95,13 @@ export function parseSttDiscoveredModels(
       out.set(id, { id, label, isSpeechModel: canStt, source: 'endpoint' });
     }
     const items = Array.from(out.values());
-    if (items.length === 0) {
-      return [
+    const hasSpeech = items.some((m) => m.isSpeechModel);
+    if (!hasSpeech) {
+      // ElevenLabs /v1/models 往往仅返回 TTS 语音合成模型，未包含 Scribe STT 时自动补齐官方 STT 模型
+      items.unshift(
         { id: 'scribe_v2', isSpeechModel: true, source: 'endpoint' },
         { id: 'scribe_v1', isSpeechModel: true, source: 'endpoint' },
-      ];
+      );
     }
     return items.sort((a, b) => {
       if (a.id === meta.defaultModel) return -1;

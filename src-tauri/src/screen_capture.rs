@@ -150,6 +150,111 @@ fn overlay_desired_visible(app: &AppHandle) -> bool {
         .load(Ordering::SeqCst)
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+async fn hide_windows_for_capture(
+    app: &AppHandle,
+    existing_was_overlay_visible: Option<bool>,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use tauri::Manager;
+
+    let state = app.state::<crate::AppRuntimeState>();
+    let _guard = state.overlay_lock.lock().await;
+    state.snip_in_progress.store(true, Ordering::SeqCst);
+
+    let mut hid_any = false;
+    if let Some(existing_snipper) = app.get_webview_window("snipper") {
+        if existing_snipper.is_visible().unwrap_or(false) {
+            hid_any = true;
+        }
+        let _ = existing_snipper.hide();
+    }
+
+    let overlay = app.get_webview_window("overlay");
+    let overlay_is_visible = overlay
+        .as_ref()
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    let desired_visible = state.overlay_desired_visible.load(Ordering::SeqCst);
+    let was_overlay_visible =
+        existing_was_overlay_visible.unwrap_or(overlay_is_visible || desired_visible);
+
+    if let Some(ref w) = overlay {
+        let _ = w.hide();
+        hid_any = true;
+    }
+    drop(_guard);
+
+    #[cfg(target_os = "windows")]
+    {
+        let overlay_hwnd_val = overlay
+            .as_ref()
+            .and_then(|w| w.hwnd().ok())
+            .map(|h| h.0 as isize);
+        if let (Some(ref w), Some(hwnd_val)) = (&overlay, overlay_hwnd_val) {
+            for attempt in 0..16 {
+                let still_visible = unsafe {
+                    use windows::Win32::Foundation::HWND;
+                    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+                    IsWindowVisible(HWND(hwnd_val as *mut core::ffi::c_void)).as_bool()
+                };
+                if !still_visible {
+                    break;
+                }
+                if attempt == 2 || attempt == 6 {
+                    let _ = w.hide();
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        }
+        if hid_any || was_overlay_visible {
+            // 同步等待 DWM 完成多帧合成刷新，避免透明 WebView2 悬浮窗残留在截屏像素中
+            let _ = tokio::task::spawn_blocking(|| {
+                use windows::Win32::Graphics::Dwm::DwmFlush;
+                for _ in 0..3 {
+                    let _ = unsafe { DwmFlush() };
+                }
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(90)).await;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(ref w) = overlay {
+            for _ in 0..12 {
+                if !w.is_visible().unwrap_or(false) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        }
+        if hid_any || was_overlay_visible {
+            tokio::time::sleep(Duration::from_millis(160)).await;
+        }
+    }
+
+    was_overlay_visible
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+async fn finish_snip_and_restore_overlay(app: &AppHandle, was_overlay_visible: bool) {
+    use std::sync::atomic::Ordering;
+    use tauri::Manager;
+
+    let state = app.state::<crate::AppRuntimeState>();
+    let _guard = state.overlay_lock.lock().await;
+    state.snip_in_progress.store(false, Ordering::SeqCst);
+    if was_overlay_visible && state.overlay_desired_visible.load(Ordering::SeqCst) {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            configure_overlay_window_platform(&overlay);
+            let _ = overlay.show();
+        }
+    }
+}
+
 // ========================= Windows 原生实现 =========================
 
 #[cfg(target_os = "windows")]
@@ -814,6 +919,7 @@ mod macos_ffi {
         pub fn vk_mac_query_display_and_windows_json() -> *mut c_char;
         pub fn vk_mac_free_cstr(ptr: *mut c_char);
         pub fn vk_mac_elevate_snipper_window(ns_window_ptr: *mut c_void);
+        pub fn vk_mac_configure_overlay_window(ns_window_ptr: *mut c_void);
     }
 
     pub fn query_display_and_windows() -> Result<super::MacDisplayQueryPayload, String> {
@@ -907,25 +1013,51 @@ fn position_and_elevate_mac_snipper(
 
 // ========================= 通用桌面命令接口 =========================
 
+/// 在 macOS 上将独立悬浮窗设为跨 Space 且支持覆盖全屏应用的浮动层级；其余平台无额外操作。
+pub fn configure_overlay_window_platform(win: &tauri::WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(ns_win) = win.ns_window() {
+            unsafe {
+                macos_ffi::vk_mac_configure_overlay_window(ns_win);
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = win;
+    }
+}
+
 /// 清理进行中的交互式截屏会话、按需隐藏 snipper 覆盖层、恢复之前可见的悬浮窗并广播取消事件。
 pub fn cleanup_pending_snip_and_restore(app: &AppHandle, hide_snipper: bool) -> bool {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
+        use std::sync::atomic::Ordering;
         use tauri::{Emitter, Manager};
         if hide_snipper {
             if let Some(snipper) = app.get_webview_window("snipper") {
                 let _ = snipper.hide();
             }
         }
+        let runtime_state = app.state::<crate::AppRuntimeState>();
+        let was_in_progress = runtime_state.snip_in_progress.swap(false, Ordering::SeqCst);
         let pending = pending_snip_slot().lock().ok().and_then(|mut g| g.take());
         if let Some(state) = pending {
             if state.was_overlay_visible && overlay_desired_visible(app) {
                 if let Some(overlay) = app.get_webview_window("overlay") {
+                    configure_overlay_window_platform(&overlay);
                     let _ = overlay.show();
                 }
             }
             let _ = app.emit("vk-snip-cancelled", ());
             return true;
+        }
+        if was_in_progress && overlay_desired_visible(app) {
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                configure_overlay_window_platform(&overlay);
+                let _ = overlay.show();
+            }
         }
         false
     }
@@ -954,7 +1086,6 @@ pub async fn start_interactive_snip(app: AppHandle, session_id: String) -> Resul
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
-        use std::time::Duration;
         use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
         // 重入保护：若已有进行中的截屏会话，保留原始 was_overlay_visible，避免读到隐藏后的 false
@@ -963,31 +1094,11 @@ pub async fn start_interactive_snip(app: AppHandle, session_id: String) -> Resul
             .ok()
             .and_then(|g| g.as_ref().map(|s| s.was_overlay_visible));
 
-        let mut hid_existing_snipper = false;
-        if let Some(existing_snipper) = app.get_webview_window("snipper") {
-            if existing_snipper.is_visible().unwrap_or(false) {
-                let _ = existing_snipper.hide();
-                hid_existing_snipper = true;
-            }
-        }
-
-        let overlay = app.get_webview_window("overlay");
-        let overlay_is_visible = overlay
-            .as_ref()
-            .and_then(|w| w.is_visible().ok())
-            .unwrap_or(false);
-        let was_overlay_visible = existing_was_overlay_visible.unwrap_or(overlay_is_visible);
-        if overlay_is_visible {
-            if let Some(ref w) = overlay {
-                let _ = w.hide();
-            }
-        }
-        if overlay_is_visible || hid_existing_snipper {
-            tokio::time::sleep(Duration::from_millis(65)).await;
-        }
+        let was_overlay_visible =
+            hide_windows_for_capture(&app, existing_was_overlay_visible).await;
 
         let sid_clone = session_id.clone();
-        let captured = tokio::task::spawn_blocking(
+        let captured_join = tokio::task::spawn_blocking(
             move || -> Result<(SnipperPlacement, u32, u32, RgbaImage, InteractiveSnipPayload), String> {
                 #[cfg(target_os = "windows")]
                 {
@@ -1071,9 +1182,17 @@ pub async fn start_interactive_snip(app: AppHandle, session_id: String) -> Resul
                     ))
                 }
             },
-        )
-        .await
-        .map_err(|e| format!("抓屏线程异常: {e}"))?;
+        );
+        let captured = match captured_join.await {
+            Ok(res) => res,
+            Err(e) => {
+                if let Ok(mut g) = pending_snip_slot().lock() {
+                    g.take();
+                }
+                finish_snip_and_restore_overlay(&app, was_overlay_visible).await;
+                return Err(format!("抓屏线程异常: {e}"));
+            }
+        };
 
         let (placement, mon_w, mon_h, rgba, payload) = match captured {
             Ok(v) => v,
@@ -1081,11 +1200,7 @@ pub async fn start_interactive_snip(app: AppHandle, session_id: String) -> Resul
                 if let Ok(mut g) = pending_snip_slot().lock() {
                     g.take();
                 }
-                if was_overlay_visible && overlay_desired_visible(&app) {
-                    if let Some(ref w) = overlay {
-                        let _ = w.show();
-                    }
-                }
+                finish_snip_and_restore_overlay(&app, was_overlay_visible).await;
                 return Err(err);
             }
         };
@@ -1104,11 +1219,7 @@ pub async fn start_interactive_snip(app: AppHandle, session_id: String) -> Resul
             })
             .map_err(|_| "截屏状态锁异常".to_string());
         if let Err(err) = store_res {
-            if was_overlay_visible && overlay_desired_visible(&app) {
-                if let Some(ref w) = overlay {
-                    let _ = w.show();
-                }
-            }
+            finish_snip_and_restore_overlay(&app, was_overlay_visible).await;
             return Err(err);
         }
 
@@ -1194,17 +1305,27 @@ pub async fn confirm_interactive_snip(
             let _ = snipper.hide();
         }
 
-        let pending = pending_snip_slot()
-            .lock()
-            .map_err(|_| "截屏状态锁异常".to_string())?
-            .take();
+        let pending_res = {
+            pending_snip_slot()
+                .lock()
+                .map(|mut guard| guard.take())
+                .map_err(|_| "截屏状态锁异常".to_string())
+        };
+        let pending = match pending_res {
+            Ok(p) => p,
+            Err(err) => {
+                finish_snip_and_restore_overlay(&app, true).await;
+                return Err(err);
+            }
+        };
 
         let Some(state) = pending else {
+            finish_snip_and_restore_overlay(&app, true).await;
             return Err("没有进行中的截屏会话".into());
         };
 
         let was_overlay_visible = state.was_overlay_visible;
-        let crop_res =
+        let crop_join =
             tokio::task::spawn_blocking(move || -> Result<CapturedKeyframeResult, String> {
                 let mw = state.monitor_width;
                 let mh = state.monitor_height;
@@ -1222,14 +1343,17 @@ pub async fn confirm_interactive_snip(
                     DynamicImage::ImageRgba8(state.rgba).crop_imm(safe_x, safe_y, safe_w, safe_h);
                 encode_and_save_keyframe(&state.session_id, cropped)
             })
-            .await
-            .map_err(|e| format!("裁剪截图线程异常: {e}"))?;
+            .await;
 
-        if was_overlay_visible && overlay_desired_visible(&app) {
-            if let Some(overlay) = app.get_webview_window("overlay") {
-                let _ = overlay.show();
+        finish_snip_and_restore_overlay(&app, was_overlay_visible).await;
+
+        let crop_res = match crop_join {
+            Ok(res) => res,
+            Err(e) => {
+                let _ = app.emit("vk-snip-cancelled", ());
+                return Err(format!("裁剪截图线程异常: {e}"));
             }
-        }
+        };
 
         match crop_res {
             Ok(result) => {
@@ -1273,23 +1397,10 @@ pub async fn capture_screen_keyframe(
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
-        use std::time::Duration;
-        use tauri::Manager;
-
-        let overlay = app.get_webview_window("overlay");
-        let was_overlay_visible = overlay
-            .as_ref()
-            .and_then(|w| w.is_visible().ok())
-            .unwrap_or(false);
-        if was_overlay_visible {
-            if let Some(ref w) = overlay {
-                let _ = w.hide();
-            }
-            tokio::time::sleep(Duration::from_millis(75)).await;
-        }
+        let was_overlay_visible = hide_windows_for_capture(&app, None).await;
 
         let sid = session_id.clone();
-        let capture_res =
+        let capture_join =
             tokio::task::spawn_blocking(move || -> Result<CapturedKeyframeResult, String> {
                 #[cfg(target_os = "windows")]
                 let rgba = {
@@ -1313,16 +1424,14 @@ pub async fn capture_screen_keyframe(
                 }
                 encode_and_save_keyframe(&sid, DynamicImage::ImageRgba8(rgba))
             })
-            .await
-            .map_err(|e| format!("抓屏线程异常: {e}"))?;
+            .await;
 
-        if was_overlay_visible && overlay_desired_visible(&app) {
-            if let Some(ref w) = overlay {
-                let _ = w.show();
-            }
+        finish_snip_and_restore_overlay(&app, was_overlay_visible).await;
+
+        match capture_join {
+            Ok(res) => res,
+            Err(e) => Err(format!("抓屏线程异常: {e}")),
         }
-
-        capture_res
     }
 }
 

@@ -134,6 +134,17 @@ describe('v1.2 Updater & Azure Streaming', () => {
     );
     expect(elevenParsed[0]).toMatchObject({ id: 'scribe_v2', isSpeechModel: true });
 
+    // ElevenLabs /v1/models only listing TTS models must still surface scribe_v2 as top STT choice
+    const elevenTtsOnly = parseSttDiscoveredModels(
+      'elevenlabs',
+      JSON.stringify([
+        { model_id: 'eleven_multilingual_v2', can_do_speech_to_text: false },
+        { model_id: 'eleven_flash_v2_5', can_do_speech_to_text: false },
+      ]),
+      'elevenlabs',
+    );
+    expect(elevenTtsOnly[0]).toMatchObject({ id: 'scribe_v2', isSpeechModel: true });
+
     expect(formatHttpProviderError('Groq Whisper', 401, 'bad key')).toContain('鉴权失败 (401)');
     expect(formatHttpProviderError('OpenAI STT', 429, 'rate limit')).toContain('请求受限 (429)');
     expect(formatHttpProviderError('Azure STT', 500, 'err')).toContain('请求失败 (500)');

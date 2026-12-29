@@ -63,7 +63,7 @@ export function buildRefinementPrompts(params: RefineTranscriptWindowParams): {
   const systemLines = [
     '你是实时会议逐字稿校对编辑，负责把多条 STT 短草稿按真实语义重组纠错。',
     '规则：',
-    '1. 仅可合并同说话人（speakerRole 与 speakerId 相同）的连续残句，严禁跨说话人合并。',
+    '1. 仅可合并同说话人（spk 相同）的物理相邻残句，严禁跨说话人或跨句合并。',
     '2. 无视机械切片末尾的假标点，把切碎的一句话拼回完整自然句。',
     '3. 结合 context 与 glossary 修正同音错词、口吃重复与口语数字/编号；严禁总结、改写或遗漏事实。',
     ...(params.audio
@@ -74,21 +74,24 @@ export function buildRefinementPrompts(params: RefineTranscriptWindowParams): {
     params.flushAll
       ? '4. 本批为收尾，全部定稿（不要输出 pendingTail）。'
       : '4. 仅当最后一项明显话未说完（停在介词/连词/未完从句）时加 "pendingTail":true，已说完的项省略该字段。',
+    '5. 必须按顺序覆盖 targets 中的全部编号 i（1..N），无需修改的句子也必须原样输出并保留编号，严禁漏掉任何编号。',
     translateOption
-      ? `5. 为每项输出自然准确的「${translateOption.name}」译文（translation 字段）。`
-      : '5. 无需翻译，不要输出 translation 字段。',
-    '6. 仅返回合法 JSON：{"items":[{"sourceIds":["id1","id2"],"text":"精修后原文"}]}（按需附 translation / pendingTail）。',
+      ? `6. 为每项输出自然准确的「${translateOption.name}」译文（translation 字段）。`
+      : '6. 无需翻译，不要输出 translation 字段。',
+    '7. 仅返回合法 JSON：{"items":[{"ids":[1,2],"text":"精修后原文"}]}（按需附 translation / pendingTail）。',
   ];
 
+  // 使用短整数编号 i=1..N 替代长随机 seg-xxx 字符串，大幅减少输出 Token 提速并消除 ID 拼写错误导致的漏句
   const payload: Record<string, unknown> = {
-    context: params.contextSegments.map((s) => `[${s.speakerLabel}] ${s.text}`),
-    targets: params.targetSegments.map((s) => ({
-      id: s.id,
-      speakerId: s.speakerId,
-      speakerRole: s.speakerRole,
+    targets: params.targetSegments.map((s, idx) => ({
+      i: idx + 1,
+      spk: s.speakerId === s.speakerRole ? s.speakerRole : `${s.speakerRole}:${s.speakerId}`,
       text: s.text,
     })),
   };
+  if (params.contextSegments.length > 0) {
+    payload.context = params.contextSegments.map((s) => `[${s.speakerLabel}] ${s.text}`);
+  }
   if (params.audio?.trackLabel) {
     payload.audioTrack = params.audio.trackLabel;
   }
@@ -102,10 +105,39 @@ export function buildRefinementPrompts(params: RefineTranscriptWindowParams): {
   };
 }
 
+function resolveRefinementSegmentId(
+  rawValue: unknown,
+  byId: ReadonlyMap<string, TranscriptSegment>,
+  targetSegments: TranscriptSegment[],
+): string | null {
+  if (typeof rawValue === 'string') {
+    const trimmed = rawValue.trim();
+    if (!trimmed) return null;
+    if (byId.has(trimmed)) return trimmed;
+    const numMatch = trimmed.match(/^#?(\d+)$/);
+    if (numMatch) {
+      const idx = Number.parseInt(numMatch[1], 10) - 1;
+      if (idx >= 0 && idx < targetSegments.length) {
+        return targetSegments[idx].id;
+      }
+    }
+    return null;
+  }
+  if (typeof rawValue === 'number' && Number.isInteger(rawValue)) {
+    const idx = rawValue - 1;
+    if (idx >= 0 && idx < targetSegments.length) {
+      return targetSegments[idx].id;
+    }
+    const asStr = String(rawValue);
+    if (byId.has(asStr)) return asStr;
+  }
+  return null;
+}
+
 /**
  * 校验并清洗 LLM 返回的结构化精修结果：
- * - 只接受属于当前窗口的有效 segment ID，且每个 ID 至多使用一次；
- * - 强制防御跨说话人合并（若模型异常将不同 speakerId/speakerRole 合进同一项，自动拒绝该项保留原样）；
+ * - 同时兼容紧凑短编号 ids:[1,2] 与原始 sourceIds:["seg-..."]，且每个 ID 至多使用一次；
+ * - 强制防御跨说话人合并与跨句乱序合并（若模型异常合并，自动拒绝该项保留原样）；
  * - 仅允许最后一项标记 pendingTail。
  */
 export function parseRefinementResponse(
@@ -126,10 +158,24 @@ export function parseRefinementResponse(
   for (const entry of parsed.items) {
     if (!entry || typeof entry !== 'object') continue;
     const obj = entry as Record<string, unknown>;
-    const rawIds = Array.isArray(obj.sourceIds)
-      ? obj.sourceIds.map((v) => String(v).trim()).filter(Boolean)
-      : [];
-    const uniqueValidIds = rawIds.filter((id) => byId.has(id) && !usedIds.has(id));
+    const rawList: unknown[] = Array.isArray(obj.ids)
+      ? obj.ids
+      : Array.isArray(obj.sourceIds)
+        ? obj.sourceIds
+        : obj.i !== undefined
+          ? [obj.i]
+          : obj.id !== undefined
+            ? [obj.id]
+            : [];
+
+    const seenInItem = new Set<string>();
+    const uniqueValidIds: string[] = [];
+    for (const rawId of rawList) {
+      const resolved = resolveRefinementSegmentId(rawId, byId, targetSegments);
+      if (!resolved || usedIds.has(resolved) || seenInItem.has(resolved)) continue;
+      seenInItem.add(resolved);
+      uniqueValidIds.push(resolved);
+    }
     if (uniqueValidIds.length === 0) continue;
 
     // 强制防御跨说话人合并 + 强制防御跨过中间发言人合并（必须物理相邻，杜绝说话顺序错乱）
@@ -201,7 +247,7 @@ export async function refineTranscriptWindow(
       // 音频多模态单次异常时无缝退回纯文本精修，确保慢轨稳定不丢批
       const fallbackPrompts = buildRefinementPrompts({ ...params, audio: undefined });
       const rawFallback = await runAiTextCompletion(
-        { ...opts, allowThinking: false },
+        { ...opts, allowThinking: false, temperature: 0.1, maxTokens: 2048 },
         fallbackPrompts.systemPrompt,
         fallbackPrompts.userPrompt,
       );
@@ -209,7 +255,7 @@ export async function refineTranscriptWindow(
     }
   }
   const raw = await runAiTextCompletion(
-    { ...opts, allowThinking: false },
+    { ...opts, allowThinking: false, temperature: 0.1, maxTokens: 2048 },
     systemPrompt,
     userPrompt,
   );

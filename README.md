@@ -58,7 +58,7 @@
 | **系统内录 + 麦克风双轨** | 原生 WASAPI Loopback（免虚拟声卡，支持录中热切） | 原生 Core Audio Process Tap（免虚拟声卡/录屏权限，支持录中热切） | 浏览器标签页/屏幕共享音频 + 麦克风（支持录中热切） |
 | **外部录音导入 (WAV / MP3)** | 支持（Rust `symphonia` 流式解码 + 拖拽导入） | 支持（Rust `symphonia` 流式解码 + 拖拽导入） | 支持（Web `AudioContext` 解码 + 拖拽导入） |
 | **本地离线转写 (STT)** | 支持（应用内按需一键下载 Whisper） | 支持（应用内按需一键下载 Whisper） | 不支持（使用云端 STT） |
-| **置顶悬浮字幕窗** | 原生透明置顶窗口（含视觉分析卡片） | 原生透明置顶窗口（含视觉分析卡片） | Document PiP 置顶窗 / 页内可拖拽胶囊 + 响应式移动布局 |
+| **置顶悬浮字幕窗** | 原生透明置顶窗口（含视觉分析卡片，抓屏自动避让隐藏） | 原生透明置顶窗口（支持跨 Space / 全屏应用置顶，抓屏自动避让） | Document PiP 置顶窗 / 页内可拖拽胶囊（抓屏自动避让、无重复卡片）+ 响应式移动布局 |
 | **一键抓屏视觉分析 & 图文战报** | `Alt+A` 定屏抓屏 + Win32/UIA 元素自动框选 + 滚轮切层级 + 图文 HTML/PDF | `Option+A` 定屏抓屏 + CoreGraphics 窗口框选（按需授权，纯录音免权限）+ 图文 HTML/PDF | `Alt+A` / 按钮屏幕单帧裁剪（移动端选图）+ IndexedDB 关键帧 + 图文 HTML/PDF |
 | **本地 MCP / Agent 联动** | 支持（stdio 本地桥接，8 项工具） | 支持（stdio 本地桥接，8 项工具） | 不支持 |
 | **成品默认导出位置** | `文档\VoiceKitchen Exports\` | `~/Documents/VoiceKitchen Exports/` | 浏览器默认下载目录 |
@@ -68,16 +68,16 @@
 
 ## 用 AI Agent 一键安装与部署
 
-将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.6.0/Install_for_Agent.md) 完成下载、校验与安装：
+将下方任一提示词发给任意 Coding / CLI Agent（Claude Code、Cursor、Antigravity、Codex CLI、Gemini CLI 等），Agent 会读取固定版本的 [Install_for_Agent.md](https://github.com/Yeli-Yang/Voice_Kitchen/blob/v1.6.1/Install_for_Agent.md) 完成下载、校验与安装：
 
 - **本地安装**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.6.0/Install_for_Agent.md> ，帮我本地安装 Voice Kitchen 客户端。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.6.1/Install_for_Agent.md> ，帮我本地安装 Voice Kitchen 客户端。
 - **部署 Web 版到任意静态平台（Cloudflare / Vercel / Netlify 等）**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.6.0/Install_for_Agent.md> ，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.6.1/Install_for_Agent.md> ，把 Voice Kitchen Web 版部署到我的 Cloudflare Workers（或替换为 Vercel / Netlify / 静态服务器）。
 - **配置本地客户端、MCP & Skills**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.6.0/Install_for_Agent.md> ，安装本地 Voice Kitchen 客户端并配置本地 MCP 服务和配套 Skills。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.6.1/Install_for_Agent.md> ，安装本地 Voice Kitchen 客户端并配置本地 MCP 服务和配套 Skills。
 - **全套一键部署**：
-  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.6.0/Install_for_Agent.md> ，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
+  > 读取 <https://raw.githubusercontent.com/Yeli-Yang/Voice_Kitchen/v1.6.1/Install_for_Agent.md> ，帮我本地安装客户端、配置 MCP 并把 Web 版部署到 Cloudflare Workers。
 
 ---
 

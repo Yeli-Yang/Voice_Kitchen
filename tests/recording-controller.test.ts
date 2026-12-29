@@ -261,4 +261,37 @@ describe('recording-controller lifecycle & retranslation regression guards', () 
       expect(seg?.pendingTranslation).toBe(false);
     });
   });
+
+  it('dismisses previous recording screenshot assistant card and toast when starting a new recording', async () => {
+    const curSettings = useAppStore.getState().settings;
+    useAppStore.setState({
+      settings: {
+        ...curSettings,
+        showFloatingPill: true,
+      },
+    });
+    useRuntimeStore.getState().setScreenAssistant({
+      visible: true,
+      collapsed: false,
+      status: 'done',
+      keyframeId: 'kf-old-1',
+      keyframeIndex: 1,
+      sessionId: 'rec-previous-session',
+      timestampMs: 12_000,
+      imagePreviewUrl: 'data:image/jpeg;base64,/9j/old==',
+      analysisText: '上次录音的截图分析',
+      caption: '旧截图',
+      error: null,
+    });
+    useRuntimeStore.getState().setScreenToast('旧提示');
+
+    await startRecordingSession();
+
+    const rt = useRuntimeStore.getState();
+    expect(rt.screenAssistant.visible).toBe(false);
+    expect(rt.screenAssistant.keyframeId).toBeNull();
+    expect(rt.screenAssistant.imagePreviewUrl).toBeNull();
+    expect(rt.screenToast).toBeNull();
+    expect(mocks.bridge.setOverlayVisible).toHaveBeenCalledWith(true, false, 96);
+  });
 });

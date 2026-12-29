@@ -569,6 +569,10 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const [keyframeThumbUrls, setKeyframeThumbUrls] = useState<Record<string, string>>({});
   const screenAssistant = useRuntimeStore((s) => s.screenAssistant);
   const screenToast = useRuntimeStore((s) => s.screenToast);
+  const webPipActive = useRuntimeStore((s) => s.webPipActive);
+  // Web 端当 Document PiP 窗或页内悬浮胶囊正在展示时，由悬浮窗统一承载视觉分析卡片，避免与录音室顶栏重复双显
+  const webOverlayHandlesAssistant =
+    !bridge.isDesktop && (webPipActive || (settings.showFloatingPill && recordingStatus !== 'idle'));
 
   const caps = evaluateStoreCapabilities(providerSlice, bridge.isDesktop);
   const sttDisplay = resolvePrimarySttDisplay(providerSlice, bridge.isDesktop);
@@ -927,11 +931,24 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
   const handleOpenPiP = async () => {
     if (bridge.isDesktop) {
       const rt = useRuntimeStore.getState();
+      const scopedSessionId =
+        rt.recordingStatus !== 'idle' && rt.recordingSessionId
+          ? rt.recordingSessionId
+          : (activeSession?.id ?? null);
+      if (
+        rt.screenAssistant.visible &&
+        rt.screenAssistant.sessionId &&
+        scopedSessionId &&
+        rt.screenAssistant.sessionId !== scopedSessionId
+      ) {
+        rt.dismissScreenAssistant();
+      }
+      const freshSa = useRuntimeStore.getState().screenAssistant;
       rt.setOverlayExpanded(true);
       await bridge.setOverlayVisible(
         true,
         true,
-        computeVisionOverlayHeight(true, rt.screenAssistant.visible, rt.screenAssistant.collapsed),
+        computeVisionOverlayHeight(true, freshSa.visible, freshSa.collapsed),
       );
       return;
     }
@@ -1035,8 +1052,8 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
         </motion.div>
       )}
 
-      {/* Web / 移动端内联实时视觉分析卡片与抓屏轻提示 */}
-      {!bridge.isDesktop && screenToast && !screenAssistant.visible && (
+      {/* Web / 移动端内联实时视觉分析卡片与抓屏轻提示（未开启页内悬浮胶囊或 PiP 时显示，避免双份重复） */}
+      {!bridge.isDesktop && !webOverlayHandlesAssistant && screenToast && !screenAssistant.visible && (
         <motion.div
           initial={{ opacity: 0, y: -4 }}
           animate={{ opacity: 1, y: 0 }}
@@ -1051,7 +1068,12 @@ export function StudioView({ onOpenPip }: StudioViewProps) {
           {screenToast}
         </motion.div>
       )}
-      {!bridge.isDesktop && screenAssistant.visible && (
+      {!bridge.isDesktop &&
+        !webOverlayHandlesAssistant &&
+        screenAssistant.visible &&
+        (!screenAssistant.sessionId ||
+          !activeSession?.id ||
+          screenAssistant.sessionId === activeSession.id) && (
         <div className="shrink-0">
           <ScreenAssistantCard
             state={screenAssistant}

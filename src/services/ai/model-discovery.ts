@@ -1,9 +1,17 @@
-import { getAiProviderMeta, resolveAiAudioMultimodal } from '../../config/ai-providers';
+import {
+  getAiProviderMeta,
+  resolveAiAudioMultimodal,
+  supportsNativeWebSearch,
+} from '../../config/ai-providers';
 import type { AiDiscoveredModel, AiProviderConfig, AiProviderId } from '../../types/domain';
 import { encodeMono16kWav } from '../audio/wav-encoder';
 import { deriveTailReplacedUrl, formatHttpProviderError } from '../../utils/http-error';
 import type { PlatformBridge } from '../platform/platform-bridge';
-import { runAiAudioCompletion } from './ai-client';
+import {
+  runAiAudioCompletion,
+  runAiTextCompletionRich,
+  runAiVisionCompletion,
+} from './ai-client';
 
 export type DiscoveryEndpointKind = 'openai' | 'gemini' | 'claude' | 'xai-lang' | 'ollama-tags';
 
@@ -114,36 +122,62 @@ function extractModalityArray(raw: Record<string, unknown>): string[] | null {
   return null;
 }
 
-function inspectExplicitAudioSupport(
+function inspectExplicitModalities(
   raw: Record<string, unknown>,
-): { supportsAudio: boolean | null; source?: 'endpoint' } {
+): { supportsAudio: boolean | null; supportsVision: boolean | null; source?: 'endpoint' } {
+  let supportsAudio: boolean | null = null;
+  let supportsVision: boolean | null = null;
+  let hasEndpointSignal = false;
+
   const modalities = extractModalityArray(raw);
   if (modalities) {
-    return {
-      supportsAudio: modalities.some((m) => m === 'audio' || m.includes('audio')),
-      source: 'endpoint',
-    };
+    supportsAudio = modalities.some((m) => m === 'audio' || m.includes('audio'));
+    supportsVision = modalities.some(
+      (m) => m === 'image' || m === 'vision' || m.includes('image') || m.includes('vision'),
+    );
+    hasEndpointSignal = true;
   }
 
   const caps = raw.capabilities;
   if (Array.isArray(caps)) {
-    return {
-      supportsAudio: caps.some((c) => /audio/i.test(String(c))),
-      source: 'endpoint',
-    };
-  }
-
-  if (caps && typeof caps === 'object') {
+    const capStrs = caps.map((c) => String(c));
+    if (supportsAudio === null) {
+      supportsAudio = capStrs.some((c) => /audio/i.test(c));
+    }
+    if (supportsVision === null) {
+      supportsVision = capStrs.some((c) => /vision|image/i.test(c));
+    }
+    hasEndpointSignal = true;
+  } else if (caps && typeof caps === 'object') {
     const capObj = caps as Record<string, unknown>;
-    if (typeof capObj.audio === 'boolean') {
-      return { supportsAudio: capObj.audio, source: 'endpoint' };
+    if (supportsAudio === null) {
+      if (typeof capObj.audio === 'boolean') {
+        supportsAudio = capObj.audio;
+        hasEndpointSignal = true;
+      } else if (typeof capObj.audio_input === 'boolean') {
+        supportsAudio = capObj.audio_input;
+        hasEndpointSignal = true;
+      }
     }
-    if (typeof capObj.audio_input === 'boolean') {
-      return { supportsAudio: capObj.audio_input, source: 'endpoint' };
+    if (supportsVision === null) {
+      if (typeof capObj.vision === 'boolean') {
+        supportsVision = capObj.vision;
+        hasEndpointSignal = true;
+      } else if (typeof capObj.image === 'boolean') {
+        supportsVision = capObj.image;
+        hasEndpointSignal = true;
+      } else if (typeof capObj.image_input === 'boolean') {
+        supportsVision = capObj.image_input;
+        hasEndpointSignal = true;
+      }
     }
   }
 
-  return { supportsAudio: null };
+  return {
+    supportsAudio,
+    supportsVision,
+    source: hasEndpointSignal ? 'endpoint' : undefined,
+  };
 }
 
 export function parseDiscoveredModels(
@@ -169,12 +203,13 @@ export function parseDiscoveredModels(
       const id = rawName.replace(/^models\//, '').trim();
       if (!id) continue;
 
-      const explicit = inspectExplicitAudioSupport(obj);
+      const explicit = inspectExplicitModalities(obj);
       const label = typeof obj.displayName === 'string' && obj.displayName.trim() ? obj.displayName.trim() : undefined;
       out.set(id, {
         id,
         label,
         supportsAudio: explicit.supportsAudio,
+        supportsVision: explicit.supportsVision,
         source: explicit.source,
       });
     }
@@ -185,10 +220,11 @@ export function parseDiscoveredModels(
       const obj = item as Record<string, unknown>;
       const id = String(obj.name || obj.model || '').trim();
       if (!id) continue;
-      const explicit = inspectExplicitAudioSupport(obj);
+      const explicit = inspectExplicitModalities(obj);
       out.set(id, {
         id,
         supportsAudio: explicit.supportsAudio,
+        supportsVision: explicit.supportsVision,
         source: explicit.source,
       });
     }
@@ -215,7 +251,7 @@ export function parseDiscoveredModels(
         continue;
       }
 
-      const explicit = inspectExplicitAudioSupport(obj);
+      const explicit = inspectExplicitModalities(obj);
       const label =
         typeof obj.display_name === 'string' && obj.display_name.trim()
           ? obj.display_name.trim()
@@ -227,6 +263,7 @@ export function parseDiscoveredModels(
         id,
         label,
         supportsAudio: explicit.supportsAudio,
+        supportsVision: explicit.supportsVision,
         source: explicit.source,
       });
     }
@@ -307,11 +344,11 @@ export async function fetchProviderModels(
   throw lastErr ?? new Error('拉取模型列表失败');
 }
 
-export async function inspectOllamaModelAudioSupport(
+export async function inspectOllamaModelCapabilities(
   config: AiProviderConfig,
   modelId: string,
   bridge: PlatformBridge,
-): Promise<boolean | null> {
+): Promise<{ supportsAudio: boolean | null; supportsVision: boolean | null } | null> {
   const rawEndpoint = (config.endpoint || getAiProviderMeta('ollama').defaultEndpoint || '').trim();
   const targetModel = modelId.trim();
   if (!rawEndpoint || !targetModel) return null;
@@ -333,15 +370,128 @@ export async function inspectOllamaModelAudioSupport(
     if (!resp.ok) return null;
     const json = JSON.parse(resp.bodyText) as { capabilities?: unknown };
     if (!Array.isArray(json.capabilities)) return null;
-    return json.capabilities.some((c) => /audio/i.test(String(c)));
+    const caps = json.capabilities.map((c) => String(c));
+    return {
+      supportsAudio: caps.some((c) => /audio/i.test(c)),
+      supportsVision: caps.some((c) => /vision|image/i.test(c)),
+    };
   } catch {
     return null;
   }
 }
 
+export async function inspectOllamaModelAudioSupport(
+  config: AiProviderConfig,
+  modelId: string,
+  bridge: PlatformBridge,
+): Promise<boolean | null> {
+  const caps = await inspectOllamaModelCapabilities(config, modelId, bridge);
+  return caps ? caps.supportsAudio : null;
+}
+
 const UNSUPPORTED_AUDIO_ERR_RE =
   /(400|415|422|input_audio|audio|modality|modalities|inlineData|unsupported media|does not support|not supported|invalid.*type|cannot read)/i;
+const UNSUPPORTED_VISION_ERR_RE =
+  /(400|415|422|image_url|image|vision|multimodal|modality|modalities|inline_data|inlineData|unsupported media|does not support|not supported|invalid.*type|unknown variant|cannot read|expect.*string)/i;
+const UNSUPPORTED_WEB_SEARCH_ERR_RE =
+  /(400|404|422|tool|search|grounding|responses|unsupported|does not support|not supported|unknown.*field|unrecognized|invalid.*param)/i;
 const AUTH_OR_RATE_ERR_RE = /(401|403|429|鉴权失败|速率限制|HTTP 请求发送失败|Proxy|CORS)/i;
+
+/** 极小合法 1×1 透明 PNG（仅 68 字节，用于极低开销实测视觉多模态支持） */
+const TINY_PROBE_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1cAAAAASUVORK5CYII=';
+
+export async function probeModelVisionSupport(
+  providerId: AiProviderId,
+  config: AiProviderConfig,
+  bridge: PlatformBridge,
+): Promise<{ supported: boolean; detail: string }> {
+  const meta = getAiProviderMeta(providerId);
+  const format = resolveFormat(providerId, config);
+  if (format === 'mcp') {
+    return {
+      supported: false,
+      detail: 'MCP 模式暂不支持直接传入截图分析',
+    };
+  }
+  const isCustomLocalKeyless =
+    (providerId === 'custom-openai' || providerId === 'custom-claude') &&
+    isLocalOrLanEndpoint(config.endpoint);
+  if (meta.requiresKey && !isCustomLocalKeyless && !config.apiKey.trim()) {
+    throw new Error(`请先填写 ${meta.name} 的 API Key 再检测图片理解能力`);
+  }
+  const targetModel = config.model.trim();
+  if (!targetModel) {
+    throw new Error('请先填写模型名称后再检测图片理解能力');
+  }
+
+  try {
+    await runAiVisionCompletion(
+      { providerId, config, bridge, allowThinking: false, maxTokens: 16 },
+      'You are a vision capability probe.',
+      'Reply with OK only.',
+      TINY_PROBE_PNG_DATA_URL,
+      { detail: 'low' },
+    );
+    return {
+      supported: true,
+      detail: `实测通过：模型「${targetModel}」支持图片理解（可用于抓屏实时分析）`,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (AUTH_OR_RATE_ERR_RE.test(msg)) {
+      throw err instanceof Error ? err : new Error(msg);
+    }
+    if (UNSUPPORTED_VISION_ERR_RE.test(msg)) {
+      return {
+        supported: false,
+        detail: `实测不支持：模型「${targetModel}」暂不支持图片输入`,
+      };
+    }
+    throw err instanceof Error ? err : new Error(msg);
+  }
+}
+
+/**
+ * 轻量原生联网参数校验探针：仅在规则判定可能支持原生联网的服务商上运行，
+ * 附带原生联网参数但明确指令不触发外部搜索，以零/极低额外搜索费检验中转网关与模型是否接受搜索工具参数。
+ */
+export async function probeModelNativeWebSearchSupport(
+  providerId: AiProviderId,
+  config: AiProviderConfig,
+  bridge: PlatformBridge,
+): Promise<{ supported: boolean; detail: string } | null> {
+  const targetModel = config.model.trim();
+  const rule = supportsNativeWebSearch(providerId, targetModel);
+  if (!rule.supported || !targetModel) {
+    return { supported: false, detail: rule.label };
+  }
+
+  try {
+    await runAiTextCompletionRich(
+      { providerId, config, bridge, allowThinking: false, maxTokens: 16 },
+      'Connectivity probe. Do NOT call any web search tool.',
+      'Reply with OK only.',
+      { enableNativeWebSearch: true },
+    );
+    return {
+      supported: true,
+      detail: `实测通过：${rule.label}参数已被网关接受`,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (AUTH_OR_RATE_ERR_RE.test(msg)) {
+      return null;
+    }
+    if (UNSUPPORTED_WEB_SEARCH_ERR_RE.test(msg)) {
+      return {
+        supported: false,
+        detail: `实测不支持：当前网关或模型拒绝了原生联网参数（可配置外置搜索）`,
+      };
+    }
+    return null;
+  }
+}
 
 export async function probeModelAudioMultimodal(
   providerId: AiProviderId,

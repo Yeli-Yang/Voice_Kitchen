@@ -231,34 +231,54 @@ export async function runWebInteractiveSnip(): Promise<EncodedWebKeyframe | null
     typeof navigator !== 'undefined' &&
     typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
-  const sourceCanvas = hasDisplayMedia
-    ? await captureFrameFromDisplayMedia()
-    : await pickImageFileToCanvas();
-
-  if (!sourceCanvas) {
-    return null;
-  }
-
-  const previewDataUrl = sourceCanvas.toDataURL('image/jpeg', 0.85);
-  const pickedRect = await new Promise<WebSnipNormRect | null>((resolve) => {
-    const prev = useRuntimeStore.getState().webSnipRequest;
-    if (prev) {
-      prev.resolve(null);
+  useRuntimeStore.getState().setWebSnipCapturing(true);
+  try {
+    // 等待两帧渲染，确保页内悬浮窗在浏览器截屏或选择画面前先彻底隐藏
+    if (typeof requestAnimationFrame === 'function') {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
     }
-    useRuntimeStore.getState().setWebSnipRequest({
-      screenshotDataUrl: previewDataUrl,
-      width: sourceCanvas.width,
-      height: sourceCanvas.height,
-      resolve: (rect) => {
-        useRuntimeStore.getState().setWebSnipRequest(null);
-        resolve(rect);
-      },
+
+    const sourceCanvas = hasDisplayMedia
+      ? await captureFrameFromDisplayMedia()
+      : await pickImageFileToCanvas();
+
+    if (!sourceCanvas) {
+      return null;
+    }
+
+    const previewDataUrl = sourceCanvas.toDataURL('image/jpeg', 0.85);
+    // 若用户从浏览器 Document PiP 置顶窗触发抓屏，尝试把承载裁剪弹层的主标签页拉回前台
+    if (typeof window !== 'undefined' && typeof window.focus === 'function') {
+      try {
+        window.focus();
+      } catch {
+        // 浏览器策略拦截时静默忽略
+      }
+    }
+    const pickedRect = await new Promise<WebSnipNormRect | null>((resolve) => {
+      const prev = useRuntimeStore.getState().webSnipRequest;
+      if (prev) {
+        prev.resolve(null);
+      }
+      useRuntimeStore.getState().setWebSnipRequest({
+        screenshotDataUrl: previewDataUrl,
+        width: sourceCanvas.width,
+        height: sourceCanvas.height,
+        resolve: (rect) => {
+          useRuntimeStore.getState().setWebSnipRequest(null);
+          resolve(rect);
+        },
+      });
     });
-  });
 
-  if (!pickedRect) {
-    return null;
+    if (!pickedRect) {
+      return null;
+    }
+
+    return cropAndEncodeCanvasWithinBudget(sourceCanvas, pickedRect);
+  } finally {
+    useRuntimeStore.getState().setWebSnipCapturing(false);
   }
-
-  return cropAndEncodeCanvasWithinBudget(sourceCanvas, pickedRect);
 }

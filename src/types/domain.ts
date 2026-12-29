@@ -55,12 +55,14 @@ export interface WebSearchCitation {
   snippet?: string;
 }
 
-export type AiMultimodalSource = 'endpoint' | 'probe' | 'override' | 'rule';
+export type AiCapabilitySource = 'endpoint' | 'probe' | 'override' | 'rule';
+export type AiMultimodalSource = AiCapabilitySource;
 
 export interface AiDiscoveredModel {
   id: string;
   label?: string;
   supportsAudio?: boolean | null;
+  supportsVision?: boolean | null;
   source?: 'endpoint' | 'rule';
 }
 
@@ -96,6 +98,7 @@ export interface AiProviderMeta {
   name: string;
   shortDesc: string;
   supportsAudioMultimodal: boolean;
+  supportsVision?: boolean;
   format: 'openai' | 'claude' | 'gemini' | 'mcp';
   defaultEndpoint?: string;
   defaultModel: string;
@@ -136,6 +139,13 @@ export interface AiProviderConfig {
   detectedAudioMultimodal?: boolean;
   detectedAudioMultimodalModel?: string;
   detectedAudioMultimodalSource?: 'endpoint' | 'probe';
+  supportsVisionOverride?: boolean;
+  detectedVision?: boolean;
+  detectedVisionModel?: string;
+  detectedVisionSource?: 'endpoint' | 'probe';
+  detectedNativeWebSearch?: boolean;
+  detectedNativeWebSearchModel?: string;
+  detectedNativeWebSearchSource?: 'probe';
   cachedModels?: AiDiscoveredModel[];
   verified?: boolean;
   verifiedAt?: number;

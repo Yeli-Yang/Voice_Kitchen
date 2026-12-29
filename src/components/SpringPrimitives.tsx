@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useMotionValue, animate } from 'motion/react';
-import { Check, ChevronDown } from 'lucide-react';
+import { AudioLines, Check, ChevronDown, Globe, Image as ImageIcon } from 'lucide-react';
 
 export const APPLE_SPRING_CRISP = {
   type: 'spring' as const,
@@ -85,6 +85,170 @@ export function MultimodalBadge() {
     >
       音频多模态
     </span>
+  );
+}
+
+export interface AiCapabilityItemState {
+  supported: boolean;
+  source?: 'endpoint' | 'probe' | 'override' | 'rule';
+  detail?: string;
+  interactive?: boolean;
+  onToggle?: () => void;
+}
+
+export interface AiCapabilityIconsProps {
+  vision: AiCapabilityItemState;
+  audio: AiCapabilityItemState;
+  webSearch: AiCapabilityItemState;
+  variant?: 'compact' | 'detail';
+  checking?: boolean;
+}
+
+const CAPABILITY_SOURCE_LABEL: Record<'endpoint' | 'probe' | 'override' | 'rule', string> = {
+  endpoint: '接口声明',
+  probe: '实测确认',
+  override: '手动覆盖',
+  rule: '规则推断',
+};
+
+/**
+ * 极简 Apple 风格三能力微图标条（图片理解 / 音频直传 / 原生联网）：
+ * - compact 模式（左侧列表）：仅展示已支持项的微图标，总宽 <= 62px，零文字占位；
+ * - detail 模式（右侧标题栏）：固定 3 枚胶囊，支持项亮色着色、不支持项低对比淡灰，悬停由 AppleTooltipHost 展示详情；
+ * - 对于支持手动覆盖的网关（Wanwu / Ollama / 自定义 API），图片与音频图标可直接点击切换。
+ */
+export function AiCapabilityIcons({
+  vision,
+  audio,
+  webSearch,
+  variant = 'detail',
+  checking = false,
+}: AiCapabilityIconsProps) {
+  const buildTip = (
+    name: string,
+    item: AiCapabilityItemState,
+    supportedHint: string,
+    unsupportedHint: string,
+  ): string => {
+    const srcText = item.source ? `（${CAPABILITY_SOURCE_LABEL[item.source]}）` : '';
+    const base = item.supported
+      ? `${name}：支持${srcText} · ${item.detail || supportedHint}`
+      : `${name}：不支持${srcText} · ${item.detail || unsupportedHint}`;
+    if (item.interactive) {
+      return `${base}（点击可手动切换）`;
+    }
+    return base;
+  };
+
+  const items = [
+    {
+      key: 'vision',
+      label: '图片理解',
+      Icon: ImageIcon,
+      state: vision,
+      softBg: 'var(--vk-indigo-soft)',
+      color: 'var(--vk-indigo)',
+      tip: buildTip('图片理解', vision, '可用于一键抓屏实时分析', '抓屏时将自动跳过或切换备选模型'),
+    },
+    {
+      key: 'audio',
+      label: '音频直传',
+      Icon: AudioLines,
+      state: audio,
+      softBg: 'var(--vk-accent-soft)',
+      color: 'var(--vk-accent)',
+      tip: buildTip('音频直传', audio, '可用于慢轨原声校准', '实时精炼将自动使用纯文本快轨'),
+    },
+    {
+      key: 'webSearch',
+      label: '原生联网',
+      Icon: Globe,
+      state: webSearch,
+      softBg: 'var(--vk-green-soft)',
+      color: 'var(--vk-green)',
+      tip: buildTip('原生联网', webSearch, '总结时可直接联网核验', '可在联网搜索页配置外置检索'),
+    },
+  ];
+
+  if (variant === 'compact') {
+    const supportedItems = items.filter((item) => item.state.supported);
+    if (supportedItems.length === 0) return null;
+    return (
+      <span className="inline-flex items-center gap-1 shrink-0" aria-label="模型支持能力">
+        {supportedItems.map(({ key, label, Icon, softBg, color, tip }) => (
+          <span
+            key={key}
+            title={tip}
+            aria-label={label}
+            className="w-[18px] h-[18px] rounded-md inline-flex items-center justify-center shrink-0"
+            style={{ background: softBg, color }}
+          >
+            <Icon className="w-[11px] h-[11px]" />
+          </span>
+        ))}
+      </span>
+    );
+  }
+
+  return (
+    <div
+      className={`inline-flex items-center gap-0.5 p-0.5 rounded-full border shrink-0 ${
+        checking ? 'animate-pulse motion-reduce:animate-none' : ''
+      }`}
+      style={{
+        background: 'var(--vk-surface-subtle)',
+        borderColor: 'var(--vk-border)',
+      }}
+      role="group"
+      aria-label="模型能力检测状态"
+    >
+      {items.map(({ key, label, Icon, state, softBg, color, tip }) => {
+        const isManualOverride = state.source === 'override';
+        const style: React.CSSProperties = state.supported
+          ? {
+              background: softBg,
+              color,
+              ...(isManualOverride ? { boxShadow: `inset 0 0 0 1px ${color}` } : {}),
+            }
+          : {
+              background: 'transparent',
+              color: 'var(--vk-text-tertiary)',
+              ...(isManualOverride ? { boxShadow: 'inset 0 0 0 1px var(--vk-border)' } : {}),
+            };
+        const commonClass = `w-[22px] h-[22px] rounded-full inline-flex items-center justify-center transition-all ${
+          state.supported ? 'opacity-100' : 'opacity-35'
+        }`;
+
+        if (state.interactive && state.onToggle) {
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={state.onToggle}
+              aria-label={`切换${label}能力`}
+              aria-pressed={state.supported}
+              title={tip}
+              className={`vk-pressable ${commonClass} hover:opacity-100 cursor-pointer`}
+              style={style}
+            >
+              <Icon className="w-3 h-3" />
+            </button>
+          );
+        }
+
+        return (
+          <span
+            key={key}
+            title={tip}
+            aria-label={`${label}${state.supported ? '已支持' : '不支持'}`}
+            className={commonClass}
+            style={style}
+          >
+            <Icon className="w-3 h-3" />
+          </span>
+        );
+      })}
+    </div>
   );
 }
 

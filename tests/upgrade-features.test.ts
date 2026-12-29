@@ -338,6 +338,7 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
     expect(supportsNativeWebSearch('claude').supported).toBe(true);
     expect(supportsNativeWebSearch('openai', 'gpt-4o-mini').supported).toBe(true);
     expect(supportsNativeWebSearch('deepseek', 'deepseek-flash').supported).toBe(true);
+    expect(supportsNativeWebSearch('deepseek', 'deepseek-chat').supported).toBe(false);
     expect(supportsNativeWebSearch('qwen-omni').supported).toBe(true);
     expect(supportsNativeWebSearch('xai').supported).toBe(true);
     expect(supportsNativeWebSearch('groq', 'openai/gpt-oss-20b').supported).toBe(true);
@@ -524,7 +525,64 @@ describe('Voice Kitchen v1.0.5 Upgrade Verification', () => {
       },
     });
     expect(dsRes.webSearchUsed).toBe('native');
-    expect(calls[0].body?.tools).toEqual([{ type: 'deepseek_web_search' }]);
+    expect(calls[0].body?.tools).toEqual([
+      { type: 'deepseek_web_search', name: 'deepseek_web_search' },
+    ]);
+
+    // 1b. xAI native web search uses Responses API (/v1/responses + tools: web_search), not deprecated search_parameters
+    calls.length = 0;
+    const xaiRes = await summarizeSessionWithAi({
+      opts: {
+        providerId: 'xai',
+        config: {
+          apiKey: 'xai-key',
+          endpoint: 'https://api.x.ai/v1/chat/completions',
+          model: 'grok-3-fast',
+          customFormat: 'openai',
+        },
+        bridge: makeBridge(() => ({
+          ok: true,
+          status: 200,
+          bodyText: JSON.stringify({
+            status: 'completed',
+            output: [
+              {
+                type: 'message',
+                content: [
+                  {
+                    type: 'output_text',
+                    text: '# xAI 结论\n通过 Responses API 联网核查完成。',
+                    annotations: [
+                      { type: 'url_citation', url: 'https://docs.x.ai/', title: 'xAI Docs' },
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        })),
+      },
+      template: BUILTIN_TEMPLATES[0],
+      sourceLang: 'zh-CN',
+      targetLang: 'zh-CN',
+      segments: sampleSegments,
+      preferMultimodalAudio: false,
+      webSearch: {
+        enabled: true,
+        settings: {
+          mode: 'auto',
+          externalProvider: 'tavily',
+          apiKey: '',
+          endpoint: '',
+          maxResults: 5,
+        },
+      },
+    });
+    expect(xaiRes.webSearchUsed).toBe('native');
+    expect(calls[0].url).toBe('https://api.x.ai/v1/responses');
+    expect(calls[0].body?.tools).toEqual([{ type: 'web_search' }]);
+    expect(calls[0].body?.search_parameters).toBeUndefined();
+    expect(xaiRes.markdown).toContain('https://docs.x.ai/');
 
     // 2. Gemini native search appends groundingMetadata citations
     calls.length = 0;

@@ -160,7 +160,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
   {
     id: 'xai',
     name: 'xAI Grok Voice',
-    shortDesc: '按量付费，流式识别低延迟',
+    shortDesc: '按量付费，多语种精准识别',
     category: 'cloud',
     defaultEndpoint: 'https://api.x.ai/v1/stt',
     defaultModel: 'grok-voice-transcribe-2.0',
@@ -198,7 +198,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     shortDesc: '提供限速免费层，原生音频理解',
     category: 'cloud',
     defaultEndpoint: 'https://api.mistral.ai/v1/audio/transcriptions',
-    defaultModel: 'voxtral-mini-transcribe-3',
+    defaultModel: 'voxtral-mini-latest',
     requiresKey: true,
     requiresModel: true,
     supportsModelDiscovery: true,
@@ -206,7 +206,7 @@ export const STT_PROVIDERS: SttProviderMeta[] = [
     docsUrl: 'https://console.mistral.ai/api-keys',
     fields: [
       { key: 'apiKey', label: 'API Key', placeholder: 'API Key', secret: true },
-      { key: 'model', label: '模型', placeholder: '如 voxtral-mini-transcribe-3' },
+      { key: 'model', label: '模型', placeholder: '如 voxtral-mini-latest' },
     ],
   },
   {

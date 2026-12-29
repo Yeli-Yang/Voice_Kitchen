@@ -26,7 +26,7 @@ import { triggerScreenCaptureAnalysis } from './services/screen-assistant';
 import { computeVisionOverlayHeight } from './utils/overlay-layout';
 import { getCurrentAppVersion, runSharedUpdateCheck } from './services/updater';
 import { useAppStore, type ActiveNavTab } from './store/app-store';
-import { useRuntimeStore } from './store/runtime-store';
+import { INITIAL_SCREEN_ASSISTANT_STATE, useRuntimeStore } from './store/runtime-store';
 import { DraggablePillShell } from './components/SpringPrimitives';
 import { FloatingPill } from './components/FloatingPill';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -126,6 +126,17 @@ function DesktopOverlaySync() {
       const interimSegments = Object.values(rt.interimSegments).filter(Boolean);
       const quantizedDurationMs = Math.floor(rt.recordingDurationMs / 1000) * 1000;
       const theme = resolveThemeName(app.settings.theme);
+      const scopedSessionId =
+        rt.recordingStatus !== 'idle' && rt.recordingSessionId
+          ? rt.recordingSessionId
+          : sessionId;
+      const effectiveScreenAssistant =
+        rt.screenAssistant.visible &&
+        (!rt.screenAssistant.sessionId ||
+          !scopedSessionId ||
+          rt.screenAssistant.sessionId === scopedSessionId)
+          ? rt.screenAssistant
+          : INITIAL_SCREEN_ASSISTANT_STATE;
 
       const sig = [
         rt.recordingStatus,
@@ -137,13 +148,15 @@ function DesktopOverlaySync() {
         rt.importingAudio ? 1 : 0,
         theme,
         rt.screenToast ?? '',
-        rt.screenAssistant.visible ? 1 : 0,
-        rt.screenAssistant.collapsed ? 1 : 0,
-        rt.screenAssistant.status,
-        rt.screenAssistant.keyframeId ?? '',
-        rt.screenAssistant.caption,
-        rt.screenAssistant.analysisText,
-        rt.screenAssistant.error ?? '',
+        effectiveScreenAssistant.visible ? 1 : 0,
+        effectiveScreenAssistant.collapsed ? 1 : 0,
+        effectiveScreenAssistant.status,
+        effectiveScreenAssistant.sessionId ?? '',
+        effectiveScreenAssistant.keyframeId ?? '',
+        effectiveScreenAssistant.imagePreviewUrl ?? '',
+        effectiveScreenAssistant.caption,
+        effectiveScreenAssistant.analysisText,
+        effectiveScreenAssistant.error ?? '',
         recentSegments.map((s) => `${s.id}:${s.text}:${s.translation ?? ''}`).join('|'),
         interimSegments
           .map((i) => `${i?.channel}:${i?.text}:${i?.translation ?? ''}`)
@@ -167,7 +180,7 @@ function DesktopOverlaySync() {
           pipelineError: rt.pipelineError,
           retranscribingSessionId: rt.retranscribingSessionId,
           importingAudio: rt.importingAudio,
-          screenAssistant: rt.screenAssistant,
+          screenAssistant: effectiveScreenAssistant,
           screenToast: rt.screenToast,
           theme,
         }),
@@ -231,13 +244,16 @@ function DesktopOverlaySync() {
       }
       if (
         state.recordingStatus !== prev.recordingStatus ||
+        state.recordingSessionId !== prev.recordingSessionId ||
         Math.floor(state.recordingDurationMs / 1000) !==
           Math.floor(prev.recordingDurationMs / 1000) ||
         state.interimSegments !== prev.interimSegments ||
         state.streamingTranslations !== prev.streamingTranslations ||
         state.pipelineError !== prev.pipelineError ||
         state.retranscribingSessionId !== prev.retranscribingSessionId ||
-        state.importingAudio !== prev.importingAudio
+        state.importingAudio !== prev.importingAudio ||
+        state.screenAssistant !== prev.screenAssistant ||
+        state.screenToast !== prev.screenToast
       ) {
         scheduleState();
       }
@@ -301,6 +317,7 @@ export function App() {
   const setSessions = useAppStore((s) => s.setSessions);
 
   const recordingStatus = useRuntimeStore((s) => s.recordingStatus);
+  const webSnipActive = useRuntimeStore((s) => s.webSnipCapturing || Boolean(s.webSnipRequest));
   const hasAppUpdate = useRuntimeStore((s) => Boolean(s.updateInfo?.hasUpdate));
 
   const isDesktop = isTauriEnvironment();
@@ -408,10 +425,12 @@ export function App() {
       const mount = pipWin.document.createElement('div');
       pipWin.document.body.appendChild(mount);
       setPipContainer(mount);
+      useRuntimeStore.getState().setWebPipActive(true);
 
       pipWin.addEventListener('pagehide', () => {
         pipWinRef.current = null;
         setPipContainer(null);
+        useRuntimeStore.getState().setWebPipActive(false);
       });
       return true;
     } catch {
@@ -630,6 +649,22 @@ export function App() {
                 computeVisionOverlayHeight(keepExpanded, true, collapsedNow),
               )
               .catch(() => {});
+            break;
+          }
+          case 'set-expanded':
+            useRuntimeStore.getState().setOverlayExpanded(true);
+            break;
+          case 'set-collapsed':
+            useRuntimeStore.getState().setOverlayExpanded(false);
+            break;
+          case 'hide-overlay': {
+            const rt = useRuntimeStore.getState();
+            rt.setOverlayExpanded(false);
+            if (rt.recordingStatus === 'idle') {
+              rt.dismissScreenAssistant();
+              rt.setScreenToast(null);
+            }
+            void getPlatformBridge().setOverlayVisible(false, false).catch(() => {});
             break;
           }
         }
@@ -878,8 +913,8 @@ export function App() {
             </ErrorBoundary>
           </div>
 
-          {/* Web 端录音时若未弹出系统 PiP 窗，自动显示页内可拖拽悬浮胶囊 */}
-          {!isDesktop && showFloatingPill && recordingStatus !== 'idle' && !pipContainer && (
+          {/* Web 端录音时若未弹出系统 PiP 窗，自动显示页内可拖拽悬浮胶囊（抓屏/框选期间自动隐藏防遮挡） */}
+          {!isDesktop && showFloatingPill && recordingStatus !== 'idle' && !pipContainer && !webSnipActive && (
             <div className="fixed bottom-36 md:bottom-28 right-3 sm:right-6 z-50">
               <DraggablePillShell>
                 <FloatingPill />

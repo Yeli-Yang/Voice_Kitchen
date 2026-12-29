@@ -109,9 +109,7 @@ export function SnipperOverlay() {
   const depthOffsetRef = useRef(0);
   const lastCursorRef = useRef<{ clientX: number; clientY: number } | null>(null);
 
-  // 直接操纵 DOM Transform 实现 120fps 零延迟 1:1 跟随十字准星与全屏引导线
-  const guideHRef = useRef<HTMLDivElement | null>(null);
-  const guideVRef = useRef<HTMLDivElement | null>(null);
+  // 直接操纵 DOM Transform 实现 120fps 零延迟 1:1 跟随高对比度小十字准星
   const reticleRef = useRef<HTMLDivElement | null>(null);
   const coordHudRef = useRef<HTMLDivElement | null>(null);
 
@@ -141,14 +139,6 @@ export function SnipperOverlay() {
     lastCursorRef.current = { clientX, clientY };
     const vw = Math.max(1, window.innerWidth);
     const vh = Math.max(1, window.innerHeight);
-    if (guideHRef.current) {
-      guideHRef.current.style.opacity = '1';
-      guideHRef.current.style.transform = `translate3d(0, ${clientY}px, 0)`;
-    }
-    if (guideVRef.current) {
-      guideVRef.current.style.opacity = '1';
-      guideVRef.current.style.transform = `translate3d(${clientX}px, 0, 0)`;
-    }
     if (reticleRef.current) {
       reticleRef.current.style.opacity = '1';
       reticleRef.current.style.transform = `translate3d(${clientX - 16}px, ${clientY - 16}px, 0)`;
@@ -467,35 +457,11 @@ export function SnipperOverlay() {
         />
       )}
 
-      {/* 1:1 实时跟随全屏十字引导线 */}
-      <div
-        ref={guideHRef}
-        className="fixed left-0 top-0 w-full pointer-events-none"
-        style={{
-          height: '1px',
-          opacity: 0,
-          background: 'rgba(255, 255, 255, 0.55)',
-          boxShadow: '0 0 2px rgba(0, 0, 0, 0.85)',
-          willChange: 'transform',
-        }}
-      />
-      <div
-        ref={guideVRef}
-        className="fixed left-0 top-0 h-full pointer-events-none"
-        style={{
-          width: '1px',
-          opacity: 0,
-          background: 'rgba(255, 255, 255, 0.55)',
-          boxShadow: '0 0 2px rgba(0, 0, 0, 0.85)',
-          willChange: 'transform',
-        }}
-      />
-
-      {/* 高对比度自定义 ➕ 十字准星 */}
+      {/* 高对比度紧凑型自定义 ➕ 十字准星（不画全屏贯穿引导线） */}
       <div
         ref={reticleRef}
         className="fixed left-0 top-0 w-8 h-8 pointer-events-none z-30"
-        style={{ opacity: 0, willChange: 'transform' }}
+        style={{ opacity: 0, willChange: 'transform', filter: 'drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45))' }}
       >
         <svg viewBox="0 0 32 32" className="w-8 h-8 overflow-visible" aria-hidden="true">
           <line x1="16" y1="2" x2="16" y2="12" stroke="#000" strokeWidth="3.5" strokeLinecap="round" />

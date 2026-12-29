@@ -41,17 +41,22 @@ export function getEffectiveVisionAiChain(
   const baseChain = getEffectiveAiChain(state, isDesktop).filter(
     (entry) => entry.baseId !== 'claude-code-mcp',
   );
+  // 优先调用已检测/判定支持图片理解的节点，避免先打纯文本模型白白失败再 Failover
+  const prioritizedBase = [
+    ...baseChain.filter((entry) => entry.aiVision),
+    ...baseChain.filter((entry) => !entry.aiVision),
+  ];
   const dedicatedKey = state.settings.visionAiProviderKey?.trim();
-  if (!dedicatedKey) return baseChain;
+  if (!dedicatedKey) return prioritizedBase;
   const dedicated = resolveAiProvider(state, dedicatedKey);
   if (
     !dedicated ||
     dedicated.baseId === 'claude-code-mcp' ||
     !isAiEntryFailoverEligible(dedicated, isDesktop)
   ) {
-    return baseChain;
+    return prioritizedBase;
   }
-  return [dedicated, ...baseChain.filter((e) => e.key !== dedicated.key)];
+  return [dedicated, ...prioritizedBase.filter((e) => e.key !== dedicated.key)];
 }
 
 /**
@@ -406,6 +411,7 @@ export async function triggerScreenCaptureAnalysis(): Promise<void> {
         visible: true,
         collapsed: false,
         status: 'error',
+        sessionId: snapshotSession.id,
         error: errMsg,
       });
       if (bridge.isDesktop) {

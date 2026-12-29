@@ -2,14 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   getAiProviderMeta,
   resolveAiAudioMultimodal,
+  resolveAiNativeWebSearchDetail,
   supportsNativeWebSearch,
 } from '../../config/ai-providers';
 import { getSttProviderMeta } from '../../config/stt-providers';
 import { runAiTextCompletion } from '../../services/ai/ai-client';
 import {
   fetchProviderModels,
-  inspectOllamaModelAudioSupport,
+  inspectOllamaModelCapabilities,
   probeModelAudioMultimodal,
+  probeModelNativeWebSearchSupport,
+  probeModelVisionSupport,
 } from '../../services/ai/model-discovery';
 import {
   getExternalSearchProviderMeta,
@@ -336,6 +339,19 @@ export function useSttAutoVerify(params: {
           cfg.apiSecret.trim().length >= MIN_AUTO_VERIFY_API_KEY_LENGTH
         );
       }
+      if (baseId === 'iflytek') {
+        return (
+          cfg.appId.trim().length >= 4 &&
+          cfg.apiKey.trim().length >= MIN_AUTO_VERIFY_API_KEY_LENGTH &&
+          cfg.apiSecret.trim().length >= MIN_AUTO_VERIFY_API_KEY_LENGTH
+        );
+      }
+      if (baseId === 'doubao') {
+        return (
+          cfg.appId.trim().length >= 4 &&
+          cfg.apiKey.trim().length >= MIN_AUTO_VERIFY_API_KEY_LENGTH
+        );
+      }
       if (meta.requiresKey) {
         return cfg.apiKey.trim().length >= MIN_AUTO_VERIFY_API_KEY_LENGTH;
       }
@@ -418,11 +434,13 @@ export function useSttAutoVerify(params: {
       try {
         const models = await fetchSttProviderModels(baseId, cfg, bridge);
         if (discoverSeqRef.current !== mySeq) return { discoveredModel: null, stale: true };
-        const preferred = models.find((m) => m.isSpeechModel) ?? models[0];
-        const nextModel = cfg.model.trim() || preferred?.id || '';
+        const speechPreferred = models.find((m) => m.isSpeechModel);
+        const fallbackDefault = !isCustom && meta.defaultModel ? meta.defaultModel : undefined;
+        const autoSelected = speechPreferred?.id ?? fallbackDefault ?? '';
+        const nextModel = cfg.model.trim() || autoSelected;
         const patch: Partial<SttProviderConfig> = {
           cachedModels: models,
-          ...(!cfg.model.trim() && preferred ? { model: preferred.id } : {}),
+          ...(!cfg.model.trim() && autoSelected ? { model: autoSelected } : {}),
         };
         patchConfig(patch);
         setDiscoverNote(
@@ -456,9 +474,11 @@ export function useSttAutoVerify(params: {
     [
       providerKey,
       baseId,
+      isCustom,
       config,
       meta.supportsModelDiscovery,
       meta.requiresKey,
+      meta.defaultModel,
       hasSufficientAutoKey,
       shouldSkipQwenDiscovery,
       isEndpointValid,
@@ -800,7 +820,10 @@ export function useAiAutoVerify(params: {
       ) {
         store.setAiFailoverChain([...store.aiFailoverChain, providerKey]);
       }
-      const nativeSearch = supportsNativeWebSearch(baseId, targetCfg.model || meta.defaultModel);
+      const nativeSearch = resolveAiNativeWebSearchDetail(baseId, {
+        ...targetCfg,
+        model: targetCfg.model || meta.defaultModel,
+      });
       if (
         nativeSearch.supported &&
         !manuallyRemovedProviders.search.has(LLM_NATIVE_SEARCH_ID) &&
@@ -911,6 +934,16 @@ export function useAiAutoVerify(params: {
                   : {}),
               }
             : {}),
+          ...(matched && matched.source === 'endpoint' && typeof matched.supportsVision === 'boolean'
+            ? {
+                detectedVision: matched.supportsVision,
+                detectedVisionModel: nextModel,
+                detectedVisionSource: 'endpoint' as const,
+                ...(meta.allowMultimodalToggle
+                  ? { supportsVisionOverride: matched.supportsVision }
+                  : {}),
+              }
+            : {}),
         };
         patchConfig(patch);
         setDiscoverNote(
@@ -1001,51 +1034,114 @@ export function useAiAutoVerify(params: {
         );
         if (reqSeqRef.current !== mySeq) return;
 
-        // 自动探测多模态音频支持情况
-        let multimodalPatch: Partial<AiProviderConfig> = {};
+        // 并发自动探测三项能力：音频直传 + 图片理解（1×1 PNG 轻探针）+ 原生联网参数轻校验
+        const capabilityPatch: Partial<AiProviderConfig> = {};
         const modelTrimmed = cfg.model.trim();
+        const hasEndpointAudio =
+          !manual &&
+          cfg.detectedAudioMultimodalModel?.trim() === modelTrimmed &&
+          cfg.detectedAudioMultimodalSource === 'endpoint';
+        const hasCachedVision =
+          !manual &&
+          cfg.detectedVisionModel?.trim() === modelTrimmed &&
+          Boolean(cfg.detectedVisionSource);
+        const hasCachedWebSearch =
+          !manual &&
+          cfg.detectedNativeWebSearchModel?.trim() === modelTrimmed &&
+          cfg.detectedNativeWebSearchSource === 'probe';
+
         if (baseId === 'ollama' && modelTrimmed) {
-          const ollamaAudio = await inspectOllamaModelAudioSupport(cfg, modelTrimmed, bridge).catch(
+          const ollamaCaps = await inspectOllamaModelCapabilities(cfg, modelTrimmed, bridge).catch(
             () => null,
           );
-          if (typeof ollamaAudio === 'boolean') {
-            multimodalPatch = {
-              detectedAudioMultimodal: ollamaAudio,
-              detectedAudioMultimodalModel: modelTrimmed,
-              detectedAudioMultimodalSource: 'endpoint',
-              supportsAudioMultimodalOverride: ollamaAudio,
-            };
+          if (ollamaCaps && typeof ollamaCaps.supportsAudio === 'boolean') {
+            capabilityPatch.detectedAudioMultimodal = ollamaCaps.supportsAudio;
+            capabilityPatch.detectedAudioMultimodalModel = modelTrimmed;
+            capabilityPatch.detectedAudioMultimodalSource = 'endpoint';
+            capabilityPatch.supportsAudioMultimodalOverride = ollamaCaps.supportsAudio;
           }
-        } else if (
-          (baseId === 'custom-openai' || baseId === 'custom-claude') &&
-          cfg.detectedAudioMultimodalModel !== modelTrimmed
-        ) {
-          const probe = await probeModelAudioMultimodal(baseId, cfg, bridge).catch(() => null);
-          if (probe) {
-            multimodalPatch = {
-              detectedAudioMultimodal: probe.supported,
-              detectedAudioMultimodalModel: modelTrimmed,
-              detectedAudioMultimodalSource: 'probe',
-              supportsAudioMultimodalOverride: probe.supported,
-            };
+          if (ollamaCaps && typeof ollamaCaps.supportsVision === 'boolean') {
+            capabilityPatch.detectedVision = ollamaCaps.supportsVision;
+            capabilityPatch.detectedVisionModel = modelTrimmed;
+            capabilityPatch.detectedVisionSource = 'endpoint';
+            capabilityPatch.supportsVisionOverride = ollamaCaps.supportsVision;
+          } else if (!hasCachedVision) {
+            const visionProbe = await probeModelVisionSupport(baseId, cfg, bridge).catch(
+              () => null,
+            );
+            if (visionProbe) {
+              capabilityPatch.detectedVision = visionProbe.supported;
+              capabilityPatch.detectedVisionModel = modelTrimmed;
+              capabilityPatch.detectedVisionSource = 'probe';
+              capabilityPatch.supportsVisionOverride = visionProbe.supported;
+            }
           }
-        } else {
-          const ruleSupported = resolveAiAudioMultimodal(baseId, cfg);
-          multimodalPatch = {
-            detectedAudioMultimodal: ruleSupported,
-            detectedAudioMultimodalModel: modelTrimmed,
-          };
+        } else if (modelTrimmed) {
+          const shouldProbeAudio =
+            (baseId === 'wanwu' || baseId === 'custom-openai' || baseId === 'custom-claude') &&
+            !hasEndpointAudio &&
+            (manual || cfg.detectedAudioMultimodalModel?.trim() !== modelTrimmed);
+          const shouldProbeVision = !hasCachedVision;
+          const ruleNativeSearch = supportsNativeWebSearch(baseId, modelTrimmed).supported;
+          const shouldProbeWebSearch = ruleNativeSearch && !hasCachedWebSearch;
+
+          const [audioProbe, visionProbe, webSearchProbe] = await Promise.all([
+            shouldProbeAudio
+              ? probeModelAudioMultimodal(baseId, cfg, bridge).catch(() => null)
+              : Promise.resolve(null),
+            shouldProbeVision
+              ? probeModelVisionSupport(baseId, cfg, bridge).catch(() => null)
+              : Promise.resolve(null),
+            shouldProbeWebSearch
+              ? probeModelNativeWebSearchSupport(baseId, cfg, bridge).catch(() => null)
+              : Promise.resolve(null),
+          ]);
+
+          if (audioProbe) {
+            capabilityPatch.detectedAudioMultimodal = audioProbe.supported;
+            capabilityPatch.detectedAudioMultimodalModel = modelTrimmed;
+            capabilityPatch.detectedAudioMultimodalSource = 'probe';
+            capabilityPatch.supportsAudioMultimodalOverride = audioProbe.supported;
+          } else if (
+            baseId !== 'wanwu' &&
+            baseId !== 'custom-openai' &&
+            baseId !== 'custom-claude' &&
+            !hasEndpointAudio
+          ) {
+            capabilityPatch.detectedAudioMultimodal = resolveAiAudioMultimodal(baseId, cfg);
+            capabilityPatch.detectedAudioMultimodalModel = modelTrimmed;
+          }
+
+          if (visionProbe) {
+            capabilityPatch.detectedVision = visionProbe.supported;
+            capabilityPatch.detectedVisionModel = modelTrimmed;
+            capabilityPatch.detectedVisionSource = 'probe';
+            if (meta.allowMultimodalToggle) {
+              capabilityPatch.supportsVisionOverride = visionProbe.supported;
+            }
+          }
+
+          if (webSearchProbe) {
+            capabilityPatch.detectedNativeWebSearch = webSearchProbe.supported;
+            capabilityPatch.detectedNativeWebSearchModel = modelTrimmed;
+            capabilityPatch.detectedNativeWebSearchSource = 'probe';
+          } else if (!ruleNativeSearch && cfg.detectedNativeWebSearchModel) {
+            capabilityPatch.detectedNativeWebSearch = undefined;
+            capabilityPatch.detectedNativeWebSearchModel = undefined;
+            capabilityPatch.detectedNativeWebSearchSource = undefined;
+          }
         }
 
         if (reqSeqRef.current !== mySeq) return;
+        const mergedCfg: AiProviderConfig = { ...cfg, ...capabilityPatch };
         patchConfig({
-          ...multimodalPatch,
+          ...capabilityPatch,
           verified: true,
           verifiedAt: Date.now(),
           lastCheckMessage: `连接正常（${reply.slice(0, 24)}）`,
           lastCheckError: undefined,
         });
-        appendToChainIfMissing(cfg);
+        appendToChainIfMissing(mergedCfg);
       } catch (err) {
         if (reqSeqRef.current !== mySeq) return;
         patchConfig({

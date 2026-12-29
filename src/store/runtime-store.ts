@@ -114,6 +114,10 @@ interface RuntimeState {
   dismissScreenAssistant: () => void;
   toggleScreenAssistantCollapsed: () => void;
   setScreenToast: (message: string | null) => void;
+  webSnipCapturing: boolean;
+  setWebSnipCapturing: (capturing: boolean) => void;
+  webPipActive: boolean;
+  setWebPipActive: (active: boolean) => void;
   webSnipRequest: WebSnipRequest | null;
   setWebSnipRequest: (req: WebSnipRequest | null) => void;
   resetRuntime: () => void;
@@ -255,6 +259,10 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
       },
     })),
   setScreenToast: (screenToast) => set({ screenToast }),
+  webSnipCapturing: false,
+  setWebSnipCapturing: (webSnipCapturing) => set({ webSnipCapturing }),
+  webPipActive: false,
+  setWebPipActive: (webPipActive) => set({ webPipActive }),
   webSnipRequest: null,
   setWebSnipRequest: (webSnipRequest) => set({ webSnipRequest }),
   resetRuntime: () =>
@@ -269,5 +277,9 @@ export const useRuntimeStore = create<RuntimeState>()((set) => ({
       finalizingSessionIds: [],
       importingAudio: false,
       pipelineMessage: null,
+      screenAssistant: { ...INITIAL_SCREEN_ASSISTANT_STATE },
+      screenToast: null,
+      webSnipCapturing: false,
+      webSnipRequest: null,
     }),
 }));

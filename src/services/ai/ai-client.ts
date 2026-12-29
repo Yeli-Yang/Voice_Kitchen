@@ -51,6 +51,10 @@ export interface AiRunOptions {
   bridge: PlatformBridge;
   /** 是否允许模型开启思考模式（默认 false；仅会后总结可由用户开启） */
   allowThinking?: boolean;
+  /** 可选采样温度覆盖（默认 0.3；结构化精修可用更低温度提速并稳定 JSON） */
+  temperature?: number;
+  /** 可选最大输出 Token 上限（仅针对支持该参数的协议如 Claude/Gemini） */
+  maxTokens?: number;
 }
 
 export interface AiWebSearchCompletionOptions {
@@ -89,10 +93,13 @@ export async function runAiTextCompletionRich(
     const url = opts.config.endpoint.trim() || meta.defaultEndpoint!;
     const body: Record<string, unknown> = {
       model,
-      max_tokens: 8192,
+      max_tokens: opts.maxTokens ?? 8192,
       system: systemPrompt,
       messages: [{ role: 'user', content: userPrompt }],
     };
+    if (typeof opts.temperature === 'number') {
+      body.temperature = opts.temperature;
+    }
     if (enableNative && opts.providerId === 'claude') {
       body.tools = [{ type: 'web_search_20250305', name: 'web_search', max_uses: 5 }];
     }
@@ -124,8 +131,12 @@ export async function runAiTextCompletionRich(
       contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
     };
     const genCfg = opts.allowThinking ? undefined : buildGeminiGenerationConfig(model);
-    if (genCfg) {
-      body.generationConfig = genCfg;
+    if (genCfg || typeof opts.temperature === 'number' || typeof opts.maxTokens === 'number') {
+      body.generationConfig = {
+        ...(genCfg ?? {}),
+        ...(typeof opts.temperature === 'number' ? { temperature: opts.temperature } : {}),
+        ...(typeof opts.maxTokens === 'number' ? { maxOutputTokens: opts.maxTokens } : {}),
+      };
     }
     if (enableNative) {
       body.tools = [{ google_search: {} }];
@@ -164,8 +175,9 @@ export async function runAiTextCompletionRich(
     };
   }
 
-  // OpenAI 原生联网使用 Responses API (/v1/responses + tools: [{ type: 'web_search' }])
-  if (enableNative && opts.providerId === 'openai') {
+  // OpenAI / xAI 原生联网统一使用 Responses API (/v1/responses + tools: [{ type: 'web_search' }])
+  // （xAI 旧版 Chat Completions search_parameters 已下线并返回 410 Gone）
+  if (enableNative && (opts.providerId === 'openai' || opts.providerId === 'xai')) {
     const url = deriveOpenAiResponsesUrl(opts.config.endpoint.trim() || meta.defaultEndpoint!);
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (opts.config.apiKey.trim()) {
@@ -180,6 +192,9 @@ export async function runAiTextCompletionRich(
         instructions: systemPrompt,
         input: userPrompt,
         tools: [{ type: 'web_search' }],
+        ...(typeof opts.maxTokens === 'number'
+          ? { max_output_tokens: Math.max(16, opts.maxTokens) }
+          : {}),
       }),
     });
     if (!resp.ok) {
@@ -202,7 +217,7 @@ export async function runAiTextCompletionRich(
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
     ],
-    temperature: 0.3,
+    temperature: opts.temperature ?? 0.3,
   };
   if (!opts.allowThinking) {
     applyDisableThinkingToOpenAiBody(opts.providerId, model, body);
@@ -210,11 +225,9 @@ export async function runAiTextCompletionRich(
 
   if (enableNative) {
     if (opts.providerId === 'deepseek') {
-      body.tools = [{ type: 'deepseek_web_search' }];
+      body.tools = [{ type: 'deepseek_web_search', name: 'deepseek_web_search' }];
     } else if (opts.providerId === 'qwen-omni') {
       body.enable_search = true;
-    } else if (opts.providerId === 'xai') {
-      body.search_parameters = { mode: 'auto', return_citations: true };
     } else if (opts.providerId === 'groq' && /gpt-oss/i.test(model)) {
       body.tools = [{ type: 'browser_search' }];
     }
@@ -487,8 +500,12 @@ export async function runAiAudioCompletionRich(
       ],
     };
     const genCfg = opts.allowThinking ? undefined : buildGeminiGenerationConfig(model);
-    if (genCfg) {
-      body.generationConfig = genCfg;
+    if (genCfg || typeof opts.temperature === 'number' || typeof opts.maxTokens === 'number') {
+      body.generationConfig = {
+        ...(genCfg ?? {}),
+        ...(typeof opts.temperature === 'number' ? { temperature: opts.temperature } : {}),
+        ...(typeof opts.maxTokens === 'number' ? { maxOutputTokens: opts.maxTokens } : {}),
+      };
     }
     if (enableNative) {
       body.tools = [{ google_search: {} }];
@@ -723,6 +740,128 @@ function parseDataUrlParts(dataUrl: string): { mimeType: string; base64: string 
     return { mimeType: match[1], base64: match[2] };
   }
   return { mimeType: 'image/jpeg', base64: dataUrl };
+}
+
+/**
+ * 非流式单次视觉请求（供极轻量 1×1 PNG 能力探针或不支持 SSE 的环境使用）。
+ */
+export async function runAiVisionCompletion(
+  opts: AiRunOptions,
+  systemPrompt: string,
+  userText: string,
+  imageDataUrl: string,
+  options?: { detail?: 'low' | 'high' },
+): Promise<string> {
+  const meta = getAiProviderMeta(opts.providerId);
+  const format =
+    opts.providerId === 'custom-openai' || opts.providerId === 'custom-claude'
+      ? opts.config.customFormat
+      : meta.format;
+  const model = opts.config.model.trim();
+  if (!model || format === 'mcp') {
+    throw new Error('请先配置支持视觉分析的 Model（不可为纯 MCP 模式）');
+  }
+
+  const { mimeType, base64 } = parseDataUrlParts(imageDataUrl);
+  const fullDataUrl = `data:${mimeType};base64,${base64}`;
+  const detail = options?.detail ?? 'low';
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  let url = '';
+  let bodyObj: Record<string, unknown> = {};
+
+  if (format === 'gemini') {
+    const base = (opts.config.endpoint.trim() || meta.defaultEndpoint!).replace(/\/+$/, '');
+    url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
+    headers['x-goog-api-key'] = opts.config.apiKey.trim();
+    bodyObj = {
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: userText },
+            { inline_data: { mime_type: mimeType, data: base64 } },
+          ],
+        },
+      ],
+    };
+    const genCfg = opts.allowThinking ? undefined : buildGeminiGenerationConfig(model);
+    if (genCfg || typeof opts.maxTokens === 'number') {
+      bodyObj.generationConfig = {
+        ...(genCfg ?? {}),
+        ...(typeof opts.maxTokens === 'number' ? { maxOutputTokens: opts.maxTokens } : {}),
+      };
+    }
+  } else if (format === 'claude') {
+    url = opts.config.endpoint.trim() || meta.defaultEndpoint!;
+    headers['x-api-key'] = opts.config.apiKey.trim();
+    headers['anthropic-version'] = '2023-06-01';
+    bodyObj = {
+      model,
+      max_tokens: opts.maxTokens ?? 128,
+      system: systemPrompt,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'image', source: { type: 'base64', media_type: mimeType, data: base64 } },
+            { type: 'text', text: userText },
+          ],
+        },
+      ],
+    };
+  } else {
+    url = opts.config.endpoint.trim() || meta.defaultEndpoint!;
+    if (opts.config.apiKey.trim()) {
+      headers.Authorization = `Bearer ${opts.config.apiKey.trim()}`;
+    }
+    bodyObj = {
+      model,
+      temperature: opts.temperature ?? 0,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: userText },
+            { type: 'image_url', image_url: { url: fullDataUrl, detail } },
+          ],
+        },
+      ],
+    };
+    if (!opts.allowThinking) {
+      applyDisableThinkingToOpenAiBody(opts.providerId, model, bodyObj);
+    }
+  }
+
+  const resp = await opts.bridge.proxyHttp({
+    url,
+    method: 'POST',
+    headers,
+    bodyText: JSON.stringify(bodyObj),
+  });
+  if (!resp.ok) {
+    throw new Error(formatHttpProviderError(meta.name, resp.status, resp.bodyText));
+  }
+  const parsed = safeParseJson<Record<string, unknown>>(meta.name, resp.bodyText);
+  let text = '';
+  if (format === 'gemini') {
+    const cands = parsed.candidates as
+      | Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
+      | undefined;
+    text =
+      cands?.[0]?.content?.parts
+        ?.filter((p) => !p.thought)
+        .map((p) => p.text ?? '')
+        .join('') ?? '';
+  } else if (format === 'claude') {
+    const blocks = parsed.content as Array<{ type?: string; text?: string }> | undefined;
+    text = blocks?.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('') ?? '';
+  } else {
+    const choices = parsed.choices as Array<{ message?: { content?: string } }> | undefined;
+    text = choices?.[0]?.message?.content ?? '';
+  }
+  return stripThinkingTags(text).trim();
 }
 
 /**

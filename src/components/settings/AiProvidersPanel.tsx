@@ -5,9 +5,11 @@ import {
   getAiProviderMeta,
   resolveAiAudioMultimodal,
   resolveAiAudioMultimodalDetail,
-  supportsNativeWebSearch,
+  resolveAiNativeWebSearchDetail,
+  resolveAiVision,
+  resolveAiVisionDetail,
 } from '../../config/ai-providers';
-import { inspectOllamaModelAudioSupport } from '../../services/ai/model-discovery';
+import { inspectOllamaModelCapabilities } from '../../services/ai/model-discovery';
 import { getPlatformBridge } from '../../services/platform';
 import {
   inferCustomAiFormat,
@@ -21,11 +23,10 @@ import { useProviderSlice } from '../../store/useProviderSlice';
 import type { AiProviderConfig, AiProviderId } from '../../types/domain';
 import {
   APPLE_SPRING_CRISP,
+  AiCapabilityIcons,
   AppleSelect,
   AppleSwitch,
   LocalBadge,
-  MultimodalBadge,
-  WebSearchBadge,
 } from '../SpringPrimitives';
 import { ProviderDetailHeader, ProviderListItem } from './ProviderShell';
 import {
@@ -110,6 +111,9 @@ export function AiProvidersPanel() {
     const found = current.config.cachedModels?.find((m) => m.id === selectedId);
     handlePatch({
       model: selectedId,
+      detectedNativeWebSearch: undefined,
+      detectedNativeWebSearchModel: undefined,
+      detectedNativeWebSearchSource: undefined,
       ...(found && found.source === 'endpoint' && typeof found.supportsAudio === 'boolean'
         ? {
             detectedAudioMultimodal: found.supportsAudio,
@@ -124,27 +128,53 @@ export function AiProvidersPanel() {
             detectedAudioMultimodalModel: undefined,
             detectedAudioMultimodalSource: undefined,
           }),
+      ...(found && found.source === 'endpoint' && typeof found.supportsVision === 'boolean'
+        ? {
+            detectedVision: found.supportsVision,
+            detectedVisionModel: selectedId,
+            detectedVisionSource: 'endpoint' as const,
+            ...(meta.allowMultimodalToggle
+              ? { supportsVisionOverride: found.supportsVision }
+              : {}),
+          }
+        : {
+            detectedVision: undefined,
+            detectedVisionModel: undefined,
+            detectedVisionSource: undefined,
+          }),
     });
 
     if (current.baseId === 'ollama') {
       const targetKey = current.key;
       const mySeq = ++ollamaInspectSeqRef.current;
-      const ollamaAudio = await inspectOllamaModelAudioSupport(current.config, selectedId, bridge).catch(
-        () => null,
-      );
+      const ollamaCaps = await inspectOllamaModelCapabilities(
+        current.config,
+        selectedId,
+        bridge,
+      ).catch(() => null);
       if (ollamaInspectSeqRef.current !== mySeq) return;
-      if (typeof ollamaAudio === 'boolean') {
+      if (ollamaCaps) {
         const store = useAppStore.getState();
         const latestCfg = current.isCustom
           ? store.customAiProviders.find((p) => p.id === targetKey)?.config
           : store.aiConfigs[current.baseId];
         if (!latestCfg || latestCfg.model.trim() !== selectedId.trim()) return;
-        handlePatch({
-          detectedAudioMultimodal: ollamaAudio,
-          detectedAudioMultimodalModel: selectedId,
-          detectedAudioMultimodalSource: 'endpoint',
-          supportsAudioMultimodalOverride: ollamaAudio,
-        });
+        const patch: Partial<AiProviderConfig> = {};
+        if (typeof ollamaCaps.supportsAudio === 'boolean') {
+          patch.detectedAudioMultimodal = ollamaCaps.supportsAudio;
+          patch.detectedAudioMultimodalModel = selectedId;
+          patch.detectedAudioMultimodalSource = 'endpoint';
+          patch.supportsAudioMultimodalOverride = ollamaCaps.supportsAudio;
+        }
+        if (typeof ollamaCaps.supportsVision === 'boolean') {
+          patch.detectedVision = ollamaCaps.supportsVision;
+          patch.detectedVisionModel = selectedId;
+          patch.detectedVisionSource = 'endpoint';
+          patch.supportsVisionOverride = ollamaCaps.supportsVision;
+        }
+        if (Object.keys(patch).length > 0) {
+          handlePatch(patch);
+        }
       }
     }
   };
@@ -181,6 +211,13 @@ export function AiProvidersPanel() {
       detectedAudioMultimodal: undefined,
       detectedAudioMultimodalModel: undefined,
       detectedAudioMultimodalSource: undefined,
+      supportsVisionOverride: undefined,
+      detectedVision: undefined,
+      detectedVisionModel: undefined,
+      detectedVisionSource: undefined,
+      detectedNativeWebSearch: undefined,
+      detectedNativeWebSearchModel: undefined,
+      detectedNativeWebSearchSource: undefined,
     };
     if (current.isCustom) {
       updateCustomAiProvider(current.key, { config: cleared });
@@ -211,12 +248,8 @@ export function AiProvidersPanel() {
   };
 
   const multimodalDetail = resolveAiAudioMultimodalDetail(current.baseId, current.config);
-  const multimodalSourceLabel: Record<typeof multimodalDetail.source, string> = {
-    endpoint: 'Endpoint 声明',
-    probe: '实测确认',
-    override: '手动指定',
-    rule: '规则推断',
-  };
+  const visionDetail = resolveAiVisionDetail(current.baseId, current.config);
+  const webSearchDetail = resolveAiNativeWebSearchDetail(current.baseId, current.config);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
@@ -260,13 +293,21 @@ export function AiProvidersPanel() {
                   <>
                     {!item.isCustom && isLocalAiProvider(item.baseId) && <LocalBadge />}
                     {translationAiProviderKey === item.key && (
-                      <span className="vk-badge-indigo inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-semibold">
-                        翻译首选
+                      <span
+                        title="实时翻译首选服务商"
+                        className="vk-badge-indigo inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-semibold"
+                      >
+                        译
                       </span>
                     )}
-                    {supportsNativeWebSearch(item.baseId, item.config.model || pMeta.defaultModel)
-                      .supported && <WebSearchBadge />}
-                    {item.aiMultimodal && <MultimodalBadge />}
+                    {pMeta.format !== 'mcp' && (
+                      <AiCapabilityIcons
+                        variant="compact"
+                        vision={resolveAiVisionDetail(item.baseId, item.config)}
+                        audio={resolveAiAudioMultimodalDetail(item.baseId, item.config)}
+                        webSearch={resolveAiNativeWebSearchDetail(item.baseId, item.config)}
+                      />
+                    )}
                   </>
                 }
                 onClick={() => setSelectedKey(item.key)}
@@ -297,18 +338,49 @@ export function AiProvidersPanel() {
           extraBadges={
             meta.format !== 'mcp' ? (
               <>
-                <span
-                  className="px-2 py-0.5 rounded-full text-[11px] font-medium"
-                  style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-secondary)' }}
-                >
-                  {multimodalDetail.supported ? '音频多模态' : '纯文本'} · {multimodalSourceLabel[multimodalDetail.source]}
-                </span>
+                <AiCapabilityIcons
+                  variant="detail"
+                  checking={checking}
+                  vision={{
+                    supported: visionDetail.supported,
+                    source: visionDetail.source,
+                    interactive: Boolean(meta.allowMultimodalToggle),
+                    onToggle: meta.allowMultimodalToggle
+                      ? () =>
+                          handlePatch({
+                            supportsVisionOverride: !visionDetail.supported,
+                            detectedVision: undefined,
+                            detectedVisionModel: undefined,
+                            detectedVisionSource: undefined,
+                          })
+                      : undefined,
+                  }}
+                  audio={{
+                    supported: multimodalDetail.supported,
+                    source: multimodalDetail.source,
+                    interactive: Boolean(meta.allowMultimodalToggle),
+                    onToggle: meta.allowMultimodalToggle
+                      ? () =>
+                          handlePatch({
+                            supportsAudioMultimodalOverride: !multimodalDetail.supported,
+                            detectedAudioMultimodal: undefined,
+                            detectedAudioMultimodalModel: undefined,
+                            detectedAudioMultimodalSource: undefined,
+                          })
+                      : undefined,
+                  }}
+                  webSearch={{
+                    supported: webSearchDetail.supported,
+                    source: webSearchDetail.source,
+                    detail: webSearchDetail.label,
+                  }}
+                />
                 {inferredCustomFormat && (
                   <span
                     className="px-2 py-0.5 rounded-full text-[11px] font-medium"
                     style={{ background: 'var(--vk-indigo-soft)', color: 'var(--vk-indigo)' }}
                   >
-                    {inferredCustomFormat === 'claude' ? 'Claude 协议' : 'OpenAI 协议'}
+                    {inferredCustomFormat === 'claude' ? 'Claude' : 'OpenAI'}
                   </span>
                 )}
               </>
@@ -319,7 +391,7 @@ export function AiProvidersPanel() {
           docsTitle={meta.requiresKey ? '前往服务商控制台获取 API Key' : '前往官网查看安装说明'}
           onOpenDocs={meta.docsUrl ? () => void bridge.openExternalUrl(meta.docsUrl!) : undefined}
           showRecheck={meta.format !== 'mcp'}
-          recheckTitle="立即重新检测连通性与音频能力"
+          recheckTitle="立即重新检测连通性与图片/语音/联网能力"
           onRecheck={recheckNow}
           showClearConfig={meta.format !== 'mcp'}
           clearTitle="清空当前配置并移出 Fallback 链"
@@ -462,14 +534,18 @@ export function AiProvidersPanel() {
                         : ''
                     }
                     options={current.config.cachedModels.map((m) => {
-                      const tag =
-                        m.supportsAudio === true
-                          ? ' [音频]'
-                          : m.supportsAudio === false
-                            ? ' [文本]'
-                            : resolveAiAudioMultimodal(current.baseId, { model: m.id })
-                              ? ' [音频]'
-                              : '';
+                      const hasVision =
+                        m.supportsVision === true ||
+                        (m.supportsVision == null &&
+                          resolveAiVision(current.baseId, { model: m.id }));
+                      const hasAudio =
+                        m.supportsAudio === true ||
+                        (m.supportsAudio == null &&
+                          resolveAiAudioMultimodal(current.baseId, { model: m.id }));
+                      const caps: string[] = [];
+                      if (hasVision) caps.push('图');
+                      if (hasAudio) caps.push('音');
+                      const tag = caps.length > 0 ? ` [${caps.join('/')}]` : '';
                       return { value: m.id, label: `${m.id}${tag}` };
                     })}
                     onChange={(val) => void handleSelectModel(val)}
@@ -481,14 +557,31 @@ export function AiProvidersPanel() {
                   value={current.config.model}
                   onChange={(e) => {
                     const val = e.target.value;
+                    const trimmed = val.trim();
                     handlePatch({
                       model: val,
                       ...(current.config.detectedAudioMultimodalModel &&
-                      current.config.detectedAudioMultimodalModel !== val.trim()
+                      current.config.detectedAudioMultimodalModel !== trimmed
                         ? {
                             detectedAudioMultimodal: undefined,
                             detectedAudioMultimodalModel: undefined,
                             detectedAudioMultimodalSource: undefined,
+                          }
+                        : {}),
+                      ...(current.config.detectedVisionModel &&
+                      current.config.detectedVisionModel !== trimmed
+                        ? {
+                            detectedVision: undefined,
+                            detectedVisionModel: undefined,
+                            detectedVisionSource: undefined,
+                          }
+                        : {}),
+                      ...(current.config.detectedNativeWebSearchModel &&
+                      current.config.detectedNativeWebSearchModel !== trimmed
+                        ? {
+                            detectedNativeWebSearch: undefined,
+                            detectedNativeWebSearchModel: undefined,
+                            detectedNativeWebSearchSource: undefined,
                           }
                         : {}),
                     });
@@ -609,44 +702,6 @@ export function AiProvidersPanel() {
               </div>
             </div>
 
-            {meta.allowMultimodalToggle && (
-              <div
-                onClick={() => {
-                  const next = !multimodalDetail.supported;
-                  handlePatch({
-                    supportsAudioMultimodalOverride: next,
-                    detectedAudioMultimodal: undefined,
-                    detectedAudioMultimodalModel: undefined,
-                    detectedAudioMultimodalSource: undefined,
-                  });
-                }}
-                className="inline-flex items-center gap-2 text-xs cursor-pointer select-none"
-              >
-                <AppleSwitch
-                  size="sm"
-                  ariaLabel="音频多模态直传"
-                  checked={multimodalDetail.supported}
-                  onChange={(val) =>
-                    handlePatch({
-                      supportsAudioMultimodalOverride: val,
-                      detectedAudioMultimodal: undefined,
-                      detectedAudioMultimodalModel: undefined,
-                      detectedAudioMultimodalSource: undefined,
-                    })
-                  }
-                />
-                <span>支持音频多模态</span>
-              </div>
-            )}
-
-            {meta.multimodalModelHint && (
-              <div
-                className="text-[11px] px-3 py-2 rounded-xl"
-                style={{ background: 'var(--vk-surface-subtle)', color: 'var(--vk-text-secondary)' }}
-              >
-                {meta.multimodalModelHint}
-              </div>
-            )}
           </div>
         )}
 
