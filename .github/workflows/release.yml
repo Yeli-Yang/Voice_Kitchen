@@ -5,6 +5,19 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: "macOS Apple Silicon 构建机池（默认 macos-15-intel 避开拥堵的 arm64 池）"
+        type: choice
+        default: "macos-15-intel"
+        options:
+          - "macos-15-intel"
+          - "macos-15"
+          - "macos-latest"
+      only_macos_arm64:
+        description: "仅补跑 macOS Apple Silicon + Web/MCP/SHA256SUMS（用于补齐现有 Release 缺失产物）"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -12,28 +25,13 @@ permissions:
 jobs:
   publish-desktop:
     name: Build & Release (${{ matrix.label }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-arm64-pool' && (inputs.macos_runner || 'macos-15-intel') || matrix.os }}
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            label: Windows x64 (NSIS)
-            args: "--bundles nsis"
-            rust_targets: ""
-            whisper_arch: "win-x64"
-          - os: macos-latest
-            label: macOS Apple Silicon (DMG)
-            args: "--target aarch64-apple-darwin --bundles dmg"
-            rust_targets: "aarch64-apple-darwin"
-            whisper_arch: "macos-arm64"
-          - os: macos-latest
-            label: macOS Intel (DMG)
-            args: "--target x86_64-apple-darwin --bundles dmg"
-            rust_targets: "x86_64-apple-darwin"
-            whisper_arch: "macos-x64"
+        include: ${{ fromJSON(inputs.only_macos_arm64 && '[{"os":"macos-arm64-pool","label":"macOS Apple Silicon (DMG)","args":"--target aarch64-apple-darwin --bundles dmg","rust_targets":"aarch64-apple-darwin","whisper_arch":"macos-arm64"}]' || '[{"os":"windows-latest","label":"Windows x64 (NSIS)","args":"--bundles nsis","rust_targets":"","whisper_arch":"win-x64"},{"os":"macos-arm64-pool","label":"macOS Apple Silicon (DMG)","args":"--target aarch64-apple-darwin --bundles dmg","rust_targets":"aarch64-apple-darwin","whisper_arch":"macos-arm64"},{"os":"macos-15-intel","label":"macOS Intel (DMG)","args":"--target x86_64-apple-darwin --bundles dmg","rust_targets":"x86_64-apple-darwin","whisper_arch":"macos-x64"}]') }}
 
     steps:
       - uses: actions/checkout@v6
@@ -108,18 +106,35 @@ jobs:
             powershell -NoProfile -Command "Compress-Archive -Path * -DestinationPath '../voice-kitchen-whisper-win-x64.zip' -Force"
             cd ..
           elif [[ "${{ matrix.whisper_arch }}" == "macos-arm64" ]]; then
-            cmake -B build -DCMAKE_OSX_ARCHITECTURES=arm64 -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON -DWHISPER_BUILD_EXAMPLES=ON
+            cmake -B build \
+              -DCMAKE_SYSTEM_NAME=Darwin \
+              -DCMAKE_SYSTEM_PROCESSOR=arm64 \
+              -DCMAKE_OSX_ARCHITECTURES=arm64 \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=14.2 \
+              -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON \
+              -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON -DWHISPER_BUILD_EXAMPLES=ON
             cmake --build build --target whisper-cli whisper-server --config Release -j 4
             test -s build/bin/whisper-cli
+            file build/bin/whisper-cli | grep -q "arm64"
             cp build/bin/whisper-cli ../whisper-bundle/whisper-cli
             chmod +x ../whisper-bundle/whisper-cli
-            if [[ -s build/bin/whisper-server ]]; then cp build/bin/whisper-server ../whisper-bundle/whisper-server && chmod +x ../whisper-bundle/whisper-server; fi
+            if [[ -s build/bin/whisper-server ]]; then
+              file build/bin/whisper-server | grep -q "arm64"
+              cp build/bin/whisper-server ../whisper-bundle/whisper-server && chmod +x ../whisper-bundle/whisper-server
+            fi
             (cd ../whisper-bundle && zip -r "../voice-kitchen-whisper-macos-arm64.zip" .)
             cd ..
           else
-            cmake -B build -DCMAKE_OSX_ARCHITECTURES=x86_64 -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF -DGGML_METAL=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON -DWHISPER_BUILD_EXAMPLES=ON
+            cmake -B build \
+              -DCMAKE_SYSTEM_NAME=Darwin \
+              -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+              -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=14.2 \
+              -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF -DGGML_METAL=OFF \
+              -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=ON -DWHISPER_BUILD_EXAMPLES=ON
             cmake --build build --target whisper-cli whisper-server --config Release -j 4
             test -s build/bin/whisper-cli
+            file build/bin/whisper-cli | grep -q "x86_64"
             cp build/bin/whisper-cli ../whisper-bundle/whisper-cli
             chmod +x ../whisper-bundle/whisper-cli
             if [[ -s build/bin/whisper-server ]]; then cp build/bin/whisper-server ../whisper-bundle/whisper-server && chmod +x ../whisper-bundle/whisper-server; fi
