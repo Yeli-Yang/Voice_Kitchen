@@ -55,6 +55,8 @@ export interface AiRunOptions {
   temperature?: number;
   /** 可选最大输出 Token 上限（仅针对支持该参数的协议如 Claude/Gemini） */
   maxTokens?: number;
+  /** 可选底层 HTTP 请求超时（毫秒），透传至桌面端 Rust / Web 代理及时断开卡死连接 */
+  timeoutMs?: number;
 }
 
 export interface AiWebSearchCompletionOptions {
@@ -112,6 +114,7 @@ export async function runAiTextCompletionRich(
         'anthropic-version': '2023-06-01',
       },
       bodyText: JSON.stringify(body),
+      ...(typeof opts.timeoutMs === 'number' ? { timeoutMs: opts.timeoutMs } : {}),
     });
     if (!resp.ok) {
       throw new Error(formatUpstreamError(meta.name, resp.status, resp.bodyText));
@@ -149,6 +152,7 @@ export async function runAiTextCompletionRich(
         'x-goog-api-key': opts.config.apiKey.trim(),
       },
       bodyText: JSON.stringify(body),
+      ...(typeof opts.timeoutMs === 'number' ? { timeoutMs: opts.timeoutMs } : {}),
     });
     if (!resp.ok) {
       throw new Error(formatUpstreamError('Gemini', resp.status, resp.bodyText));
@@ -196,6 +200,7 @@ export async function runAiTextCompletionRich(
           ? { max_output_tokens: Math.max(16, opts.maxTokens) }
           : {}),
       }),
+      ...(typeof opts.timeoutMs === 'number' ? { timeoutMs: opts.timeoutMs } : {}),
     });
     if (!resp.ok) {
       throw new Error(formatUpstreamError(meta.name, resp.status, resp.bodyText));
@@ -238,6 +243,7 @@ export async function runAiTextCompletionRich(
     method: 'POST',
     headers,
     bodyText: JSON.stringify(body),
+    ...(typeof opts.timeoutMs === 'number' ? { timeoutMs: opts.timeoutMs } : {}),
   });
   if (!resp.ok) {
     throw new Error(formatUpstreamError(meta.name, resp.status, resp.bodyText));
@@ -351,8 +357,13 @@ export async function runAiTextCompletionStream(
     return fallback;
   }
 
+  const streamTimeoutMs = opts.timeoutMs ?? 18_000;
+  let timedOut = false;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 18_000);
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, streamTimeoutMs);
   try {
     const resp = await fetch(url, {
       method: 'POST',
@@ -437,6 +448,14 @@ export async function runAiTextCompletionStream(
     onPartial?.(finalClean);
     return finalClean;
   } catch (err) {
+    if (timedOut) {
+      const timeoutErr = new Error(
+        `${meta.name} 流式请求超时（${Math.round(streamTimeoutMs / 1000)}s）`,
+      ) as Error & { noProxyFallback?: boolean; name: string };
+      timeoutErr.name = 'AbortError';
+      timeoutErr.noProxyFallback = true;
+      throw timeoutErr;
+    }
     if (!shouldFallbackStreamToProxy(err)) {
       throw err;
     }
@@ -518,6 +537,7 @@ export async function runAiAudioCompletionRich(
         'x-goog-api-key': opts.config.apiKey.trim(),
       },
       bodyText: JSON.stringify(body),
+      ...(typeof opts.timeoutMs === 'number' ? { timeoutMs: opts.timeoutMs } : {}),
     });
     if (!resp.ok) {
       throw new Error(formatHttpProviderError(meta.name, resp.status, resp.bodyText));
@@ -595,6 +615,7 @@ export async function runAiAudioCompletionRich(
     method: 'POST',
     headers,
     bodyText: JSON.stringify(body),
+    ...(typeof opts.timeoutMs === 'number' ? { timeoutMs: opts.timeoutMs } : {}),
   });
   if (!resp.ok) {
     throw new Error(formatHttpProviderError(meta.name, resp.status, resp.bodyText));
@@ -839,6 +860,7 @@ export async function runAiVisionCompletion(
     method: 'POST',
     headers,
     bodyText: JSON.stringify(bodyObj),
+    ...(typeof opts.timeoutMs === 'number' ? { timeoutMs: opts.timeoutMs } : {}),
   });
   if (!resp.ok) {
     throw new Error(formatHttpProviderError(meta.name, resp.status, resp.bodyText));
@@ -972,6 +994,7 @@ export async function runAiVisionCompletionStream(
       method: 'POST',
       headers,
       bodyText: JSON.stringify(bodyObj),
+      ...(typeof opts.timeoutMs === 'number' ? { timeoutMs: opts.timeoutMs } : {}),
     });
     if (!resp.ok) {
       throw new Error(formatHttpProviderError(meta.name, resp.status, resp.bodyText));
@@ -1014,8 +1037,13 @@ export async function runAiVisionCompletionStream(
     return await runProxyFallback();
   }
 
+  const streamTimeoutMs = opts.timeoutMs ?? 35_000;
+  let timedOut = false;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 35_000);
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, streamTimeoutMs);
   try {
     const { url, headers, bodyObj } = streamPayload;
     const resp = await fetch(url, {
@@ -1103,6 +1131,14 @@ export async function runAiVisionCompletionStream(
     emptyErr.noProxyFallback = true;
     throw emptyErr;
   } catch (err) {
+    if (timedOut) {
+      const timeoutErr = new Error(
+        `${meta.name} 流式视觉分析超时（${Math.round(streamTimeoutMs / 1000)}s）`,
+      ) as Error & { noProxyFallback?: boolean; name: string };
+      timeoutErr.name = 'AbortError';
+      timeoutErr.noProxyFallback = true;
+      throw timeoutErr;
+    }
     if (!shouldFallbackStreamToProxy(err)) {
       throw err;
     }

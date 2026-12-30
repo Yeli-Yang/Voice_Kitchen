@@ -175,6 +175,8 @@ export interface PlatformBridge {
       fileBase64: string;
       extraFields: Record<string, string>;
     };
+    /** 可选单次请求超时（毫秒）；未指定时沿用底层默认超时（桌面端 180s / Workers 90s） */
+    timeoutMs?: number;
   }) => Promise<PlatformHttpResponse>;
   writeLogs?: (entries: PlatformLogEntry[]) => Promise<void>;
 }

@@ -5,6 +5,7 @@ import {
 } from '../../config/glossaries';
 import { getLanguageOption } from '../../config/languages';
 import type { SupportedLanguageCode, TranscriptSegment } from '../../types/domain';
+import { logWarn } from '../logger';
 import { runAiAudioCompletion, runAiTextCompletion, type AiRunOptions } from './ai-client';
 
 export interface RefinementItemResult {
@@ -26,6 +27,8 @@ export interface RefineTranscriptWindowParams {
     format: 'mp3' | 'wav';
     trackLabel: string;
   };
+  /** 内部编排标记：设为 true 时仅执行当前单步音频请求，由调用方负责独立超时与第一层纯文本降级 */
+  disableAudioTextFallback?: boolean;
 }
 
 function stripMarkdownJsonFence(raw: string): string {
@@ -33,6 +36,13 @@ function stripMarkdownJsonFence(raw: string): string {
   const fence = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fence?.[1]) return fence[1].trim();
   const firstBrace = trimmed.indexOf('{');
+  const firstBracket = trimmed.indexOf('[');
+  if (firstBracket !== -1 && (firstBrace === -1 || firstBracket < firstBrace)) {
+    const lastBracket = trimmed.lastIndexOf(']');
+    if (lastBracket > firstBracket) {
+      return trimmed.slice(firstBracket, lastBracket + 1);
+    }
+  }
   const lastBrace = trimmed.lastIndexOf('}');
   if (firstBrace !== -1 && lastBrace > firstBrace) {
     return trimmed.slice(firstBrace, lastBrace + 1);
@@ -145,8 +155,19 @@ export function parseRefinementResponse(
   targetSegments: TranscriptSegment[],
 ): RefinementItemResult[] {
   const cleaned = stripMarkdownJsonFence(raw);
-  const parsed = JSON.parse(cleaned) as { items?: unknown[] };
-  if (!parsed || !Array.isArray(parsed.items)) {
+  const parsed = JSON.parse(cleaned) as unknown;
+  const rawItems = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object'
+      ? Array.isArray((parsed as { items?: unknown[] }).items)
+        ? (parsed as { items: unknown[] }).items
+        : Array.isArray((parsed as { results?: unknown[] }).results)
+          ? (parsed as { results: unknown[] }).results
+          : Array.isArray((parsed as { segments?: unknown[] }).segments)
+            ? (parsed as { segments: unknown[] }).segments
+            : null
+      : null;
+  if (!rawItems) {
     throw new Error('精修响应缺少 items 数组');
   }
 
@@ -155,18 +176,23 @@ export function parseRefinementResponse(
   const usedIds = new Set<string>();
   const results: RefinementItemResult[] = [];
 
-  for (const entry of parsed.items) {
+  for (const entry of rawItems) {
     if (!entry || typeof entry !== 'object') continue;
     const obj = entry as Record<string, unknown>;
-    const rawList: unknown[] = Array.isArray(obj.ids)
-      ? obj.ids
-      : Array.isArray(obj.sourceIds)
-        ? obj.sourceIds
-        : obj.i !== undefined
-          ? [obj.i]
-          : obj.id !== undefined
-            ? [obj.id]
-            : [];
+    const rawList: unknown[] =
+      obj.ids !== undefined
+        ? Array.isArray(obj.ids)
+          ? obj.ids
+          : [obj.ids]
+        : obj.sourceIds !== undefined
+          ? Array.isArray(obj.sourceIds)
+            ? obj.sourceIds
+            : [obj.sourceIds]
+          : obj.i !== undefined
+            ? [obj.i]
+            : obj.id !== undefined
+              ? [obj.id]
+              : [];
 
     const seenInItem = new Set<string>();
     const uniqueValidIds: string[] = [];
@@ -227,6 +253,18 @@ export function parseRefinementResponse(
   return results;
 }
 
+function parseNonEmptyRefinementResponse(
+  raw: string,
+  targetSegments: TranscriptSegment[],
+  modeLabel: string,
+): RefinementItemResult[] {
+  const items = parseRefinementResponse(raw, targetSegments);
+  if (items.length === 0) {
+    throw new Error(`${modeLabel}响应未包含任何有效校准项`);
+  }
+  return items;
+}
+
 export async function refineTranscriptWindow(
   opts: AiRunOptions,
   params: RefineTranscriptWindowParams,
@@ -236,22 +274,43 @@ export async function refineTranscriptWindow(
   if (params.audio && params.audio.bytes.byteLength > 0) {
     try {
       const rawAudio = await runAiAudioCompletion(
-        { ...opts, allowThinking: false },
+        { ...opts, allowThinking: false, temperature: 0.1, maxTokens: 2048 },
         systemPrompt,
         userPrompt,
         params.audio.bytes,
         params.audio.format,
       );
-      return parseRefinementResponse(rawAudio, params.targetSegments);
-    } catch {
-      // 音频多模态单次异常时无缝退回纯文本精修，确保慢轨稳定不丢批
+      return parseNonEmptyRefinementResponse(rawAudio, params.targetSegments, '原声精修');
+    } catch (audioErr) {
+      if (params.disableAudioTextFallback) {
+        throw audioErr;
+      }
+      logWarn(
+        'summary',
+        `Audio transcript refinement failed, falling back to text-only refinement: ${
+          audioErr instanceof Error ? audioErr.message : String(audioErr)
+        }`,
+        { event: 'stt.refine_audio_fallback_text' },
+      );
+      // 音频多模态单次异常或空结果时无缝退回纯文本精修，并优先切换至快捷翻译模型
+      const fallbackModel = opts.config.translationModel?.trim() || opts.config.model;
+      const fallbackOpts: AiRunOptions =
+        fallbackModel === opts.config.model
+          ? { ...opts, allowThinking: false, temperature: 0.1, maxTokens: 2048 }
+          : {
+              ...opts,
+              config: { ...opts.config, model: fallbackModel },
+              allowThinking: false,
+              temperature: 0.1,
+              maxTokens: 2048,
+            };
       const fallbackPrompts = buildRefinementPrompts({ ...params, audio: undefined });
       const rawFallback = await runAiTextCompletion(
-        { ...opts, allowThinking: false, temperature: 0.1, maxTokens: 2048 },
+        fallbackOpts,
         fallbackPrompts.systemPrompt,
         fallbackPrompts.userPrompt,
       );
-      return parseRefinementResponse(rawFallback, params.targetSegments);
+      return parseNonEmptyRefinementResponse(rawFallback, params.targetSegments, '纯文本精修');
     }
   }
   const raw = await runAiTextCompletion(
@@ -259,5 +318,5 @@ export async function refineTranscriptWindow(
     systemPrompt,
     userPrompt,
   );
-  return parseRefinementResponse(raw, params.targetSegments);
+  return parseNonEmptyRefinementResponse(raw, params.targetSegments, '纯文本精修');
 }

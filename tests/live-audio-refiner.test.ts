@@ -13,7 +13,9 @@ import {
 import {
   buildRefinementPrompts,
   parseRefinementResponse,
+  refineTranscriptWindow,
 } from '../src/services/ai/transcript-refiner';
+import type { PlatformBridge } from '../src/services/platform/platform-bridge';
 import { useAppStore } from '../src/store/app-store';
 import type { TranscriptSegment } from '../src/types/domain';
 
@@ -197,5 +199,107 @@ describe('Slow-Track Audio-Grounded Live Refinement', () => {
     const winCatchup = selectRefinementWindow(hugeBacklog);
     expect(winCatchup.targetSegments[0]?.id).toBe('seg-8');
     expect(winCatchup.targetSegments).toHaveLength(6);
+  });
+
+  it('parses bare JSON array and scalar ids cleanly in parseRefinementResponse', () => {
+    const segs: TranscriptSegment[] = [
+      { id: 's1', speakerId: 'remote', speakerLabel: '对方', speakerRole: 'remote', startMs: 0, endMs: 1000, text: '第一句' },
+      { id: 's2', speakerId: 'remote', speakerLabel: '对方', speakerRole: 'remote', startMs: 1100, endMs: 2000, text: '第二句' },
+    ];
+    const parsedBareArray = parseRefinementResponse(
+      JSON.stringify([
+        { ids: 1, text: '第一句精修。' },
+        { sourceIds: '2', text: '第二句精修。' },
+      ]),
+      segs,
+    );
+    expect(parsedBareArray.map((item) => item.sourceIds)).toEqual([['s1'], ['s2']]);
+    expect(parsedBareArray.map((item) => item.text)).toEqual(['第一句精修。', '第二句精修。']);
+  });
+
+  it('refineTranscriptWindow treats empty audio response {"items":[]} as failure and falls back to text-only completion using translationModel', async () => {
+    const requestedUrls: string[] = [];
+    const requestedBodies: Array<Record<string, unknown>> = [];
+    const fakeBridge = {
+      isDesktop: true,
+      proxyHttp: async (req: { url: string; bodyText?: string }) => {
+        requestedUrls.push(req.url);
+        requestedBodies.push(req.bodyText ? (JSON.parse(req.bodyText) as Record<string, unknown>) : {});
+        // Call 1 (audio multimodal): return valid HTTP 200 with empty items []
+        if (requestedUrls.length === 1) {
+          return {
+            ok: true,
+            status: 200,
+            bodyText: JSON.stringify({
+              candidates: [{ content: { parts: [{ text: '{"items":[]}' }] } }],
+            }),
+          };
+        }
+        // Call 2 (text-only fallback): return valid refined item
+        return {
+          ok: true,
+          status: 200,
+          bodyText: JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [{ text: '{"items":[{"ids":[1],"text":"我们检查一下 Azure WAF 配置。"}]}' }],
+                },
+              },
+            ],
+          }),
+        };
+      },
+    } as unknown as PlatformBridge;
+
+    const segs: TranscriptSegment[] = [
+      {
+        id: 's1',
+        speakerId: 'remote',
+        speakerLabel: '对方',
+        speakerRole: 'remote',
+        startMs: 0,
+        endMs: 2000,
+        text: '我们检查一下死盖了配置',
+      },
+    ];
+
+    const res = await refineTranscriptWindow(
+      {
+        providerId: 'gemini',
+        config: {
+          apiKey: 'test-key',
+          endpoint: 'https://generativelanguage.googleapis.com/v1beta',
+          model: 'gemini-2.5-pro',
+          translationModel: 'gemini-2.5-flash',
+          customFormat: 'openai',
+        },
+        bridge: fakeBridge,
+      },
+      {
+        contextSegments: [],
+        targetSegments: segs,
+        audio: {
+          bytes: new Uint8Array([0xff, 0xfb, 0x90, 0x00]),
+          format: 'mp3',
+          trackLabel: '对方系统音独立声道',
+        },
+      },
+    );
+
+    expect(requestedUrls).toHaveLength(2);
+    expect(requestedUrls[0]).toContain('gemini-2.5-pro:generateContent');
+    expect(requestedUrls[1]).toContain('gemini-2.5-flash:generateContent');
+    // Call 1 included inlineData audio; Call 2 was pure text without inlineData
+    expect(JSON.stringify(requestedBodies[0])).toContain('inlineData');
+    expect(JSON.stringify(requestedBodies[1])).not.toContain('inlineData');
+    expect(res).toEqual([
+      {
+        sourceIds: ['s1'],
+        text: '我们检查一下 Azure WAF 配置。',
+        translation: undefined,
+        pendingTail: false,
+      },
+    ]);
   });
 });

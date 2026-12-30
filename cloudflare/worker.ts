@@ -24,6 +24,7 @@ interface ProxyRequestBody {
     fileBase64: string;
     extraFields: Record<string, string>;
   };
+  timeoutMs?: number;
 }
 
 const ALLOWED_PROXY_METHODS = new Set(['GET', 'POST']);
@@ -365,11 +366,16 @@ export default {
           }
         }
 
+        const effectiveTimeoutMs =
+          typeof payload.timeoutMs === 'number' && Number.isFinite(payload.timeoutMs)
+            ? Math.min(UPSTREAM_TIMEOUT_MS, Math.max(1_000, Math.round(payload.timeoutMs)))
+            : UPSTREAM_TIMEOUT_MS;
+
         const init: RequestInit = {
           method,
           headers,
           redirect: 'manual',
-          signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+          signal: AbortSignal.timeout(effectiveTimeoutMs),
         };
 
         if (method !== 'GET') {
@@ -428,7 +434,7 @@ export default {
             {
               ok: false,
               status: 504,
-              bodyText: '上游接口请求超时（超过 90 秒）',
+              bodyText: '上游接口请求超时',
             },
             { status: 504 },
           );

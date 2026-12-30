@@ -271,14 +271,30 @@ export function createWebBridge(): PlatformBridge {
       throw new Error('Web 版不支持本机 CLI / 本地 Whisper，请切换云端 STT 或使用桌面端。');
     },
     async proxyHttp(params): Promise<PlatformHttpResponse> {
+      const requestedTimeoutMs =
+        typeof params.timeoutMs === 'number' && Number.isFinite(params.timeoutMs)
+          ? Math.min(180_000, Math.max(1_000, Math.round(params.timeoutMs)))
+          : undefined;
+
       // 1. 回环地址（如本地 Ollama / faster-whisper HTTP）直接由浏览器请求，不经过远程 Workers 代理
       if (!isLoopbackUrl(params.url)) {
         let proxyResponded = false;
+        let proxyTimedOut = false;
+        const proxyController = requestedTimeoutMs ? new AbortController() : null;
+        // 客户端略宽于 Workers 上游超时 2s，优先接收 Workers 返回的结构化 504
+        const proxyTimer =
+          proxyController && requestedTimeoutMs
+            ? setTimeout(() => {
+                proxyTimedOut = true;
+                proxyController.abort();
+              }, requestedTimeoutMs + 2_000)
+            : null;
         try {
           const proxyResp = await fetch('/api/proxy', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(params),
+            ...(proxyController ? { signal: proxyController.signal } : {}),
           });
           const contentType = proxyResp.headers.get('content-type') ?? '';
           if (proxyResp.status !== 404 && proxyResp.status !== 405 && contentType.includes('application/json')) {
@@ -296,15 +312,30 @@ export function createWebBridge(): PlatformBridge {
             };
           }
         } catch (proxyErr) {
+          if (proxyTimedOut && requestedTimeoutMs) {
+            throw new Error(`HTTP 请求发送失败: 请求超时（${Math.round(requestedTimeoutMs / 1000)}s）`);
+          }
           if (proxyResponded) throw proxyErr;
           // 仅在未部署同源代理（静态站点直连模式）时回退浏览器直连尝试
+        } finally {
+          if (proxyTimer) clearTimeout(proxyTimer);
         }
       }
 
       // 2. 浏览器直连
+      let directTimedOut = false;
+      const directController = requestedTimeoutMs ? new AbortController() : null;
+      const directTimer =
+        directController && requestedTimeoutMs
+          ? setTimeout(() => {
+              directTimedOut = true;
+              directController.abort();
+            }, requestedTimeoutMs)
+          : null;
       const init: RequestInit = {
         method: params.method,
         headers: { ...params.headers },
+        ...(directController ? { signal: directController.signal } : {}),
       };
       if (params.multipart) {
         const fd = new FormData();
@@ -330,6 +361,9 @@ export function createWebBridge(): PlatformBridge {
         const bodyText = await response.text();
         return { ok: response.ok, status: response.status, bodyText };
       } catch (err) {
+        if (directTimedOut && requestedTimeoutMs) {
+          throw new Error(`HTTP 请求发送失败: 请求超时（${Math.round(requestedTimeoutMs / 1000)}s）`);
+        }
         let hostLabel = params.url;
         try {
           hostLabel = new URL(params.url).hostname || params.url;
@@ -339,6 +373,8 @@ export function createWebBridge(): PlatformBridge {
         throw new Error(
           `浏览器跨域 (CORS) 或网络请求被拦截，无法直连 ${hostLabel}。若使用自建网关，请在 Cloudflare Workers EXTRA_ALLOWED_HOSTS 中放行，或使用桌面端。(${err instanceof Error ? err.message : String(err)})`,
         );
+      } finally {
+        if (directTimer) clearTimeout(directTimer);
       }
     },
     async getMcpInstallPaths() {

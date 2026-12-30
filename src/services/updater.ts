@@ -53,7 +53,7 @@ export function compareSemver(a: string, b: string): number {
 }
 
 export function getCurrentAppVersion(): string {
-  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.6.1';
+  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.6.2';
 }
 
 export function getCurrentBuildTime(): string {

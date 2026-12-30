@@ -12,6 +12,12 @@ use std::time::Duration;
 static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 const MAX_REQUEST_BYTES: usize = 25 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 20 * 1024 * 1024;
+const MIN_REQUEST_TIMEOUT_MS: u64 = 1_000;
+const MAX_REQUEST_TIMEOUT_MS: u64 = 180_000;
+
+fn resolve_request_timeout(timeout_ms: Option<u64>) -> Option<Duration> {
+    timeout_ms.map(|ms| Duration::from_millis(ms.clamp(MIN_REQUEST_TIMEOUT_MS, MAX_REQUEST_TIMEOUT_MS)))
+}
 
 /// 建链期单次 DNS 校验解析器：消除 lookup_host 与 reqwest 二次解析之间的 DNS Rebinding TOCTOU 窗口。
 struct SafeDnsResolver;
@@ -220,6 +226,7 @@ pub struct ProxyHttpRequest {
     pub body_base64: Option<String>,
     pub body_text: Option<String>,
     pub multipart: Option<MultipartPayload>,
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -253,7 +260,11 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
         .parse::<reqwest::Method>()
         .map_err(|e| format!("无效 HTTP 方法: {e}"))?;
 
+    let request_timeout = resolve_request_timeout(request.timeout_ms);
     let mut builder = client.request(method, parsed_url);
+    if let Some(timeout) = request_timeout {
+        builder = builder.timeout(timeout);
+    }
     for (k, v) in request.headers {
         if !is_blocked_header(&k) {
             builder = builder.header(&k, &v);
@@ -309,6 +320,7 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
                 "method": method_label,
                 "url": safe_url,
                 "durationMs": started.elapsed().as_millis() as u64,
+                "timeoutMs": request_timeout.map(|d| d.as_millis() as u64),
                 "error": detail
             })),
         );
@@ -390,5 +402,14 @@ mod tests {
         assert!(validate_upstream_url("http://168.63.129.16/machine").is_err());
         assert!(validate_upstream_url("http://[fd00:ec2::254]/latest/api/token").is_err());
         assert!(validate_upstream_url("http://[64:ff9b::a9fe:a9fe]/latest/meta-data").is_err());
+    }
+
+    #[test]
+    fn clamps_optional_request_timeout() {
+        assert_eq!(resolve_request_timeout(None), None);
+        assert_eq!(resolve_request_timeout(Some(0)), Some(Duration::from_millis(1_000)));
+        assert_eq!(resolve_request_timeout(Some(500)), Some(Duration::from_millis(1_000)));
+        assert_eq!(resolve_request_timeout(Some(15_000)), Some(Duration::from_millis(15_000)));
+        assert_eq!(resolve_request_timeout(Some(999_999)), Some(Duration::from_millis(180_000)));
     }
 }

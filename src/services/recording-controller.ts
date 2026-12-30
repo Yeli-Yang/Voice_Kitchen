@@ -6,7 +6,7 @@ import {
   resolveActiveGlossaryEntries,
 } from '../config/glossaries';
 import { detectTextLanguage, shouldSkipTranslation } from '../config/languages';
-import { executeFailoverChain } from './failover';
+import { executeFailoverChain, resetFailoverCooldowns } from './failover';
 import {
   getEffectiveAiChain,
   getEffectiveSttChain,
@@ -906,6 +906,9 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
     const { result: translation } = await executeFailoverChain({
       items: aiChain,
       getLabel: (item) => item.name,
+      isCancelled: () => !isJobStillValid(),
+      cooldownScope: 'ai-live-translate',
+      getCooldownKey: (item) => `${item.key}:${item.config.translationModel?.trim() || item.config.model}`,
       run: (item) => {
         const effectiveModel = item.config.translationModel?.trim() || item.config.model;
         const effectiveConfig =
@@ -918,6 +921,7 @@ async function processTranslateJob(job: TranslateJob): Promise<void> {
             config: effectiveConfig,
             bridge,
             allowThinking: Boolean(item.config.translationThinkingEnabled),
+            timeoutMs: 18_000,
           },
           job.text,
           sourceLanguage,
@@ -1091,6 +1095,7 @@ export async function startRecordingSession(): Promise<void> {
   limitWarningShown = false;
   autoStopTriggered = false;
   resetInterimTranslateState();
+  resetFailoverCooldowns();
   useRuntimeStore.getState().clearAllInterimSegments();
   // 新录音开始时清理上一场残留的抓屏分析卡片与提示，防止展开悬浮窗时露出旧录音截图
   runtime.dismissScreenAssistant();
@@ -1827,6 +1832,8 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
       const { result: res, used: usedStt } = await executeFailoverChain({
         items: sttChain,
         getLabel: (item) => item.name,
+        cooldownScope: 'stt-live',
+        getCooldownKey: (item) => item.key,
         run: (item) =>
           transcribeAudioChunk(
             {
@@ -1916,12 +1923,15 @@ async function processAudioChunk(chunk: PlatformAudioChunkEvent): Promise<void> 
       const { result: directRes, used: usedAi } = await executeFailoverChain({
         items: multimodalChain,
         getLabel: (item) => item.name,
+        cooldownScope: 'ai-live-audio',
+        getCooldownKey: (item) => `${item.key}:${item.config.model}`,
         run: (item) =>
           translateAudioDirectWithAi(
             {
               providerId: item.baseId,
               config: item.config,
               bridge,
+              timeoutMs: 20_000,
             },
             wav16k,
             sourceLanguage,

@@ -49,9 +49,17 @@ export const TEXT_REFINEMENT_PROFILE: RefinementTimingProfile = {
 };
 
 const MAX_SEGMENT_ATTEMPTS = 3;
-const REFINE_REQUEST_TIMEOUT_MS = 25_000;
+/** 单步原声多模态精修独立超时（避免音频卡顿吃光整条链超时，确保及时触发第一层纯文本降级） */
+export const AUDIO_REFINE_STEP_TIMEOUT_MS = 18_000;
+/** 单步纯文本精修独立超时（确保单模型超时后及时触发第二层切换下一个候选大模型） */
+export const TEXT_REFINE_STEP_TIMEOUT_MS = 15_000;
+/** 同一模型原声精修连续失败达此阈值后，本场自动熔断其音频通道并直走纯文本精修 */
+const MAX_CONSECUTIVE_AUDIO_FAILURES = 2;
+const DETERMINISTIC_AUDIO_UNSUPPORTED_RE =
+  /(?:400|404|415|422|input_audio|audio_format|invalid.*audio|unsupported.*audio|modality|modalities|inlineData|unsupported media|does not support|not supported|暂不支持音频)/i;
 const ERROR_RETRY_BACKOFF_MS = 1_500;
 const MAX_FLUSH_PASSES = 10;
+const MAX_CONSECUTIVE_FLUSH_FAILURES = 2;
 const CONTEXT_WINDOW_LIMIT = 3;
 /** 整批待精修有效字数不足此阈值（如“好的”“收到”）时跳过原声 MP3 编码与上传，直接纯文本精修省 Token */
 const MIN_AUDIO_REFINE_CHARS = 12;
@@ -80,6 +88,10 @@ interface SessionRefineState {
   skippedIds: Set<string>;
   /** 记录每条切片参与精修的尝试次数 */
   attemptsById: Map<string, number>;
+  /** 本次会话中原声多模态通道已熔断的服务商 key（熔断后该模型直接走纯文本精修，不再反复撞墙） */
+  audioDisabledKeys: Set<string>;
+  /** 记录各服务商原声多模态通道连续失败次数 */
+  audioFailureStreak: Map<string, number>;
 }
 
 const sessionStates = new Map<string, SessionRefineState>();
@@ -108,6 +120,8 @@ function getOrCreateState(sessionId: string): SessionRefineState {
       rerunRequested: false,
       skippedIds: new Set<string>(),
       attemptsById: new Map<string, number>(),
+      audioDisabledKeys: new Set<string>(),
+      audioFailureStreak: new Map<string, number>(),
     };
     sessionStates.set(sessionId, st);
   }
@@ -167,10 +181,14 @@ export function hasAudioMultimodalRefiner(
 export function getRefinementTimingProfile(
   state: ReturnType<typeof useAppStore.getState>,
   isDesktop: boolean,
+  audioDisabledKeys?: ReadonlySet<string>,
 ): RefinementTimingProfile {
-  return hasAudioMultimodalRefiner(state, isDesktop)
-    ? AUDIO_REFINEMENT_PROFILE
-    : TEXT_REFINEMENT_PROFILE;
+  if (!(state.settings.liveRefinementEnabled ?? true)) return TEXT_REFINEMENT_PROFILE;
+  if (!(state.settings.liveRefinementAudioEnabled ?? true)) return TEXT_REFINEMENT_PROFILE;
+  const hasHealthyAudio = getRefinementAiChain(state, isDesktop).some(
+    (entry) => entry.aiMultimodal && !audioDisabledKeys?.has(entry.key),
+  );
+  return hasHealthyAudio ? AUDIO_REFINEMENT_PROFILE : TEXT_REFINEMENT_PROFILE;
 }
 
 export function selectRefinementAudioTrack(
@@ -353,7 +371,7 @@ function runRefinementPass(
   const session = state.sessions.find((s) => s.id === sessionId);
   if (!session) return Promise.resolve(false);
 
-  const profile = getRefinementTimingProfile(state, bridge.isDesktop);
+  const profile = getRefinementTimingProfile(state, bridge.isDesktop, st.audioDisabledKeys);
   const window = selectRefinementWindow(session.segments, st.skippedIds, profile);
   const { contextSegments, targetSegments } = window;
   if (targetSegments.length === 0) {
@@ -396,11 +414,14 @@ function runRefinementPass(
         (sum, s) => sum + s.text.replace(/[\s，。！？,.!?、；;：:]/g, '').length,
         0,
       );
+      const hasHealthyAudioCandidate = aiChain.some(
+        (entry) => entry.aiMultimodal && !st.audioDisabledKeys.has(entry.key),
+      );
       let encodedAudio: { bytes: Uint8Array; format: 'mp3'; trackLabel: string } | undefined;
       if (
         audioEnabled &&
         totalTargetChars >= MIN_AUDIO_REFINE_CHARS &&
-        aiChain.some((entry) => entry.aiMultimodal)
+        hasHealthyAudioCandidate
       ) {
         const windowStartMs = Math.min(...targetSegments.map((s) => s.startMs));
         const windowEndMs = Math.max(...targetSegments.map((s) => s.endMs));
@@ -423,43 +444,126 @@ function runRefinementPass(
         }
       }
 
-      const { result: items } = await withTimeout(
-        executeFailoverChain({
-          items: aiChain,
-          getLabel: (item) => item.name,
-          run: (item) => {
-            const useAudioForItem = Boolean(audioEnabled && item.aiMultimodal && encodedAudio);
-            // 纯文本精修优先复用轻快的「实时翻译专用模型」（若已配置），避免调用慢速重型总结模型
-            const effectiveModel =
-              !useAudioForItem && item.config.translationModel?.trim()
-                ? item.config.translationModel.trim()
-                : item.config.model;
-            const effectiveConfig =
-              effectiveModel === item.config.model
-                ? item.config
-                : { ...item.config, model: effectiveModel };
-            return refineTranscriptWindow(
+      // 两层独立超时 + 显式降级编排：
+      // - 第一层（同模型：原声多模态 → 纯文本精修）：原声超时/报错/空结果时立刻切换同模型纯文本（优先用快捷 translationModel），
+      //   同时按确定性不支持报错或连续失败次数做本场会话级音频熔断，避免后续批次反复撞墙；
+      // - 第二层（跨模型：Model #1 → Model #2 → ...）：若当前模型纯文本也失败或返回空结果，executeFailoverChain 立刻切换下一个候选大模型，
+      //   每个候选步骤均享有独立新鲜超时并透传底层 HTTP timeoutMs（彻底杜绝 Rust 180s 僵尸连接与停录后空烧备选节点）。
+      const { result: items } = await executeFailoverChain({
+        items: aiChain,
+        getLabel: (item) => item.name,
+        isCancelled: () => st.closed,
+        cooldownScope: 'ai-live-refine',
+        getCooldownKey: (item) => `${item.key}:${item.config.model}:${item.config.translationModel ?? ''}`,
+        run: async (item) => {
+          const canTryAudio = Boolean(
+            audioEnabled &&
+              item.aiMultimodal &&
+              encodedAudio &&
+              !st.audioDisabledKeys.has(item.key),
+          );
+
+          if (canTryAudio) {
+            try {
+              const audioItems = await withTimeout(
+                refineTranscriptWindow(
+                  {
+                    providerId: item.baseId,
+                    config: item.config,
+                    bridge,
+                    allowThinking: false,
+                    timeoutMs: AUDIO_REFINE_STEP_TIMEOUT_MS,
+                  },
+                  {
+                    contextSegments,
+                    targetSegments,
+                    // 慢轨专注合句纠错，不输出 translation（输出 Token 减半、速度翻倍）；仅改动/合句条目异步交给快译队列重翻
+                    targetLanguage: undefined,
+                    glossaryEntries,
+                    flushAll,
+                    audio: encodedAudio,
+                    disableAudioTextFallback: true,
+                  },
+                ),
+                AUDIO_REFINE_STEP_TIMEOUT_MS,
+                `${item.name} 原声精修超时`,
+              );
+              if (audioItems.length === 0) {
+                throw new Error(`${item.name} 原声精修未返回有效校准项`);
+              }
+              st.audioFailureStreak.delete(item.key);
+              return audioItems;
+            } catch (audioErr) {
+              if (st.closed) {
+                throw audioErr;
+              }
+              const audioErrMsg =
+                audioErr instanceof Error ? audioErr.message : String(audioErr);
+              const nextStreak = (st.audioFailureStreak.get(item.key) ?? 0) + 1;
+              st.audioFailureStreak.set(item.key, nextStreak);
+              const shouldDegradeAudio =
+                DETERMINISTIC_AUDIO_UNSUPPORTED_RE.test(audioErrMsg) ||
+                nextStreak >= MAX_CONSECUTIVE_AUDIO_FAILURES;
+              if (shouldDegradeAudio) {
+                st.audioDisabledKeys.add(item.key);
+              }
+              logWarn(
+                'summary',
+                `Live refinement audio failed on ${item.name}, falling back to text-only refinement: ${audioErrMsg}`,
+                {
+                  event: 'stt.refine_audio_fallback_text',
+                  sessionId,
+                  data: {
+                    provider: item.name,
+                    providerKey: item.key,
+                    model: item.config.model,
+                    streak: nextStreak,
+                    degradedForSession: shouldDegradeAudio,
+                    error: audioErrMsg,
+                  },
+                },
+              );
+            }
+          }
+
+          if (st.closed) {
+            throw new Error('会话已关闭，取消精修');
+          }
+
+          // 纯文本精修（含第一层音频失败降级，以及纯文本模型的常规执行）
+          // 优先复用轻快的「实时翻译专用模型」（若已配置），避免调用慢速重型总结模型或纯音频模型
+          const effectiveTextModel = item.config.translationModel?.trim() || item.config.model;
+          const effectiveTextConfig =
+            effectiveTextModel === item.config.model
+              ? item.config
+              : { ...item.config, model: effectiveTextModel };
+          const textItems = await withTimeout(
+            refineTranscriptWindow(
               {
                 providerId: item.baseId,
-                config: effectiveConfig,
+                config: effectiveTextConfig,
                 bridge,
                 allowThinking: false,
+                timeoutMs: TEXT_REFINE_STEP_TIMEOUT_MS,
               },
               {
                 contextSegments,
                 targetSegments,
-                // 慢轨专注合句纠错，不输出 translation（输出 Token 减半、速度翻倍）；仅改动/合句条目异步交给快译队列重翻
                 targetLanguage: undefined,
                 glossaryEntries,
                 flushAll,
-                audio: useAudioForItem ? encodedAudio : undefined,
+                audio: undefined,
               },
-            );
-          },
-        }),
-        REFINE_REQUEST_TIMEOUT_MS,
-        '慢轨精修请求超时',
-      );
+            ),
+            TEXT_REFINE_STEP_TIMEOUT_MS,
+            `${item.name} 纯文本精修超时`,
+          );
+          if (textItems.length === 0) {
+            throw new Error(`${item.name} 纯文本精修未返回有效校准项`);
+          }
+          return textItems;
+        },
+      });
 
       const prevById = new Map(targetSegments.map((s) => [s.id, s]));
       const operations = items.map((item) => ({
@@ -563,8 +667,13 @@ function runRefinementPass(
       }
 
       // 更新未精修队头计时起点（若队头切片未变化则保留真实等待时长，绝不归零重算）
+      const postProfile = getRefinementTimingProfile(
+        useAppStore.getState(),
+        bridge.isDesktop,
+        st.audioDisabledKeys,
+      );
       const afterWindow = afterSession
-        ? selectRefinementWindow(afterSession.segments, st.skippedIds, profile)
+        ? selectRefinementWindow(afterSession.segments, st.skippedIds, postProfile)
         : null;
       updateOldestUnrefinedClock(st, afterWindow?.targetSegments ?? []);
       if (!flushAll && !st.flushing && !st.closed && (afterWindow?.targetSegments.length ?? 0) > 0) {
@@ -593,7 +702,11 @@ function runRefinementPass(
       if (isCurrent && !st.flushing && !st.closed) {
         const latestState = useAppStore.getState();
         const latestSession = latestState.sessions.find((s) => s.id === sessionId);
-        const latestProfile = getRefinementTimingProfile(latestState, bridge.isDesktop);
+        const latestProfile = getRefinementTimingProfile(
+          latestState,
+          bridge.isDesktop,
+          st.audioDisabledKeys,
+        );
         const remainingCount = latestSession
           ? selectRefinementWindow(latestSession.segments, st.skippedIds, latestProfile)
               .targetSegments.length
@@ -641,7 +754,7 @@ export function scheduleLiveRefinement(
     clearTimer(st);
     return;
   }
-  const profile = getRefinementTimingProfile(state, bridge.isDesktop);
+  const profile = getRefinementTimingProfile(state, bridge.isDesktop, st.audioDisabledKeys);
   const window = selectRefinementWindow(session.segments, st.skippedIds, profile);
   const { targetSegments } = window;
   if (targetSegments.length === 0) {
@@ -682,12 +795,13 @@ async function drainFlushPasses(
   onRetranslate?: OnRefinedRetranslate,
 ): Promise<void> {
   const bridge = getPlatformBridge();
+  let consecutiveFailures = 0;
   for (let pass = 0; pass < MAX_FLUSH_PASSES; pass++) {
     if (st.closed || sessionStates.get(sessionId) !== st) return;
     const state = useAppStore.getState();
     const session = state.sessions.find((s) => s.id === sessionId);
     if (!session) return;
-    const profile = getRefinementTimingProfile(state, bridge.isDesktop);
+    const profile = getRefinementTimingProfile(state, bridge.isDesktop, st.audioDisabledKeys);
     const beforeWin = selectRefinementWindow(session.segments, st.skippedIds, profile);
     if (beforeWin.targetSegments.length === 0) return;
 
@@ -696,11 +810,23 @@ async function drainFlushPasses(
     const ok = await runRefinementPass(sessionId, true, onPersist, onRetranslate).catch(
       () => false,
     );
-    if (!ok) return;
+    if (!ok) {
+      consecutiveFailures += 1;
+      if (consecutiveFailures >= MAX_CONSECUTIVE_FLUSH_FAILURES) return;
+      // 若本批失败把毒切片推进了 skippedIds，则继续收尾后续健康批次；否则避免断网死循环直接退出
+      if (st.skippedIds.size === beforeSkipped) return;
+      continue;
+    }
+    consecutiveFailures = 0;
 
     const afterSession = useAppStore.getState().sessions.find((s) => s.id === sessionId);
     if (!afterSession) return;
-    const afterWin = selectRefinementWindow(afterSession.segments, st.skippedIds, profile);
+    const afterProfile = getRefinementTimingProfile(
+      useAppStore.getState(),
+      bridge.isDesktop,
+      st.audioDisabledKeys,
+    );
+    const afterWin = selectRefinementWindow(afterSession.segments, st.skippedIds, afterProfile);
     if (afterWin.targetSegments.length === 0) return;
     const afterSig = afterWin.targetSegments.map((s) => s.id).join(',');
     if (afterSig === beforeSig && st.skippedIds.size === beforeSkipped) {

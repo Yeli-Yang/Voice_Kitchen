@@ -397,9 +397,11 @@ const UNSUPPORTED_WEB_SEARCH_ERR_RE =
   /(400|404|422|tool|search|grounding|responses|unsupported|does not support|not supported|unknown.*field|unrecognized|invalid.*param)/i;
 const AUTH_OR_RATE_ERR_RE = /(401|403|429|鉴权失败|速率限制|HTTP 请求发送失败|Proxy|CORS)/i;
 
-/** 极小合法 1×1 透明 PNG（仅 68 字节，用于极低开销实测视觉多模态支持） */
-const TINY_PROBE_PNG_DATA_URL =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1cAAAAASUVORK5CYII=';
+/** 32×32 合法 24-bit RGB 纯白 PNG（仅 95 字节，CRC32 完整校验，兼容 Qwen-VL ≥28px 与严格 PNG 解码网关） */
+export const TINY_PROBE_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAJklEQVR42u3NMQ0AAAwDoPo33arYsQQMkB6LQCAQCAQCgUAg+BIMi1X0ptsIcT0AAAAASUVORK5CYII=';
+
+const PROBE_TIMEOUT_MS = 20_000;
 
 export async function probeModelVisionSupport(
   providerId: AiProviderId,
@@ -427,7 +429,7 @@ export async function probeModelVisionSupport(
 
   try {
     await runAiVisionCompletion(
-      { providerId, config, bridge, allowThinking: false, maxTokens: 16 },
+      { providerId, config, bridge, allowThinking: false, maxTokens: 16, timeoutMs: PROBE_TIMEOUT_MS },
       'You are a vision capability probe.',
       'Reply with OK only.',
       TINY_PROBE_PNG_DATA_URL,
@@ -469,7 +471,7 @@ export async function probeModelNativeWebSearchSupport(
 
   try {
     await runAiTextCompletionRich(
-      { providerId, config, bridge, allowThinking: false, maxTokens: 16 },
+      { providerId, config, bridge, allowThinking: false, maxTokens: 16, timeoutMs: PROBE_TIMEOUT_MS },
       'Connectivity probe. Do NOT call any web search tool.',
       'Reply with OK only.',
       { enableNativeWebSearch: true },
@@ -526,7 +528,7 @@ export async function probeModelAudioMultimodal(
 
   try {
     await runAiAudioCompletion(
-      { providerId, config, bridge },
+      { providerId, config, bridge, timeoutMs: PROBE_TIMEOUT_MS },
       'You are an audio capability probe.',
       'Reply with OK only.',
       wav16k,
